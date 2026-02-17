@@ -1,0 +1,1170 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stats - BananaAlgo Backtester</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+        }
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; }
+    
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+
+    /* Loading animation */
+    @keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+    .loading-bar { position: relative; overflow: hidden; height: 3px; background: #1e293b; border-radius: 2px; }
+    .loading-bar::after { content: ''; position: absolute; top: 0; left: 0; width: 50%;
+      height: 100%; background: linear-gradient(90deg, transparent, #3b82f6, transparent);
+      animation: shimmer 1.5s infinite; }
+
+    /* Table */
+    .trade-table th { position: sticky; top: 0; z-index: 1; }
+
+    /* Modal */
+    .modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .modal-content {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      padding: 2rem;
+      min-width: 400px;
+      max-width: 500px;
+    }
+
+    /* Tooltip */
+    .stat-tooltip {
+      position: relative;
+      display: inline-block;
+      cursor: help;
+    }
+    .stat-tooltip .tooltip-text {
+      visibility: hidden;
+      opacity: 0;
+      width: 280px;
+      background: #1e293b;
+      color: #e2e8f0;
+      text-align: left;
+      padding: 10px 14px;
+      position: absolute;
+      z-index: 100;
+      top: -5px;
+      right: 25px;
+      font-size: 11px;
+      line-height: 1.5;
+      border: 1px solid #334155;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+      transition: opacity 0.2s, visibility 0.2s;
+      pointer-events: none;
+      white-space: pre-line;
+    }
+    .stat-tooltip .tooltip-text strong {
+      color: #60a5fa;
+      font-weight: 600;
+    }
+    .stat-tooltip:hover .tooltip-text {
+      visibility: visible;
+      opacity: 1;
+    }
+    .stat-tooltip .tooltip-text::after {
+      content: "";
+      position: absolute;
+      top: 8px;
+      left: 100%;
+      margin-left: 0;
+      border-width: 5px;
+      border-style: solid;
+      border-color: transparent transparent transparent #1e293b;
+    }
+  </style>
+</head>
+
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
+
+  <!-- ═══ Header ═══ -->
+  <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
+    <div class="flex items-center gap-3">
+      <span class="text-xl">&#127820;</span>
+      <h1 class="text-lg font-semibold tracking-tight">BananaAlgo Backtester</h1>
+    </div>
+    <div id="data-info" class="text-xs text-slate-500"></div>
+  </header>
+
+  <!-- ═══ Main layout ═══ -->
+  <div class="flex flex-1 overflow-hidden">
+    
+    <!-- ═══ Left Sidebar — Navigation ═══ -->
+    <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
+      <!-- Navigation Section -->
+      <div class="p-2 space-y-1">
+        <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Backtest
+        </a>
+        <a href="/optimize" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Optimize
+        </a>
+        <a href="/stats" class="nav-link active w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">
+          Stats
+        </a>
+        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Funded Stats
+        </a>
+        <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Guide
+        </a>
+        <a href="/community" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Community
+        </a>
+        <a href="/downloads" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Downloads
+        </a>
+        <a href="/settings" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Settings
+        </a>
+      </div>
+      
+      <!-- Saved Settings Section -->
+      <div class="border-t border-slate-800 px-2 py-3 flex-1 overflow-y-auto">
+        <h3 class="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider px-2">Saved Settings</h3>
+        
+        <div id="saved-backtests-list" class="space-y-1.5 mb-3 px-2">
+          <!-- Saved settings will be populated here -->
+        </div>
+        
+         <button id="save-backtest-btn" class="w-full py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors">
+           Save Current Settings
+         </button>
+      </div>
+    </aside>
+
+    <!-- ═══ Content Area ═══ -->
+    <main class="flex-1 overflow-y-auto bg-slate-950">
+      <!-- Results (always visible) -->
+      <div id="stats-results" class="p-6 space-y-5">
+          <!-- Timing badge -->
+          <div class="flex items-center gap-3">
+            <span id="timing-badge" class="text-xs text-slate-500 bg-slate-900 px-3 py-1  border border-slate-800"></span>
+            <span id="period-badge" class="text-xs text-slate-500 bg-slate-900 px-3 py-1  border border-slate-800"></span>
+          </div>
+
+          <!-- Stats cards -->
+          <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" id="stats-grid">
+            <!-- Filled by JS -->
+          </div>
+
+          <!-- Equity + Drawdown chart -->
+          <div class="bg-slate-900  border border-slate-800 p-4">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="text-sm font-semibold text-slate-400">Equity Curve &amp; Drawdown</h3>
+              <button id="equity-axis-toggle" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs transition-colors">
+                Switch to Date
+              </button>
+            </div>
+            <div id="equity-chart" class="plotly-chart" style="width:100%; height:340px;"></div>
+          </div>
+
+          <!-- Monthly PnL chart -->
+          <div class="bg-slate-900  border border-slate-800 p-4">
+            <h3 class="text-sm font-semibold text-slate-400 mb-3">Monthly PnL</h3>
+            <div id="monthly-chart" class="plotly-chart" style="width:100%; height:300px;"></div>
+          </div>
+
+          <!-- Yearly summary -->
+          <div class="bg-slate-900  border border-slate-800 p-4">
+            <h3 class="text-sm font-semibold text-slate-400 mb-3">Yearly Summary</h3>
+            <div id="yearly-grid" class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3"></div>
+          </div>
+
+          <!-- ═══ Trade Chart Viewer ═══ -->
+          <div id="chart-viewer" class="hidden bg-slate-900  border border-slate-800 p-4">
+            <!-- Nav bar -->
+            <div class="flex items-center justify-between mb-3">
+              <div class="flex items-center gap-3">
+                <h3 class="text-sm font-semibold text-slate-400">Trade Chart</h3>
+                <span id="chart-trade-counter" class="text-xs text-slate-500 bg-slate-800 px-2 py-0.5 "></span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button id="chart-first" title="First trade (Home)"
+                  class="px-2 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">&#x23EE;</button>
+                <button id="chart-prev" title="Previous trade (Left arrow)"
+                  class="px-3 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">&larr; Prev</button>
+                <button id="chart-next" title="Next trade (Right arrow)"
+                  class="px-3 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">Next &rarr;</button>
+                <button id="chart-last" title="Last trade (End)"
+                  class="px-2 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">&#x23ED;</button>
+                <span class="text-slate-700 mx-1">|</span>
+                <button id="chart-close" title="Close chart"
+                  class="px-2 py-1 bg-slate-800 hover:bg-red-900/50  text-xs text-slate-400 transition-colors">&times;</button>
+              </div>
+            </div>
+            <!-- Trade info strip -->
+            <div id="chart-info-strip" class="flex items-center gap-4 mb-3 text-xs"></div>
+            <!-- Chart -->
+            <div id="trade-chart" class="plotly-chart" style="width:100%; height:460px;"></div>
+            <!-- Loading overlay -->
+            <div id="chart-loading" class="hidden absolute inset-0 bg-slate-950/60 flex items-center justify-center ">
+              <div class="loading-bar w-32"></div>
+            </div>
+          </div>
+
+          <!-- Trade table -->
+          <div class="bg-slate-900  border border-slate-800 p-4">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="text-sm font-semibold text-slate-400">Trade Log</h3>
+              <span id="trade-count-badge" class="text-xs text-slate-500"></span>
+            </div>
+            <div class="overflow-auto max-h-[420px]  border border-slate-800">
+              <table class="trade-table w-full text-xs">
+                <thead>
+                  <tr class="bg-slate-800/80 text-slate-400 text-left">
+                    <th class="px-3 py-2 font-medium">#</th>
+                    <th class="px-3 py-2 font-medium">Entry</th>
+                    <th class="px-3 py-2 font-medium">Exit</th>
+                    <th class="px-3 py-2 font-medium">Dir</th>
+                    <th class="px-3 py-2 font-medium text-right">Qty</th>
+                    <th class="px-3 py-2 font-medium text-right">Entry $</th>
+                    <th class="px-3 py-2 font-medium text-right">Exit $</th>
+                    <th class="px-3 py-2 font-medium text-right">PnL</th>
+                    <th class="px-3 py-2 font-medium text-right">Dur (min)</th>
+                  </tr>
+                </thead>
+                <tbody id="trade-tbody" class="divide-y divide-slate-800/50"></tbody>
+              </table>
+            </div>
+          </div>
+      </div><!-- /stats-results -->
+    </main>
+  </div>
+
+  <!-- Alert Modal -->
+  <div id="alert-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <h3 id="alert-title" class="text-lg font-semibold text-slate-200 mb-4"></h3>
+      <p id="alert-message" class="text-slate-300 mb-6"></p>
+      <button id="alert-ok-btn" class="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors">
+        OK
+      </button>
+    </div>
+  </div>
+
+  <!-- Confirm Modal -->
+  <div id="confirm-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <h3 id="confirm-title" class="text-lg font-semibold text-slate-200 mb-4"></h3>
+      <p id="confirm-message" class="text-slate-300 mb-6"></p>
+      <div class="flex gap-3">
+        <button id="confirm-ok-btn" class="flex-1 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors">
+          OK
+        </button>
+        <button id="confirm-cancel-btn" class="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold transition-colors">
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Prompt Modal -->
+  <div id="prompt-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <h3 id="prompt-title" class="text-lg font-semibold text-slate-200 mb-4"></h3>
+      <p id="prompt-message" class="text-slate-300 mb-4"></p>
+      <input id="prompt-input" type="text" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-slate-200 mb-6 focus:border-blue-500 focus:outline-none">
+      <div class="flex gap-3">
+        <button id="prompt-ok-btn" class="flex-1 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors">
+          OK
+        </button>
+        <button id="prompt-cancel-btn" class="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold transition-colors">
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <!-- JavaScript -->
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <script>
+    // ── State ──
+    let equityChartMode = 'trade'; // 'trade' or 'date'
+    let currentEquityCurve = null;
+    let currentDrawdownCurve = null;
+    let currentTrades = null;
+
+    // ── DOM refs ──
+    let $statsResults;
+    let $alertModal, $alertTitle, $alertMessage, $alertOkBtn;
+    let $confirmModal, $confirmTitle, $confirmMessage, $confirmOkBtn, $confirmCancelBtn;
+    let $promptModal, $promptTitle, $promptMessage, $promptInput, $promptOkBtn, $promptCancelBtn;
+    
+    function initDOMRefs() {
+      $statsResults = document.getElementById('stats-results');
+      $alertModal = document.getElementById('alert-modal');
+      $alertTitle = document.getElementById('alert-title');
+      $alertMessage = document.getElementById('alert-message');
+      $alertOkBtn = document.getElementById('alert-ok-btn');
+      $confirmModal = document.getElementById('confirm-modal');
+      $confirmTitle = document.getElementById('confirm-title');
+      $confirmMessage = document.getElementById('confirm-message');
+      $confirmOkBtn = document.getElementById('confirm-ok-btn');
+      $confirmCancelBtn = document.getElementById('confirm-cancel-btn');
+      $promptModal = document.getElementById('prompt-modal');
+      $promptTitle = document.getElementById('prompt-title');
+      $promptMessage = document.getElementById('prompt-message');
+      $promptInput = document.getElementById('prompt-input');
+      $promptOkBtn = document.getElementById('prompt-ok-btn');
+      $promptCancelBtn = document.getElementById('prompt-cancel-btn');
+    }
+
+    // ── Custom Alert Modal ──
+    function showAlert(message, title = 'Alert') {
+      return new Promise((resolve) => {
+        if ($alertModal) {
+          $alertTitle.textContent = title;
+          $alertMessage.textContent = message;
+          $alertModal.classList.remove('hidden');
+          
+          const handleOk = () => {
+            $alertModal.classList.add('hidden');
+            cleanup();
+            resolve();
+          };
+          
+          const cleanup = () => {
+            $alertOkBtn.removeEventListener('click', handleOk);
+          };
+          
+          $alertOkBtn.addEventListener('click', handleOk);
+        } else {
+          alert(message);
+          resolve();
+        }
+      });
+    }
+
+    // ── Custom Confirm Modal ──
+    function showConfirm(message, title = 'Confirm') {
+      return new Promise((resolve) => {
+        if ($confirmModal) {
+          $confirmTitle.textContent = title;
+          $confirmMessage.textContent = message;
+          $confirmModal.classList.remove('hidden');
+          
+          const handleOk = () => {
+            $confirmModal.classList.add('hidden');
+            cleanup();
+            resolve(true);
+          };
+          
+          const handleCancel = () => {
+            $confirmModal.classList.add('hidden');
+            cleanup();
+            resolve(false);
+          };
+          
+          const cleanup = () => {
+            $confirmOkBtn.removeEventListener('click', handleOk);
+            $confirmCancelBtn.removeEventListener('click', handleCancel);
+          };
+          
+          $confirmOkBtn.addEventListener('click', handleOk);
+          $confirmCancelBtn.addEventListener('click', handleCancel);
+        } else {
+          resolve(confirm(message));
+        }
+      });
+    }
+
+    // ── Custom Prompt Modal ──
+    function showPrompt(message, defaultValue = '', title = 'Input') {
+      return new Promise((resolve) => {
+        if ($promptModal) {
+          $promptTitle.textContent = title;
+          $promptMessage.textContent = message;
+          $promptInput.value = defaultValue;
+          $promptModal.classList.remove('hidden');
+          
+          setTimeout(() => {
+            $promptInput.focus();
+            $promptInput.select();
+          }, 100);
+          
+          const handleOk = () => {
+            const value = $promptInput.value;
+            $promptModal.classList.add('hidden');
+            cleanup();
+            resolve(value);
+          };
+          
+          const handleCancel = () => {
+            $promptModal.classList.add('hidden');
+            cleanup();
+            resolve(null);
+          };
+          
+          const handleKeydown = (e) => {
+            if (e.key === 'Enter') {
+              handleOk();
+            } else if (e.key === 'Escape') {
+              handleCancel();
+            }
+          };
+          
+          const cleanup = () => {
+            $promptOkBtn.removeEventListener('click', handleOk);
+            $promptCancelBtn.removeEventListener('click', handleCancel);
+            $promptInput.removeEventListener('keydown', handleKeydown);
+          };
+          
+          $promptOkBtn.addEventListener('click', handleOk);
+          $promptCancelBtn.addEventListener('click', handleCancel);
+          $promptInput.addEventListener('keydown', handleKeydown);
+        } else {
+          resolve(prompt(message, defaultValue));
+        }
+      });
+    }
+
+    // ═══════════════════════════════════════════
+    // Render results
+    // ═══════════════════════════════════════════
+    function renderResults(data) {
+      console.log('[RENDER] renderResults called');
+      console.log('[RENDER] Data keys:', Object.keys(data));
+      console.log('[RENDER] Has stats:', !!data.stats);
+      console.log('[RENDER] Has trades:', !!data.trades);
+      
+      const { stats, equity_curve, drawdown_curve, monthly_pnl, yearly_pnl, trades, timing } = data;
+      
+      if (!$statsResults) {
+        console.error('[RENDER] $statsResults is null!');
+        return;
+      }
+
+      // ── Timing badge ──
+      const timingBadge = document.getElementById('timing-badge');
+      const periodBadge = document.getElementById('period-badge');
+      if (timingBadge && timing) {
+        timingBadge.textContent = `Completed in ${timing.total_sec}s`;
+      }
+      if (periodBadge && stats) {
+        periodBadge.textContent = `${stats.period_start} → ${stats.period_end}`;
+      }
+
+      // ── Stats cards ──
+      renderStats(stats);
+
+      // Store data for equity chart toggling
+      currentEquityCurve = equity_curve;
+      currentDrawdownCurve = drawdown_curve;
+      currentTrades = trades;
+      equityChartMode = 'trade'; // Reset to trade mode for new data
+
+      // Update button text
+      const $toggleBtn = document.getElementById('equity-axis-toggle');
+      if ($toggleBtn) {
+        $toggleBtn.textContent = 'Switch to Date';
+      }
+
+      // ── Charts ──
+      renderEquityChart(equity_curve, drawdown_curve, trades, equityChartMode);
+      renderMonthlyChart(monthly_pnl);
+
+      // ── Yearly grid ──
+      renderYearly(yearly_pnl);
+
+      // ── Trade table ──
+      renderTradeTable(trades);
+    }
+
+    // ── Stats cards ──
+    function renderStats(s) {
+      if (!s) s = {};
+      
+      const safe = {
+        total_trades: s.total_trades || 0,
+        win_rate: s.win_rate || 0,
+        total_pnl: s.total_pnl || 0,
+        avg_win: s.avg_win || 0,
+        avg_loss: s.avg_loss || 0,
+        profit_factor: s.profit_factor || 0,
+        max_drawdown: s.max_drawdown || 0,
+        wins: s.wins || 0,
+        losses: s.losses || 0,
+        best_trade: s.best_trade || 0,
+        worst_trade: s.worst_trade || 0,
+        max_win_streak: s.max_win_streak || 0,
+        max_loss_streak: s.max_loss_streak || 0,
+        total_commission: s.total_commission || 0,
+        total_slippage_cost: s.total_slippage_cost || 0,
+      };
+      
+      const grossProfit = safe.avg_win * safe.wins;
+      const grossLoss = Math.abs(safe.avg_loss * safe.losses);
+      
+      const cards = [
+        { label: 'Total Trades', value: safe.total_trades.toLocaleString(), color: 'text-slate-100', tooltip: 'Total number of completed trades executed during the backtest period.' },
+        { label: 'Win Rate', value: safe.win_rate + '%', color: safe.win_rate >= 50 ? 'text-emerald-400' : 'text-amber-400', tooltip: `<strong>Win Rate = (Wins / Total Trades) × 100</strong><br><br>= (${safe.wins} / ${safe.total_trades}) × 100<br>= ${safe.win_rate.toFixed(1)}%` },
+        { label: 'Net PnL', value: '$' + safe.total_pnl.toLocaleString(undefined, {minimumFractionDigits:2}), color: safe.total_pnl >= 0 ? 'text-emerald-400' : 'text-red-400', tooltip: `<strong>Net PnL = Gross Profit - Gross Loss - Costs</strong><br><br>= $${grossProfit.toFixed(2)} - $${grossLoss.toFixed(2)} - $${(safe.total_commission + safe.total_slippage_cost).toFixed(2)}<br>= $${safe.total_pnl.toFixed(2)}` },
+        { label: 'Profit Factor', value: safe.profit_factor.toFixed(2), color: safe.profit_factor >= 1.5 ? 'text-emerald-400' : safe.profit_factor >= 1.0 ? 'text-amber-400' : 'text-red-400', tooltip: `<strong>Profit Factor = Gross Profit / Gross Loss</strong><br><br>= $${grossProfit.toFixed(2)} / $${grossLoss.toFixed(2)}<br>= ${safe.profit_factor.toFixed(2)}<br><br>A value > 1.0 means profitable.` },
+        { label: 'Max Drawdown', value: '$' + safe.max_drawdown.toLocaleString(undefined, {minimumFractionDigits:2}), color: 'text-red-400', tooltip: 'Largest peak-to-trough decline in account equity during the backtest. Lower is better.' },
+        { label: 'Avg Win / Loss', value: '$' + safe.avg_win.toFixed(0) + ' / $' + safe.avg_loss.toFixed(0), color: 'text-slate-300', tooltip: `<strong>Avg Win = Total Win PnL / Wins</strong><br>= $${grossProfit.toFixed(2)} / ${safe.wins} = $${safe.avg_win.toFixed(2)}<br><br><strong>Avg Loss = Total Loss PnL / Losses</strong><br>= $${grossLoss.toFixed(2)} / ${safe.losses} = $${Math.abs(safe.avg_loss).toFixed(2)}` },
+      ];
+
+      const grid = document.getElementById('stats-grid');
+      if (!grid) {
+        console.error('[RENDER] stats-grid element not found!');
+        return;
+      }
+      
+      const cardsHTML = cards.map(c => `
+        <div class="bg-slate-900 border border-slate-800 p-3 relative">
+          <div class="flex items-start justify-between">
+            <div class="text-[11px] text-slate-500 uppercase tracking-wider">${c.label}</div>
+            ${c.tooltip ? `<div class="stat-tooltip">
+              <span class="text-slate-600 hover:text-slate-400 text-xs">?</span>
+              <span class="tooltip-text">${c.tooltip}</span>
+            </div>` : ''}
+          </div>
+          <div class="text-lg font-bold mt-1 ${c.color}">${c.value}</div>
+        </div>
+      `).join('');
+      grid.innerHTML = cardsHTML;
+
+      // Second row of stats
+      const cards2 = [
+        { label: 'Wins', value: safe.wins, tooltip: 'Total number of profitable trades.' },
+        { label: 'Losses', value: safe.losses, tooltip: 'Total number of losing trades.' },
+        { label: 'Best Trade', value: '$' + safe.best_trade.toFixed(2), color: 'text-emerald-400', tooltip: 'The single most profitable trade in the backtest.' },
+        { label: 'Worst Trade', value: '$' + safe.worst_trade.toFixed(2), color: 'text-red-400', tooltip: 'The single largest losing trade in the backtest.' },
+        { label: 'Win Streak', value: safe.max_win_streak, tooltip: 'Maximum number of consecutive winning trades.' },
+        { label: 'Loss Streak', value: safe.max_loss_streak, tooltip: 'Maximum number of consecutive losing trades.' },
+        { label: 'Total Commission', value: '$' + safe.total_commission.toFixed(2), color: 'text-orange-400', tooltip: 'Sum of all commission fees paid across all trades.' },
+        { label: 'Total Slippage', value: '$' + safe.total_slippage_cost.toFixed(2), color: 'text-orange-400', tooltip: 'Total cost of slippage (difference between expected and actual fill prices).' },
+      ];
+      grid.innerHTML += cards2.map(c => `
+        <div class="bg-slate-900/50 border border-slate-800/50 p-3 relative">
+          <div class="flex items-start justify-between">
+            <div class="text-[10px] text-slate-600 uppercase">${c.label}</div>
+            ${c.tooltip ? `<div class="stat-tooltip">
+              <span class="text-slate-600 hover:text-slate-400 text-xs">?</span>
+              <span class="tooltip-text">${c.tooltip}</span>
+            </div>` : ''}
+          </div>
+          <div class="text-sm font-semibold mt-0.5 ${c.color || 'text-slate-300'}">${c.value}</div>
+        </div>
+      `).join('');
+    }
+
+    // ── Equity chart (Plotly) ──
+    function renderEquityChart(equity, drawdown, trades, mode = 'trade') {
+      if (!equity || equity.length === 0) equity = [[0, 0]];
+      if (!drawdown || drawdown.length === 0) drawdown = [[0, 0]];
+      
+      const tradeNums = equity.map(e => e[0]);
+      const eqValues  = equity.map(e => e[1]);
+      const ddValues  = drawdown.map(d => d[1]);
+
+      let xValues, xAxisTitle, hoverTemplate;
+      
+      if (mode === 'date' && trades && trades.length > 0) {
+        xValues = equity.map((e, idx) => {
+          const tradeIdx = e[0] - 1;
+          if (tradeIdx >= 0 && tradeIdx < trades.length) {
+            return trades[tradeIdx].exit_time;
+          }
+          return '';
+        });
+        xAxisTitle = 'Date';
+        hoverTemplate = '%{x}<br>Equity: $%{y:,.2f}<extra></extra>';
+      } else {
+        xValues = tradeNums;
+        xAxisTitle = 'Trade #';
+        hoverTemplate = 'Trade %{x}<br>Equity: $%{y:,.2f}<extra></extra>';
+      }
+
+      const traces = [
+        {
+          x: xValues, y: eqValues, type: 'scatter', mode: 'lines',
+          name: 'Equity', line: { color: '#22c55e', width: 1.5 },
+          hovertemplate: hoverTemplate,
+        },
+        {
+          x: xValues, y: ddValues, type: 'scatter', fill: 'tozeroy',
+          name: 'Drawdown', line: { color: '#ef4444', width: 1 },
+          fillcolor: 'rgba(239,68,68,0.15)',
+          hovertemplate: mode === 'date' ? '%{x}<br>Drawdown: $%{y:,.2f}<extra></extra>' : 'Trade %{x}<br>Drawdown: $%{y:,.2f}<extra></extra>',
+        },
+      ];
+
+      const layout = {
+        autosize: true,
+        paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
+        font: { color: '#94a3b8', size: 11 },
+        margin: { l: 60, r: 20, t: 10, b: mode === 'date' ? 80 : 40 },
+        xaxis: { 
+          title: xAxisTitle, 
+          gridcolor: '#1e293b', 
+          zerolinecolor: '#334155',
+          tickangle: mode === 'date' ? -45 : 0,
+          tickfont: { size: mode === 'date' ? 9 : 11 }
+        },
+        yaxis: { title: 'PnL ($)', gridcolor: '#1e293b', zerolinecolor: '#475569', tickprefix: '$' },
+        legend: { orientation: 'h', y: 1.02, x: 0 },
+        hovermode: 'x unified',
+      };
+
+      Plotly.newPlot('equity-chart', traces, layout, { responsive: true, displayModeBar: false });
+    }
+
+    // ── Toggle equity chart X-axis ──
+    function toggleEquityChartAxis() {
+      if (!currentEquityCurve || !currentDrawdownCurve || !currentTrades) {
+        console.warn('No data available to toggle equity chart axis');
+        return;
+      }
+      
+      equityChartMode = equityChartMode === 'trade' ? 'date' : 'trade';
+      
+      const $toggleBtn = document.getElementById('equity-axis-toggle');
+      if ($toggleBtn) {
+        $toggleBtn.textContent = equityChartMode === 'trade' ? 'Switch to Date' : 'Switch to Trade #';
+      }
+      
+      renderEquityChart(currentEquityCurve, currentDrawdownCurve, currentTrades, equityChartMode);
+    }
+
+    // ── Monthly PnL chart ──
+    function renderMonthlyChart(monthly) {
+      const months = Object.keys(monthly);
+      const values = Object.values(monthly);
+      const colors = values.map(v => v >= 0 ? '#22c55e' : '#ef4444');
+
+      const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      const shortLabels = months.map(m => {
+        const [y, mon] = m.split('-');
+        return `${monthNames[parseInt(mon)-1]} ${y.slice(2)}`;
+      });
+
+      const totalMonths = months.length;
+      const dtick = totalMonths > 48 ? 6 : totalMonths > 24 ? 3 : totalMonths > 12 ? 2 : 1;
+
+      const traces = [{
+        x: shortLabels, y: values, type: 'bar',
+        marker: { color: colors, opacity: 0.85 },
+        hovertemplate: '%{x}<br>$%{y:,.2f}<extra></extra>',
+      }];
+
+      const layout = {
+        paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
+        font: { color: '#94a3b8', size: 10 },
+        margin: { l: 60, r: 20, t: 10, b: 70 },
+        xaxis: {
+          gridcolor: '#1e293b',
+          tickangle: -45,
+          dtick: dtick,
+          tickfont: { size: 9 },
+          categoryorder: 'array',
+          categoryarray: shortLabels,
+        },
+        yaxis: { gridcolor: '#1e293b', zerolinecolor: '#475569', tickprefix: '$' },
+        hovermode: 'x',
+        bargap: 0.25,
+      };
+
+      Plotly.newPlot('monthly-chart', traces, layout, { responsive: true, displayModeBar: false });
+    }
+
+    // ── Yearly summary ──
+    function renderYearly(yearly) {
+      const grid = document.getElementById('yearly-grid');
+      grid.innerHTML = Object.entries(yearly).map(([year, pnl]) => {
+        const color = pnl >= 0 ? 'text-emerald-400 border-emerald-900/50' : 'text-red-400 border-red-900/50';
+        const bg = pnl >= 0 ? 'bg-emerald-950/30' : 'bg-red-950/30';
+         return `
+           <div class="border ${color} ${bg} p-3 text-center">
+             <div class="text-[11px] text-slate-500">${year}</div>
+             <div class="text-sm font-bold mt-0.5 ${pnl >= 0 ? 'text-emerald-400' : 'text-red-400'}">
+               ${pnl >= 0 ? '+' : ''}$${pnl.toLocaleString(undefined, {minimumFractionDigits:2})}
+             </div>
+           </div>`;
+      }).join('');
+    }
+
+    // ── Trade table ──
+    function renderTradeTable(trades) {
+      const badge = document.getElementById('trade-count-badge');
+      if (badge) badge.textContent = `${trades.length} trades`;
+      const tbody = document.getElementById('trade-tbody');
+      if (!tbody) return;
+
+      const html = [];
+      for (const t of trades) {
+        const pnlColor = t.pnl > 0 ? 'text-emerald-400' : t.pnl < 0 ? 'text-red-400' : 'text-slate-400';
+        const dirColor = t.direction === 'Long' ? 'text-blue-400' : 'text-orange-400';
+        html.push(`<tr class="hover:bg-slate-800/40 transition-colors cursor-pointer" onclick="viewTrade(${t.id - 1})">
+          <td class="px-3 py-1.5 text-slate-500">${t.id}</td>
+          <td class="px-3 py-1.5 text-slate-300">${t.entry_time}</td>
+          <td class="px-3 py-1.5 text-slate-300">${t.exit_time}</td>
+          <td class="px-3 py-1.5 font-medium ${dirColor}">${t.direction}</td>
+          <td class="px-3 py-1.5 text-right text-slate-400">${t.contracts}</td>
+          <td class="px-3 py-1.5 text-right text-slate-300">${t.entry_price.toFixed(2)}</td>
+          <td class="px-3 py-1.5 text-right text-slate-300">${t.exit_price.toFixed(2)}</td>
+          <td class="px-3 py-1.5 text-right font-medium ${pnlColor}">$${t.pnl.toFixed(2)}</td>
+          <td class="px-3 py-1.5 text-right text-slate-500">${t.duration_min}</td>
+        </tr>`);
+      }
+      tbody.innerHTML = html.join('');
+    }
+
+    // ═══════════════════════════════════════════
+    // Trade Chart Viewer
+    // ═══════════════════════════════════════════
+    let chartCurrentIdx = 0;
+    let chartTotalTrades = 0;
+
+    function navigateChart(delta) {
+      const newIdx = chartCurrentIdx + delta;
+      if (newIdx < 0 || newIdx >= chartTotalTrades) return;
+      chartCurrentIdx = newIdx;
+      loadTradeChart(newIdx);
+    }
+
+    function viewTrade(idx) {
+      chartCurrentIdx = idx;
+      loadTradeChart(idx);
+      const $chartViewer = document.getElementById('chart-viewer');
+      if ($chartViewer) {
+        $chartViewer.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    async function loadTradeChart(idx) {
+      const $chartViewer = document.getElementById('chart-viewer');
+      if ($chartViewer) {
+        $chartViewer.classList.remove('hidden');
+        $chartViewer.style.position = 'relative';
+      }
+
+      try {
+        const res = await fetch(`/api/trade-chart/${idx}`);
+        if (!res.ok) {
+          const err = await res.json();
+          await showAlert('Error loading chart: ' + (err.error || res.statusText), 'Chart Error');
+          return;
+        }
+        const data = await res.json();
+        chartTotalTrades = data.total_trades;
+        renderTradeChart(data);
+      } catch (e) {
+        await showAlert('Error: ' + e.message, 'Chart Error');
+      }
+    }
+
+    function renderTradeChart(data) {
+      const { trade, candles, fast_ema, slow_ema, fill_markers, levels, orb, total_trades } = data;
+
+      const $chartCounter = document.getElementById('chart-trade-counter');
+      const $chartInfo = document.getElementById('chart-info-strip');
+      if ($chartCounter) $chartCounter.textContent = `Trade ${trade.id} / ${total_trades}`;
+
+      const pnlColor = trade.pnl >= 0 ? 'text-emerald-400' : 'text-red-400';
+      const dirColor = trade.direction === 'Long' ? 'text-blue-400' : 'text-orange-400';
+      if ($chartInfo) {
+        $chartInfo.innerHTML = `
+          <span class="font-semibold ${dirColor}">${trade.direction}</span>
+          <span class="text-slate-500">|</span>
+          <span class="text-slate-300">Entry: <span class="font-mono">${trade.entry_price.toFixed(2)}</span></span>
+          <span class="text-slate-500">|</span>
+          <span class="font-semibold ${pnlColor}">PnL: $${trade.pnl.toFixed(2)}</span>
+          <span class="text-slate-500">|</span>
+          <span class="text-slate-400">${trade.contracts} contracts</span>
+          <span class="text-slate-500">|</span>
+          <span class="text-slate-400">${trade.duration_min} min</span>
+          <span class="text-slate-500">|</span>
+          <span class="text-slate-400">${trade.wins}W / ${trade.losses}L</span>
+          <span class="text-slate-500">|</span>
+          <span class="text-slate-500 text-[10px]">${trade.entry_time}</span>
+        `;
+      }
+
+      const times = candles.map(c => c[0]);
+      const opens = candles.map(c => c[1]);
+      const highs = candles.map(c => c[2]);
+      const lows  = candles.map(c => c[3]);
+      const closes= candles.map(c => c[4]);
+
+      const candleTrace = {
+        x: times, open: opens, high: highs, low: lows, close: closes,
+        type: 'candlestick', name: 'Price',
+        increasing: { line: { color: '#22c55e' }, fillcolor: '#22c55e' },
+        decreasing: { line: { color: '#ef4444' }, fillcolor: '#ef4444' },
+        whiskerwidth: 0.5,
+        hoverinfo: 'x+text',
+      };
+
+      const fastEmaTrace = {
+        x: times, y: fast_ema, type: 'scatter', mode: 'lines',
+        name: 'Fast EMA', line: { color: '#60a5fa', width: 1.2, dash: 'solid' },
+        hoverinfo: 'skip',
+      };
+      const slowEmaTrace = {
+        x: times, y: slow_ema, type: 'scatter', mode: 'lines',
+        name: 'Slow EMA', line: { color: '#f59e0b', width: 1.2, dash: 'solid' },
+        hoverinfo: 'skip',
+      };
+
+      const entryMarker = {
+        x: [trade.entry_time], y: [trade.entry_price],
+        type: 'scatter', mode: 'markers+text',
+        name: 'Entry',
+        marker: {
+          symbol: trade.direction === 'Long' ? 'triangle-up' : 'triangle-down',
+          size: 14,
+          color: trade.direction === 'Long' ? '#3b82f6' : '#f97316',
+          line: { color: 'white', width: 1 },
+        },
+        text: [trade.direction === 'Long' ? 'BUY' : 'SELL'],
+        textposition: trade.direction === 'Long' ? 'top center' : 'bottom center',
+        textfont: { color: '#94a3b8', size: 9 },
+        hovertemplate: `Entry @ ${trade.entry_price.toFixed(2)}<extra></extra>`,
+      };
+
+      const fillX = [], fillY = [], fillText = [], fillColors = [], fillSymbols = [];
+      for (const f of fill_markers) {
+        fillX.push(f.time);
+        fillY.push(f.price);
+        const pnlStr = f.pnl >= 0 ? `+$${f.pnl.toFixed(2)}` : `$${f.pnl.toFixed(2)}`;
+        fillText.push(`${f.reason} ${pnlStr}`);
+        if (f.reason.startsWith('TP')) {
+          fillColors.push('#22c55e');
+          fillSymbols.push('star');
+        } else if (f.reason === 'SL' || f.reason === 'TrailingSL' || f.reason === 'BreakEven') {
+          fillColors.push('#ef4444');
+          fillSymbols.push('x');
+        } else {
+          fillColors.push('#94a3b8');
+          fillSymbols.push('circle');
+        }
+      }
+      const fillTrace = {
+        x: fillX, y: fillY, type: 'scatter', mode: 'markers+text',
+        name: 'Exits',
+        marker: { symbol: fillSymbols, size: 10, color: fillColors, line: { color: 'white', width: 1 } },
+        text: fillText,
+        textposition: trade.direction === 'Long' ? 'top center' : 'bottom center',
+        textfont: { color: '#94a3b8', size: 8 },
+        hovertemplate: '%{text}<br>@ %{y:.2f}<extra></extra>',
+      };
+
+      const traces = [candleTrace, fastEmaTrace, slowEmaTrace, entryMarker, fillTrace];
+
+      const shapes = [];
+      for (const lev of levels) {
+        const color = lev.type === 'sl' ? 'rgba(239,68,68,0.5)' : 'rgba(34,197,94,0.4)';
+        const dash = lev.type === 'sl' ? 'dash' : 'dot';
+        shapes.push({
+          type: 'line', xref: 'paper', x0: 0, x1: 1,
+          yref: 'y', y0: lev.price, y1: lev.price,
+          line: { color, width: 1, dash },
+        });
+      }
+
+      if (orb) {
+        shapes.push({
+          type: 'rect', xref: 'paper', x0: 0, x1: 1,
+          yref: 'y', y0: orb.low, y1: orb.high,
+          fillcolor: 'rgba(168,85,247,0.08)',
+          line: { color: 'rgba(168,85,247,0.3)', width: 1, dash: 'dot' },
+        });
+      }
+
+      const annotations = [];
+      for (const lev of levels) {
+        const color = lev.type === 'sl' ? '#ef4444' : '#22c55e';
+        annotations.push({
+          xref: 'paper', x: 1.01, yref: 'y', y: lev.price,
+          text: `${lev.label} ${lev.price.toFixed(2)}`,
+          showarrow: false,
+          font: { color, size: 9 },
+          xanchor: 'left',
+        });
+      }
+      if (orb) {
+        annotations.push({
+          xref: 'paper', x: 0.01, yref: 'y', y: orb.high,
+          text: `ORB H ${orb.high.toFixed(2)}`,
+          showarrow: false,
+          font: { color: '#a855f7', size: 9 },
+          xanchor: 'left', yanchor: 'bottom',
+        });
+        annotations.push({
+          xref: 'paper', x: 0.01, yref: 'y', y: orb.low,
+          text: `ORB L ${orb.low.toFixed(2)}`,
+          showarrow: false,
+          font: { color: '#a855f7', size: 9 },
+          xanchor: 'left', yanchor: 'top',
+        });
+      }
+
+      const layout = {
+        paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
+        font: { color: '#94a3b8', size: 11 },
+        margin: { l: 60, r: 80, t: 10, b: 40 },
+        xaxis: {
+          gridcolor: '#1e293b', zerolinecolor: '#334155',
+          rangeslider: { visible: false },
+          type: 'category',
+          tickangle: -45,
+          dtick: Math.max(1, Math.floor(candles.length / 12)),
+          tickfont: { size: 9 },
+        },
+        yaxis: {
+          gridcolor: '#1e293b', zerolinecolor: '#475569',
+          side: 'right',
+          tickformat: '.2f',
+        },
+        shapes,
+        annotations,
+        legend: { orientation: 'h', y: 1.02, x: 0, font: { size: 10 } },
+        hovermode: 'x',
+        dragmode: 'pan',
+      };
+
+      Plotly.newPlot('trade-chart', traces, layout, {
+        responsive: true,
+        displayModeBar: true,
+        modeBarButtonsToRemove: ['toImage', 'sendDataToCloud', 'lasso2d', 'select2d'],
+        displaylogo: false,
+      });
+    }
+
+    // ── Responsive chart resize ──
+    function resizeAllCharts() {
+      document.querySelectorAll('.plotly-chart .js-plotly-plot').forEach(el => {
+        Plotly.Plots.resize(el);
+      });
+      ['equity-chart', 'monthly-chart', 'trade-chart'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && el.data) {
+          Plotly.Plots.resize(el);
+        }
+      });
+    }
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(resizeAllCharts, 150);
+    });
+
+    // ── Saved Backtests Management ──
+    async function getSavedBacktests() {
+      try {
+        const res = await fetch('/api/saved-backtests');
+        const data = await res.json();
+        return data.backtests || [];
+      } catch (e) {
+        console.error('Error loading saved backtests:', e);
+        return [];
+      }
+    }
+
+    async function renderSavedBacktestsList() {
+      const list = document.getElementById('saved-backtests-list');
+      if (!list) return;
+      
+      const savedBacktests = await getSavedBacktests();
+      
+      if (savedBacktests.length === 0) {
+        list.innerHTML = '<p class="text-xs text-slate-500 text-center py-4">No saved settings</p>';
+        return;
+      }
+      
+      const html = savedBacktests.map(bt => {
+        const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+        return `
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}">
+            <div class="flex items-center justify-between">
+              <div class="flex-1 min-w-0">
+                <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+              </div>
+              <button class="ml-2 px-1.5 py-0.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all text-sm font-bold" onclick="deleteBacktest('${bt.id}', event)" title="Delete settings">
+                ×
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      
+      list.innerHTML = html;
+      
+      // Add click handlers to load backtests
+      const items = list.querySelectorAll('[data-id]');
+      items.forEach(el => {
+        el.addEventListener('click', (e) => {
+          if (e.target.tagName === 'BUTTON') return; // Don't load if clicking delete
+          const id = el.dataset.id;
+          loadSavedBacktest(id);
+        });
+      });
+    }
+
+    async function loadSavedBacktest(id) {
+      try {
+        const res = await fetch(`/api/saved-backtest/${id}`);
+        if (!res.ok) {
+          await showAlert('Error loading saved backtest', 'Error');
+          return;
+        }
+        const data = await res.json();
+        if (data.data) {
+          window.currentBacktestData = data.data;
+          renderResults(data.data);
+          setTimeout(() => resizeAllCharts(), 200);
+        }
+      } catch (e) {
+        await showAlert('Error: ' + e.message, 'Error');
+      }
+    }
+
+    async function deleteBacktest(id, event) {
+      event.stopPropagation();
+      
+      const confirmed = await showConfirm('Delete this saved settings preset?', 'Delete Settings');
+      if (!confirmed) return;
+      
+      try {
+        const res = await fetch(`/api/saved-backtest/${id}`, {
+          method: 'DELETE',
+        });
+        
+        if (!res.ok) {
+          const err = await res.json();
+          await showAlert('Error deleting settings: ' + (err.error || res.statusText), 'Delete Error');
+          return;
+        }
+        
+        renderSavedBacktestsList();
+      } catch (e) {
+        await showAlert('Error deleting settings: ' + e.message, 'Delete Error');
+      }
+    }
+
+    // Make deleteBacktest available globally for onclick
+    window.deleteBacktest = deleteBacktest;
+
+    // ── Init ──
+    async function init() {
+      initDOMRefs();
+      
+      // Load backtest data from sessionStorage first (critical - show immediately)
+      const storedData = sessionStorage.getItem('backtestData');
+      if (storedData) {
+        try {
+          const data = JSON.parse(storedData);
+          console.log('[STATS] Loading stored backtest data');
+          window.currentBacktestData = data;
+          // Render immediately
+          renderResults(data);
+          setTimeout(() => resizeAllCharts(), 100);
+        } catch (e) {
+          console.error('[STATS] Error parsing stored data:', e);
+        }
+      }
+
+      // Defer non-critical API calls to improve perceived performance
+      requestAnimationFrame(() => {
+        // Load data info (non-blocking)
+        fetch('/api/info')
+          .then(r => r.json())
+          .then(infoRes => {
+            const infoEl = document.getElementById('data-info');
+            if (infoEl && infoRes.total_bars) {
+              infoEl.textContent = `${infoRes.total_bars.toLocaleString()} bars  |  ${infoRes.start_date} → ${infoRes.end_date}  |  ${infoRes.file}`;
+            }
+          })
+          .catch(e => console.error('Error loading data info:', e));
+
+        // Load saved backtests (non-blocking)
+        renderSavedBacktestsList();
+      });
+
+      // Save button handler
+      const saveBtn = document.getElementById('save-backtest-btn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          // Redirect to backtest page to save settings
+          window.location.href = '/';
+        });
+      }
+
+      // Attach event listeners
+      const $equityAxisToggle = document.getElementById('equity-axis-toggle');
+      if ($equityAxisToggle) {
+        $equityAxisToggle.addEventListener('click', toggleEquityChartAxis);
+      }
+
+      const $chartPrev = document.getElementById('chart-prev');
+      const $chartNext = document.getElementById('chart-next');
+      const $chartFirst = document.getElementById('chart-first');
+      const $chartLast = document.getElementById('chart-last');
+      const $chartClose = document.getElementById('chart-close');
+
+      if ($chartPrev) $chartPrev.addEventListener('click', () => navigateChart(-1));
+      if ($chartNext) $chartNext.addEventListener('click', () => navigateChart(1));
+      if ($chartFirst) $chartFirst.addEventListener('click', () => { chartCurrentIdx = 0; loadTradeChart(0); });
+      if ($chartLast) $chartLast.addEventListener('click', () => { chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); });
+      if ($chartClose) $chartClose.addEventListener('click', () => { 
+        const $chartViewer = document.getElementById('chart-viewer');
+        if ($chartViewer) $chartViewer.classList.add('hidden');
+      });
+
+      // Keyboard navigation
+      document.addEventListener('keydown', (e) => {
+        const $chartViewer = document.getElementById('chart-viewer');
+        if (!$chartViewer || $chartViewer.classList.contains('hidden')) return;
+        if (e.key === 'ArrowLeft') { e.preventDefault(); navigateChart(-1); }
+        if (e.key === 'ArrowRight') { e.preventDefault(); navigateChart(1); }
+        if (e.key === 'Home') { e.preventDefault(); chartCurrentIdx = 0; loadTradeChart(0); }
+        if (e.key === 'End') { e.preventDefault(); chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); }
+        if (e.key === 'Escape') { $chartViewer.classList.add('hidden'); }
+      });
+    }
+
+    // ── Boot ──
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  </script>
+</body>
+</html>

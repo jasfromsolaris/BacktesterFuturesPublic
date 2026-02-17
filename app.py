@@ -56,6 +56,7 @@ from backtester_numba import (
 
 DATA_FILE = "NT_BarExport.txt"
 BASE_DIR = Path(__file__).parent
+DATA_DIR = BASE_DIR / "data"  # Dedicated folder for data files
 
 app = FastAPI(title="BananaAlgo Backtester")
 
@@ -90,15 +91,24 @@ optimizer_progress = {
     "best_score": None,
     "best_params": None,
     "elapsed_sec": 0,
+    "top_results": [],       # Top 20 results (sorted by score)
+    "logs": [],              # Log messages (max 100 entries)
 }
 optimizer_cancel_flag = False
+_optimizer_results_buffer = []  # Buffer to maintain top 20 during optimization
 
 
 @app.on_event("startup")
 async def startup():
     global bars, bar_arrays, data_info
     
-    data_path = BASE_DIR / DATA_FILE
+    # Create data directory if it doesn't exist
+    DATA_DIR.mkdir(exist_ok=True)
+    
+    data_path = DATA_DIR / DATA_FILE
+    # Fallback to base directory for backward compatibility
+    if not data_path.exists():
+        data_path = BASE_DIR / DATA_FILE
     print(f"Loading data from {data_path}...")
     t0 = time.time()
     bars = load_data(str(data_path))
@@ -162,6 +172,53 @@ async def root():
     return FileResponse(str(BASE_DIR / "static" / "index.html"))
 
 
+@app.get("/optimize")
+async def optimize_page():
+    optimize_path = BASE_DIR / "static" / "optimize.html"
+    if not optimize_path.exists():
+        raise FileNotFoundError(f"optimize.html not found at {optimize_path}")
+    print(f"[ROUTE] Serving optimize.html from {optimize_path}")
+    return FileResponse(
+        str(optimize_path),
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "Content-Type": "text/html; charset=utf-8"
+        }
+    )
+
+
+@app.get("/stats")
+async def stats_page():
+    return FileResponse(str(BASE_DIR / "static" / "stats.html"))
+
+
+@app.get("/funded")
+async def funded_page():
+    return FileResponse(str(BASE_DIR / "static" / "funded.html"))
+
+
+@app.get("/guide")
+async def guide_page():
+    return FileResponse(str(BASE_DIR / "static" / "guide.html"))
+
+
+@app.get("/community")
+async def community_page():
+    return FileResponse(str(BASE_DIR / "static" / "community.html"))
+
+
+@app.get("/downloads")
+async def downloads_page():
+    return FileResponse(str(BASE_DIR / "static" / "downloads.html"))
+
+
+@app.get("/settings")
+async def settings_page():
+    return FileResponse(str(BASE_DIR / "static" / "settings.html"))
+
+
 @app.get("/api/info")
 async def get_info():
     """Return data file info."""
@@ -171,8 +228,13 @@ async def get_info():
 @app.get("/api/defaults")
 async def get_defaults():
     """Return default strategy parameters."""
-    d = asdict(StrategyParams())
-    return d
+    try:
+        d = asdict(StrategyParams())
+        return d
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
 
 
 @app.post("/api/backtest")
@@ -180,6 +242,9 @@ async def api_backtest(request: Request):
     """Run a backtest with the given parameters."""
     body = await request.json()
 
+    # Extract data file (if provided)
+    data_file = body.get("DataFile", None)
+    
     # Filter to valid StrategyParams keys
     valid_keys = set(asdict(StrategyParams()).keys())
     params_dict = {}
@@ -189,7 +254,7 @@ async def api_backtest(request: Request):
 
     loop = asyncio.get_event_loop()
     try:
-        result = await loop.run_in_executor(executor, _run_backtest_sync, params_dict)
+        result = await loop.run_in_executor(executor, _run_backtest_sync, params_dict, data_file)
         return result
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
@@ -204,7 +269,17 @@ async def get_progress():
 @app.get("/api/optimizer-progress")
 async def get_optimizer_progress():
     """Return current optimizer progress (polled by frontend)."""
-    return optimizer_progress
+    try:
+        # Ensure optimizer_progress has all required keys
+        if "logs" not in optimizer_progress:
+            optimizer_progress["logs"] = []
+        if "top_results" not in optimizer_progress:
+            optimizer_progress["top_results"] = []
+        return optimizer_progress
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
 
 
 @app.post("/api/optimizer-cancel")
@@ -553,25 +628,40 @@ async def api_prop_sim(request: Request):
 # Backtest runner (runs in thread pool)
 # ═══════════════════════════════════════════════════════════
 
-def _run_backtest_sync(params_dict: dict) -> dict:
+def _run_backtest_sync(params_dict: dict, data_file: str = None) -> dict:
     """Synchronous backtest execution."""
-    global last_indicators, last_completed_trades, backtest_progress
+    global last_indicators, last_completed_trades, backtest_progress, bars
+
+    # Load data file if specified, otherwise use global bars
+    test_bars = bars
+    if data_file:
+        # Try data directory first, then fallback to base directory
+        data_path = DATA_DIR / data_file
+        if not data_path.exists():
+            data_path = BASE_DIR / data_file
+        if not data_path.exists():
+            raise ValueError(f"Data file not found: {data_file}")
+        print(f"Loading data from {data_file}...")
+        test_bars = load_data(str(data_path))
+        if not test_bars:
+            raise ValueError(f"Failed to load data from {data_file}")
+        print(f"  Loaded {len(test_bars):,} bars from {data_file}")
 
     backtest_progress = {
         "phase": "indicators", "percent": 0,
-        "bars_done": 0, "total_bars": len(bars),
+        "bars_done": 0, "total_bars": len(test_bars),
         "trades": 0, "pnl": 0.0,
     }
 
     t0 = time.time()
 
     p = StrategyParams(**params_dict)
-    ind = compute_indicators(bars, p)
+    ind = compute_indicators(test_bars, p)
     t_ind = time.time() - t0
 
     backtest_progress["phase"] = "backtest"
 
-    bt = BananaBacktester(bars, ind, p)
+    bt = BananaBacktester(test_bars, ind, p)
 
     # Wire up progress callback
     def on_progress(bars_done, total, trade_count, pnl):
@@ -1169,7 +1259,13 @@ def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
         elif objective == "mc_blow_rate_inv":
             return m.get("mc_survival_rate", 0) if _opt_needs_mc else 0
         else:
-            return m.get(objective, 0)
+            score_val = m.get(objective, None)
+            if score_val is None:
+                # Objective key not found in metrics - this shouldn't happen
+                # Return 0 as fallback, but this indicates a bug
+                print(f"[WARNING] Objective '{objective}' not found in metrics. Available keys: {list(m.keys())}")
+                return 0
+            return score_val
     
     trade_list = gpu_result.get("trades", [])
     val_info = {}
@@ -1381,7 +1477,13 @@ def evaluate_combo(combo_dict):
         elif objective == "mc_blow_rate_inv":
             return m.get("mc_survival_rate", 0) if _opt_needs_mc else 0
         else:
-            return m.get(objective, 0)
+            score_val = m.get(objective, None)
+            if score_val is None:
+                # Objective key not found in metrics - this shouldn't happen
+                # Return 0 as fallback, but this indicates a bug
+                print(f"[WARNING] Objective '{objective}' not found in metrics. Available keys: {list(m.keys())}")
+                return 0
+            return score_val
 
     trade_list = result.get("trades", [])
     val_info = {}
@@ -1460,6 +1562,152 @@ async def api_gpu_check():
         })
 
 
+@app.get("/api/data-files")
+async def get_data_files():
+    """List all available data files (.txt files in data directory)."""
+    try:
+        # Create data directory if it doesn't exist
+        DATA_DIR.mkdir(exist_ok=True)
+        
+        data_files = []
+        # Only look in data directory for data files
+        # Files to exclude (non-data files that might be in the directory)
+        exclude_files = {'requirements.txt', 'README.txt', '.gitignore'}
+        
+        for file in DATA_DIR.glob("*.txt"):
+            # Skip excluded files
+            if file.name.lower() in exclude_files:
+                continue
+            try:
+                # Fast metadata extraction: read first and last lines only
+                file_path = str(file)
+                start_date = None
+                end_date = None
+                total_bars = None
+                
+                # Count lines and get first/last dates without loading entire file
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    first_line = None
+                    last_line = None
+                    line_count = 0
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith('#'):
+                            continue
+                        if first_line is None:
+                            first_line = line
+                        last_line = line
+                        line_count += 1
+                
+                # Parse dates from first and last lines
+                if first_line:
+                    try:
+                        parts = first_line.split(';')
+                        if len(parts) >= 1:
+                            dt_str = parts[0]
+                            from datetime import datetime
+                            dt = datetime.strptime(dt_str, "%Y%m%d %H%M%S")
+                            start_date = dt.strftime("%Y-%m-%d")
+                    except:
+                        pass
+                
+                if last_line:
+                    try:
+                        parts = last_line.split(';')
+                        if len(parts) >= 1:
+                            dt_str = parts[0]
+                            from datetime import datetime
+                            dt = datetime.strptime(dt_str, "%Y%m%d %H%M%S")
+                            end_date = dt.strftime("%Y-%m-%d")
+                    except:
+                        pass
+                
+                data_files.append({
+                    "filename": file.name,
+                    "total_bars": line_count,
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "is_current": file.name == DATA_FILE,
+                })
+            except Exception as e:
+                    # If we can't read it, still include it but without details
+                    data_files.append({
+                        "filename": file.name,
+                        "total_bars": None,
+                        "start_date": None,
+                        "end_date": None,
+                        "is_current": file.name == DATA_FILE,
+                        "error": str(e),
+                    })
+        
+        # Sort by filename
+        data_files.sort(key=lambda x: x["filename"])
+        return {"files": data_files}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/api/system-info")
+async def get_system_info():
+    """Get CPU and system information."""
+    try:
+        import platform
+        import psutil
+        
+        cpu_info = {
+            "cpu_count": psutil.cpu_count(logical=False),  # Physical cores
+            "cpu_count_logical": psutil.cpu_count(logical=True),  # Logical cores
+            "cpu_freq": {
+                "current": round(psutil.cpu_freq().current, 2) if psutil.cpu_freq() else None,
+                "min": round(psutil.cpu_freq().min, 2) if psutil.cpu_freq() else None,
+                "max": round(psutil.cpu_freq().max, 2) if psutil.cpu_freq() else None,
+            },
+            "cpu_percent": psutil.cpu_percent(interval=0.1),
+            "cpu_percent_per_core": psutil.cpu_percent(interval=0.1, percpu=True),
+        }
+        
+        memory = psutil.virtual_memory()
+        memory_info = {
+            "total_gb": round(memory.total / (1024**3), 2),
+            "available_gb": round(memory.available / (1024**3), 2),
+            "used_gb": round(memory.used / (1024**3), 2),
+            "percent": memory.percent,
+        }
+        
+        system_info = {
+            "platform": platform.system(),
+            "platform_release": platform.release(),
+            "platform_version": platform.version(),
+            "architecture": platform.machine(),
+            "processor": platform.processor(),
+        }
+        
+        return {
+            "cpu": cpu_info,
+            "memory": memory_info,
+            "system": system_info,
+        }
+    except ImportError:
+        # psutil not available, return basic info
+        import platform
+        return {
+            "cpu": {
+                "cpu_count": os.cpu_count() or 1,
+                "cpu_count_logical": os.cpu_count() or 1,
+            },
+            "memory": {},
+            "system": {
+                "platform": platform.system(),
+                "platform_release": platform.release(),
+                "architecture": platform.machine(),
+                "processor": platform.processor(),
+            },
+            "note": "psutil not available - limited system info",
+        }
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
 # ═══════════════════════════════════════════════════════════
 # Optimizer endpoint
 # ═══════════════════════════════════════════════════════════
@@ -1505,6 +1753,7 @@ async def api_optimize(request: Request):
         mc_sims     = body.get("mcSims", 2000)
         opt_params  = body.get("params", [])
         base_params = body.get("baseParams", {})
+        data_file   = body.get("DataFile", None)  # Optional data file override
 
         # Validation parameters
         validation   = body.get("validation", "none")       # "none" | "wfa" | "cpcv"
@@ -1516,32 +1765,76 @@ async def api_optimize(request: Request):
         cpcv_purge   = val_params.get("purge_pct", 1.0) / 100.0   # UI sends %, we need fraction
         cpcv_embargo  = val_params.get("embargo_pct", 1.0) / 100.0
         gpu_mode    = body.get("gpuMode", False)
+        
+        # Initialize use_gpu early to avoid UnboundLocalError
+        use_gpu = False
 
         if not opt_params:
             return JSONResponse(status_code=400, content={"error": "No parameters to optimize."})
 
-        # Build ParamSpace
-        space = ParamSpace(opt_params)
-        param_names = space.names
+        # ── Progress callback setup (early so we can log initialization) ──
+        t0 = time.time()
+        _optimizer_results_buffer.clear()
 
-        # For grid search, cap total combos
-        if method == "grid":
-            total_grid = space.grid_size()
-            if total_grid > 50000:
-                return JSONResponse(status_code=400, content={
-                    "error": f"Too many combinations ({total_grid:,}). Reduce parameter ranges / increase step sizes. Max is 50,000."
-                })
-            budget = total_grid
+        def add_log(message, level="info"):
+            """Add a log message to optimizer_progress."""
+            try:
+                timestamp = datetime.now().strftime("%H:%M:%S")
+                log_entry = {
+                    "time": timestamp,
+                    "level": level,  # "info", "success", "warning", "error"
+                    "message": message
+                }
+                # Ensure logs list exists
+                if "logs" not in optimizer_progress:
+                    optimizer_progress["logs"] = []
+                optimizer_progress["logs"].append(log_entry)
+                # Keep only last 100 logs
+                if len(optimizer_progress["logs"]) > 100:
+                    optimizer_progress["logs"] = optimizer_progress["logs"][-100:]
+            except Exception as e:
+                # If logging fails, at least print to console
+                print(f"[OPTIMIZER LOG ERROR] {message}: {e}")
 
-        # MC needed?
-        mc_objectives = {
-            "mc_pass_rate", "mc_avg_days_to_pass", "mc_pct_getting_payout",
-            "mc_avg_first_payout", "mc_total_avg_gross", "mc_total_avg_net",
-            "mc_survival_rate", "mc_drawdown_lock_rate", "mc_blow_rate_inv",
-            "mc_roi", "mc_cost_efficiency", "custom",
-        }
-        needs_mc = objective in mc_objectives
+        def on_progress(done, total):
+            optimizer_progress["evals_done"]  = done
+            optimizer_progress["evals_total"] = total if total > 0 else done  # For infinite mode
+            optimizer_progress["elapsed_sec"] = round(time.time() - t0, 1)
+            
+            # Update top 20 results from cache
+            all_results = []
+            for combo_key, result in _opt_result_cache.items():
+                if isinstance(result, dict) and 'score' in result:
+                    all_results.append(result)
+            
+            # Sort by score (descending for maximize, ascending for minimize)
+            reverse = (direction == "maximize")
+            all_results.sort(key=lambda x: x.get('score', 0), reverse=reverse)
+            
+            # Keep top 20
+            top_20 = all_results[:20]
+            optimizer_progress["top_results"] = top_20
+            if top_20:
+                optimizer_progress["best_score"] = top_20[0].get("score")
+                optimizer_progress["best_params"] = top_20[0].get("params")
 
+        def is_cancelled():
+            return optimizer_cancel_flag
+
+        # Reset progress and set status early so frontend can start polling
+        optimizer_cancel_flag = False
+        optimizer_progress.update({
+            "status": "running", "method": method,
+            "evals_done": 0, "evals_total": budget,
+            "best_score": None, "best_params": None,
+            "elapsed_sec": 0,
+            "top_results": [],
+            "logs": [],
+        })
+        
+        # ── Log initialization steps ──
+        add_log("Initializing optimization...", "info")
+        
         # Objective label lookup
         objective_labels = {
             "profit_factor": "Profit Factor", "total_pnl": "Net PnL ($)",
@@ -1555,10 +1848,59 @@ async def api_optimize(request: Request):
             "mc_blow_rate_inv": "Blow Rate (w/o payout)", "mc_roi": "First Payout ROI",
             "mc_cost_efficiency": "Cost to First Payout", "custom": "Custom Formula",
         }
+        
+        add_log(f"Method: {method.upper()}, Objective: {objective_labels.get(objective, objective)}, Direction: {direction}", "info")
+        add_log(f"Parameters to optimize: {len(opt_params)}", "info")
+
+        # Build ParamSpace
+        add_log("Building parameter space...", "info")
+        space = ParamSpace(opt_params)
+        param_names = space.names
+
+        # For grid search, cap total combos
+        if method == "grid":
+            total_grid = space.grid_size()
+            if total_grid > 50000:
+                return JSONResponse(status_code=400, content={
+                    "error": f"Too many combinations ({total_grid:,}). Reduce parameter ranges / increase step sizes. Max is 50,000."
+                })
+            budget = total_grid
+            add_log(f"Grid search: {total_grid:,} total combinations", "info")
+
+        # MC needed?
+        mc_objectives = {
+            "mc_pass_rate", "mc_avg_days_to_pass", "mc_pct_getting_payout",
+            "mc_avg_first_payout", "mc_total_avg_gross", "mc_total_avg_net",
+            "mc_survival_rate", "mc_drawdown_lock_rate", "mc_blow_rate_inv",
+            "mc_roi", "mc_cost_efficiency", "custom",
+        }
+        needs_mc = objective in mc_objectives
+        if needs_mc:
+            add_log(f"Monte Carlo simulation enabled: {mc_sims:,} simulations per evaluation", "info")
+
+        # ── Load data file if specified, otherwise use global bars ──
+        opt_bars = bars
+        opt_bar_arrays_local = bar_arrays
+        if data_file:
+            add_log(f"Loading custom data file: {data_file}...", "info")
+            # Try data directory first, then fallback to base directory
+            data_path = DATA_DIR / data_file
+            if not data_path.exists():
+                data_path = BASE_DIR / data_file
+            if not data_path.exists():
+                return JSONResponse(status_code=400, content={"error": f"Data file not found: {data_file}"})
+            opt_bars = load_data(str(data_path))
+            if not opt_bars:
+                return JSONResponse(status_code=400, content={"error": f"Failed to load data from {data_file}"})
+            add_log(f"Loaded {len(opt_bars):,} bars from {data_file}", "success")
+            # Convert to arrays for optimizer
+            opt_bar_arrays_local = bars_to_arrays(opt_bars)
+        else:
+            add_log(f"Using default data: {len(opt_bars):,} bars", "info")
 
         # ── Set module-level optimizer state (used by top-level evaluate_combo) ──
-        _opt_bar_arrays = bar_arrays
-        _opt_bars = bars
+        _opt_bar_arrays = opt_bar_arrays_local
+        _opt_bars = opt_bars
         _opt_base_params = base_params
         _opt_direction = direction
         _opt_objective = objective
@@ -1574,57 +1916,72 @@ async def api_optimize(request: Request):
         _opt_cpcv_embargo = cpcv_embargo
 
         # Reset caches for fresh optimization run
+        add_log("Clearing caches for fresh run...", "info")
         _opt_indicator_cache.clear()
         _opt_result_cache.clear()
-
-        # ── Progress callback ──
-        t0 = time.time()
-
-        def on_progress(done, total):
-            optimizer_progress["evals_done"]  = done
-            optimizer_progress["evals_total"] = total
-            optimizer_progress["elapsed_sec"] = round(time.time() - t0, 1)
-
-        def is_cancelled():
-            return optimizer_cancel_flag
-
-        # Reset progress
-        optimizer_cancel_flag = False
-        optimizer_progress.update({
-            "status": "running", "method": method,
-            "evals_done": 0, "evals_total": budget,
-            "best_score": None, "best_params": None,
-            "elapsed_sec": 0,
-        })
-
+        
+        # Validation setup
+        if validation != "none":
+            if validation == "wfa":
+                mode = "Anchored" if wfa_anchored else "Rolling"
+                add_log(f"Walk-Forward Analysis: {wfa_splits} splits, {mode} mode", "info")
+            elif validation == "cpcv":
+                from math import comb
+                n_paths = comb(cpcv_groups, cpcv_test)
+                add_log(f"CPCV: {cpcv_groups} groups, {cpcv_test} test groups, {n_paths} paths", "info")
+        
         # ── Run optimizer ──
         maximize = (direction == "maximize")
         
         # GPU mode: use GPU batch processing if available
-        use_gpu = gpu_mode and is_gpu_available()
+        if gpu_mode:
+            add_log("Checking GPU availability...", "info")
+            try:
+                use_gpu = is_gpu_available()
+                if use_gpu:
+                    add_log("GPU detected and available", "success")
+                else:
+                    add_log("GPU not available, falling back to CPU", "info")
+            except Exception as e:
+                add_log(f"GPU check failed: {e}", "warning")
+                use_gpu = False
+        
+        add_log(f"Starting {method} optimization with budget of {budget:,} evaluations", "info")
         if use_gpu:
             # For GPU mode, use a single worker (GPU handles parallelism)
             n_opt_workers = 1
+            add_log("GPU acceleration enabled - using batch processing", "success")
             # Create GPU batch evaluator wrapper
+            add_log("Setting up GPU batch evaluator...", "info")
             eval_fn = create_gpu_batch_evaluator(space, on_progress, is_cancelled)
+            add_log("GPU batch evaluator ready", "success")
         else:
             # CPU mode: use all available CPU cores (leave 1 for the main thread)
             n_cpu = os.cpu_count() or 1
             n_opt_workers = max(1, n_cpu - 1)
+            add_log(f"CPU mode with {n_opt_workers} worker(s)", "info")
             eval_fn = evaluate_combo
 
+        # Capture use_gpu in closure for _run function
+        use_gpu_flag = use_gpu
+        eval_fn_ref = eval_fn
+
         def _run():
+            add_log("Optimization loop started", "info")
             results = run_optimization(
-                method, space, eval_fn,
+                method, space, eval_fn_ref,
                 budget=budget, maximize=maximize,
                 progress_cb=on_progress, cancel_fn=is_cancelled,
                 n_workers=n_opt_workers,
             )
             # Flush any remaining GPU batch if using GPU mode
-            if use_gpu and hasattr(eval_fn, 'flush'):
-                eval_fn.flush()
+            if use_gpu_flag and hasattr(eval_fn_ref, 'flush'):
+                add_log("Flushing remaining GPU batch...", "info")
+                eval_fn_ref.flush()
+                add_log("GPU batch flushed", "success")
             return results
 
+        add_log("Launching optimization in background thread...", "info")
         loop = asyncio.get_event_loop()
         results = await loop.run_in_executor(None, _run)
 
@@ -1633,6 +1990,7 @@ async def api_optimize(request: Request):
         if results:
             optimizer_progress["best_score"]  = results[0].get("score")
             optimizer_progress["best_params"] = results[0].get("params")
+            add_log(f"Best score: {results[0].get('score', 0):.4f}", "success")
 
         # Build validation description for frontend
         val_desc = "None (In-Sample)"
@@ -1666,7 +2024,10 @@ async def api_optimize(request: Request):
     except Exception as e:
         import traceback
         traceback.print_exc()
-        optimizer_progress["status"] = "idle"
+        try:
+            optimizer_progress["status"] = "idle"
+        except:
+            pass  # If optimizer_progress is not accessible, continue anyway
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
@@ -1685,4 +2046,4 @@ if static_dir.exists():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)

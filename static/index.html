@@ -126,6 +126,15 @@
       border-style: solid;
       border-color: transparent transparent transparent #1e293b;
     }
+    
+    /* Ensure Settings tab content starts at top */
+    #tab-settings {
+      align-items: flex-start !important;
+    }
+    #tab-settings > div {
+      margin-top: 0 !important;
+      padding-top: 2rem;
+    }
   </style>
 </head>
 
@@ -143,22 +152,34 @@
   <!-- ═══ Main layout ═══ -->
   <div class="flex flex-1 overflow-hidden">
     
-    <!-- ═══ Left Sidebar — Tabs ═══ -->
+    <!-- ═══ Left Sidebar — Navigation ═══ -->
     <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
-      <!-- Tabs Section -->
+      <!-- Navigation Section -->
       <div class="p-2 space-y-1">
-        <button class="tab-btn active w-full px-4 py-2.5 text-sm font-medium  transition-colors bg-slate-800 text-slate-100" data-tab="backtest">
+        <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">
           Backtest
-        </button>
-        <button class="tab-btn w-full px-4 py-2.5 text-sm font-medium  transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50" data-tab="optimize">
+        </a>
+        <a href="/optimize" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
           Optimize
-        </button>
-        <button class="tab-btn w-full px-4 py-2.5 text-sm font-medium  transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50" data-tab="stats">
+        </a>
+        <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
           Stats
-        </button>
-        <button class="tab-btn w-full px-4 py-2.5 text-sm font-medium  transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50" data-tab="funded">
+        </a>
+        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
           Funded Stats
-        </button>
+        </a>
+        <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Guide
+        </a>
+        <a href="/community" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Community
+        </a>
+        <a href="/downloads" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Downloads
+        </a>
+        <a href="/settings" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Settings
+        </a>
       </div>
       
       <!-- Saved Settings Section -->
@@ -178,10 +199,20 @@
     <!-- ═══ Content Area ═══ -->
     <main class="flex-1 flex flex-col overflow-hidden">
       
-      <!-- ═══ Backtest Tab ═══ -->
-      <div id="tab-backtest" class="tab-content flex-1 overflow-y-auto bg-slate-950">
+      <!-- ═══ Backtest Content ═══ -->
+      <div class="flex-1 overflow-y-auto bg-slate-950">
         <!-- Parameters centered on page -->
         <div class="max-w-6xl mx-auto p-8" id="params-panel">
+          <!-- Data File Selector -->
+          <div class="bg-slate-900 border border-slate-800 p-4 mb-4">
+            <label class="block mb-2">
+              <span class="text-sm font-semibold text-slate-300">Data File</span>
+              <select id="data-file-select" name="DataFile" class="w-full mt-1 bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
+                <option value="">Loading...</option>
+              </select>
+            </label>
+          </div>
+          
           <div class="bg-slate-900  border border-slate-800 p-6">
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
 
@@ -434,401 +465,11 @@
         </div>
       </div>
 
-      <!-- ═══ Optimize Tab ═══ -->
-      <div id="tab-optimize" class="tab-content hidden flex-1 overflow-y-auto bg-slate-950">
-        <div class="max-w-6xl mx-auto p-8">
-          <div class="bg-slate-900 border border-slate-800 p-6">
+      <!-- ═══ Optimize Tab removed - now separate page at /optimize ═══ -->
 
-            <!-- Optimizer Template & Saved Settings Bar -->
-            <div class="mb-6 pb-5 border-b border-slate-800 space-y-3">
-              <!-- Row 1: Saved Settings (just sets param ranges) -->
-              <div class="flex flex-wrap items-center gap-3">
-                <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider whitespace-nowrap w-20">Settings</span>
-                <select id="opt-settings-select" class="flex-1 min-w-[180px] max-w-xs bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-300 focus:border-purple-500 focus:outline-none">
-                  <option value="">— select saved settings —</option>
-                </select>
-                <button id="opt-settings-load-btn" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium transition-colors" title="Apply saved settings to parameter min/max ranges">Apply Params</button>
-                <span class="text-[10px] text-slate-600 hidden sm:inline">Sets all parameter min/max to saved values</span>
-              </div>
-              <!-- Row 2: Optimizer Templates (full config) -->
-              <div class="flex flex-wrap items-center gap-3">
-                <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider whitespace-nowrap w-20">Template</span>
-                <select id="opt-template-select" class="flex-1 min-w-[180px] max-w-xs bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-300 focus:border-purple-500 focus:outline-none">
-                  <option value="">— none —</option>
-                </select>
-                <button id="opt-template-load-btn" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium transition-colors" title="Load selected template (full config)">Load</button>
-                <button id="opt-template-save-btn" class="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium transition-colors" title="Save current settings as template">Save As…</button>
-                <button id="opt-template-delete-btn" class="px-3 py-1.5 bg-slate-800 hover:bg-red-600/80 text-slate-400 hover:text-white text-xs font-medium transition-colors" title="Delete selected template">Delete</button>
-              </div>
-            </div>
+      <!-- ═══ Optimize Tab removed - now separate page at /optimize ═══ -->
 
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-
-              <!-- Objective Function -->
-              <div>
-                <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Objective Function</h3>
-                <div class="space-y-3">
-                  <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">Optimize For</label>
-                    <select id="opt-objective" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
-                      <optgroup label="── Backtest Metrics ──">
-                        <option value="profit_factor">Profit Factor</option>
-                        <option value="total_pnl">Net PnL ($)</option>
-                        <option value="sharpe">Sharpe Ratio</option>
-                        <option value="sortino">Sortino Ratio</option>
-                        <option value="win_rate">Win Rate (%)</option>
-                        <option value="max_drawdown_inv">Min Max Drawdown</option>
-                        <option value="calmar">Calmar Ratio (PnL / Max DD)</option>
-                        <option value="avg_trade">Avg Trade PnL</option>
-                      </optgroup>
-                      <optgroup label="── Funded Stats (MC Sim) ──">
-                        <option value="mc_pass_rate">Eval Pass Rate (%)</option>
-                        <option value="mc_avg_days_to_pass">Eval Avg Days to Pass (minimize)</option>
-                        <option value="mc_pct_getting_payout">% Getting First Payout</option>
-                        <option value="mc_avg_first_payout">Avg First Payout Amount ($)</option>
-                        <option value="mc_total_avg_gross">Avg Total Gross Payouts ($)</option>
-                        <option value="mc_total_avg_net">Avg Net to Trader ($)</option>
-                        <option value="mc_survival_rate">Master Survival Rate (%)</option>
-                        <option value="mc_drawdown_lock_rate">Drawdown Lock Rate (%)</option>
-                        <option value="mc_blow_rate_inv">Min Blow Rate (without payout)</option>
-                      </optgroup>
-                      <optgroup label="── Combined ──">
-                        <option value="mc_roi">First Payout ROI (payout / cost)</option>
-                        <option value="mc_cost_efficiency">Cost to First Payout (minimize)</option>
-                        <option value="custom">Custom Formula…</option>
-                      </optgroup>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">Direction</label>
-                    <select id="opt-direction" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
-                      <option value="maximize">Maximize</option>
-                      <option value="minimize">Minimize</option>
-                    </select>
-                    <p id="opt-direction-hint" class="text-[10px] text-slate-600 mt-1"></p>
-                  </div>
-                  <!-- Custom formula editor (hidden by default) -->
-                  <div id="opt-custom-formula-section" class="hidden">
-                    <label class="block text-[11px] text-slate-500 mb-1">Custom Formula</label>
-                    <textarea id="opt-custom-formula" rows="3"
-                      class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-emerald-400 focus:border-blue-500 focus:outline-none placeholder-slate-600"
-                      placeholder="e.g. mc_pass_rate * 0.5 + profit_factor * 10"></textarea>
-                    <div class="mt-1 text-[10px] text-slate-600 leading-relaxed">
-                      <details>
-                        <summary class="cursor-pointer text-slate-500 hover:text-slate-400">Available variables ▸</summary>
-                        <div class="mt-1 pl-2 space-y-1 border-l border-slate-700">
-                          <div class="text-slate-500 font-semibold mt-1">Backtest:</div>
-                          <div><code class="text-blue-400">profit_factor</code> — Profit factor</div>
-                          <div><code class="text-blue-400">total_pnl</code> — Net PnL ($)</div>
-                          <div><code class="text-blue-400">sharpe</code> — Sharpe ratio</div>
-                          <div><code class="text-blue-400">sortino</code> — Sortino ratio</div>
-                          <div><code class="text-blue-400">win_rate</code> — Win rate (%)</div>
-                          <div><code class="text-blue-400">max_drawdown</code> — Max drawdown ($)</div>
-                          <div><code class="text-blue-400">avg_win</code> — Avg win ($)</div>
-                          <div><code class="text-blue-400">avg_loss</code> — Avg loss ($, negative)</div>
-                          <div><code class="text-blue-400">total_trades</code> — Total trade count</div>
-                          <div><code class="text-blue-400">avg_trade</code> — Avg trade PnL ($)</div>
-                          <div class="text-slate-500 font-semibold mt-1">Funded Stats (MC):</div>
-                          <div><code class="text-blue-400">mc_pass_rate</code> — Eval pass rate (%)</div>
-                          <div><code class="text-blue-400">mc_avg_days_to_pass</code> — Avg days to pass</div>
-                          <div><code class="text-blue-400">mc_blow_rate</code> — Eval blow rate (%)</div>
-                          <div><code class="text-blue-400">mc_pct_getting_payout</code> — % getting 1st payout</div>
-                          <div><code class="text-blue-400">mc_avg_first_payout</code> — Avg 1st payout ($)</div>
-                          <div><code class="text-blue-400">mc_total_avg_gross</code> — Avg gross payouts ($)</div>
-                          <div><code class="text-blue-400">mc_total_avg_net</code> — Avg net to trader ($)</div>
-                          <div><code class="text-blue-400">mc_survival_rate</code> — 100 - blow rate w/o payout</div>
-                          <div><code class="text-blue-400">mc_drawdown_lock_rate</code> — DD lock rate (%)</div>
-                          <div class="text-slate-500 font-semibold mt-1">Operators:</div>
-                          <div><code class="text-yellow-400">+ - * / ** ( )</code>  <code class="text-yellow-400">Math.min() Math.max() Math.abs() Math.log()</code></div>
-                        </div>
-                      </details>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Search Method & Budget -->
-              <div>
-                <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Search Method</h3>
-                <div class="space-y-3">
-                  <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">Algorithm</label>
-                    <select id="opt-method" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
-                      <option value="grid">Grid Search (exhaustive)</option>
-                      <option value="random">Random Search</option>
-                      <option value="bayesian">Bayesian (GP-EI)</option>
-                      <option value="tpe">Tree-Parzen Estimators (TPE)</option>
-                      <option value="cmaes">CMA-ES (Evolution Strategy)</option>
-                      <option value="sobol">Sobol Sequences + Local Search</option>
-                    </select>
-                    <p id="opt-method-desc" class="text-[10px] text-slate-600 mt-0.5">Tests every combination in the parameter grid.</p>
-                  </div>
-                  <div id="opt-budget-section" class="hidden">
-                    <label class="block text-[11px] text-slate-500 mb-1">Evaluation Budget</label>
-                    <input type="number" id="opt-budget" value="200" min="10" step="10" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
-                    <p class="text-[10px] text-slate-600 mt-0.5">Max number of parameter evaluations</p>
-                  </div>
-                  <div>
-                    <label class="flex items-center justify-between">
-                      <span class="text-sm text-slate-400">GPU Acceleration</span>
-                      <input type="checkbox" id="opt-gpu-mode" class="toggle">
-                    </label>
-                    <p class="text-[10px] text-slate-600 mt-0.5" id="opt-gpu-status">Checking GPU availability...</p>
-                  </div>
-                  <!-- MC Simulation Settings -->
-                  <div id="opt-mc-settings">
-                    <label class="block text-[11px] text-slate-500 mb-1">MC Sims per eval (funded objectives)</label>
-                    <input type="number" id="opt-mc-sims" value="2000" min="100" step="500" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
-                    <p class="text-[10px] text-slate-600 mt-0.5">Lower = faster, less accurate</p>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Validation -->
-              <div>
-                <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Validation</h3>
-                <div class="space-y-3">
-                  <div>
-                    <label class="block text-[11px] text-slate-500 mb-1">Method</label>
-                    <select id="opt-validation" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
-                      <option value="none">None (In-Sample)</option>
-                      <option value="wfa" selected>Walk-Forward Analysis</option>
-                      <option value="cpcv">Combinatorial Purged CV (CPCV)</option>
-                    </select>
-                    <p id="opt-validation-desc" class="text-[10px] text-slate-600 mt-0.5">Scores on all data. Risk of overfitting.</p>
-                  </div>
-                  <!-- WFA Parameters -->
-                  <div id="opt-wfa-params" class="space-y-2">
-                    <div class="grid grid-cols-2 gap-2">
-                      <div>
-                        <label class="block text-[10px] text-slate-500 mb-0.5">Splits</label>
-                        <input type="number" id="opt-wfa-splits" value="5" min="3" max="20" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
-                      </div>
-                      <div>
-                        <label class="block text-[10px] text-slate-500 mb-0.5">Mode</label>
-                        <select id="opt-wfa-mode" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs text-slate-300 focus:border-blue-500 focus:outline-none">
-                          <option value="anchored" selected>Anchored</option>
-                          <option value="rolling">Rolling</option>
-                        </select>
-                      </div>
-                    </div>
-                    <p class="text-[10px] text-slate-600">Anchored: IS grows from start. Rolling: fixed-length IS window.</p>
-                  </div>
-                  <!-- CPCV Parameters -->
-                  <div id="opt-cpcv-params" class="space-y-2 hidden">
-                    <div class="grid grid-cols-2 gap-2">
-                      <div>
-                        <label class="block text-[10px] text-slate-500 mb-0.5">Groups</label>
-                        <input type="number" id="opt-cpcv-groups" value="6" min="3" max="20" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
-                      </div>
-                      <div>
-                        <label class="block text-[10px] text-slate-500 mb-0.5">Test Groups</label>
-                        <input type="number" id="opt-cpcv-test" value="2" min="1" max="5" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
-                      </div>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2">
-                      <div>
-                        <label class="block text-[10px] text-slate-500 mb-0.5">Purge %</label>
-                        <input type="number" id="opt-cpcv-purge" value="1" min="0" max="10" step="0.5" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
-                      </div>
-                      <div>
-                        <label class="block text-[10px] text-slate-500 mb-0.5">Embargo %</label>
-                        <input type="number" id="opt-cpcv-embargo" value="1" min="0" max="10" step="0.5" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
-                      </div>
-                    </div>
-                    <p class="text-[10px] text-slate-600">Purge removes trades near boundaries. Embargo adds buffer after test periods.</p>
-                  </div>
-                </div>
-              </div>
-
-            </div><!-- /grid -->
-
-            <!-- Parameters to Optimize (full width below the 3-column grid) -->
-            <div class="mt-6 pt-6 border-t border-slate-800">
-              <div class="flex items-center justify-between mb-3">
-                <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider">Parameters</h3>
-                <span id="opt-selected-count" class="text-[10px] text-slate-500">0 selected</span>
-              </div>
-              <div id="opt-params-list" class="space-y-4">
-                <!-- All parameters rendered here by initOptimizerParams() -->
-              </div>
-            </div>
-
-            <!-- Optimization Summary -->
-            <div id="opt-summary" class="mt-4 p-3 bg-slate-800/60 border border-slate-700 text-xs text-slate-400 space-y-1">
-              <div class="flex items-center justify-between">
-                <span><strong class="text-slate-300" id="opt-sum-vars">0</strong> variables being optimized</span>
-                <span>Total grid combos: <strong class="text-slate-300" id="opt-sum-combos">—</strong></span>
-              </div>
-              <div id="opt-sum-recommendation" class="text-[10px] text-purple-400"></div>
-            </div>
-
-            <!-- Run / Cancel Buttons -->
-            <div class="mt-4 pt-4 border-t border-slate-800 flex items-center gap-3">
-              <button id="opt-run-btn"
-                class="w-full py-3 bg-purple-600 hover:bg-purple-500 text-white text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-purple-400">
-                Run Optimizer
-              </button>
-              <button id="opt-cancel-btn"
-                class="hidden w-full py-3 bg-red-600 hover:bg-red-500 text-white text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-red-400">
-                Cancel
-              </button>
-            </div>
-
-          </div><!-- /bg-slate-900 card -->
-
-          <!-- Results area (below the config card) -->
-          <div class="mt-6 space-y-4">
-            <div id="opt-empty" class="hidden"></div>
-
-            <div id="opt-results" class="hidden space-y-4">
-              <!-- Progress bar -->
-              <div id="opt-progress-section" class="hidden bg-slate-900 border border-slate-800 p-4">
-                <div class="flex items-center justify-between mb-2">
-                  <span class="text-sm text-slate-300 font-semibold">Optimizing…</span>
-                  <span id="opt-progress-pct" class="text-sm text-slate-400">0%</span>
-                </div>
-                <div class="w-full bg-slate-800 h-2">
-                  <div id="opt-progress-bar" class="bg-purple-500 h-2 transition-all duration-300" style="width: 0%"></div>
-                </div>
-                <p id="opt-progress-detail" class="text-xs text-slate-600 mt-2"></p>
-              </div>
-
-              <!-- Best result summary -->
-              <div id="opt-best-result" class="hidden bg-slate-900 border border-slate-800 p-4">
-                <h3 class="text-sm font-semibold text-emerald-400 mb-3">Best Parameters Found</h3>
-                <div id="opt-best-params" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2"></div>
-                <div class="mt-3 flex items-center gap-3">
-                  <span id="opt-best-score" class="text-lg font-bold text-emerald-400"></span>
-                  <span id="opt-best-label" class="text-xs text-slate-500"></span>
-                  <span id="opt-val-badge" class="hidden text-[10px] px-2 py-0.5 bg-blue-900/50 text-blue-300 border border-blue-700/50"></span>
-                  <button id="opt-apply-best-btn" class="ml-auto px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">Apply to Backtest</button>
-                </div>
-              </div>
-
-              <!-- Results table -->
-              <div id="opt-results-table-section" class="hidden bg-slate-900 border border-slate-800 p-4">
-                <div class="flex items-center justify-between mb-3">
-                  <h3 class="text-sm font-semibold text-slate-300">All Results</h3>
-                  <span id="opt-results-count" class="text-xs text-slate-500"></span>
-                </div>
-                <div class="overflow-x-auto max-h-96 overflow-y-auto">
-                  <table class="w-full text-xs">
-                    <thead id="opt-table-head" class="text-slate-500 sticky top-0 bg-slate-900">
-                    </thead>
-                    <tbody id="opt-table-body" class="text-slate-400">
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <!-- Optimization chart -->
-              <div id="opt-chart-section" class="hidden bg-slate-900 border border-slate-800 p-4">
-                <h3 class="text-sm font-semibold text-slate-300 mb-3">Optimization Surface</h3>
-                <div id="opt-chart" style="height: 400px;"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ═══ Stats Tab ═══ -->
-      <div id="tab-stats" class="tab-content hidden flex-1 overflow-y-auto bg-slate-950">
-        <!-- Results (always visible) -->
-        <div id="stats-results" class="p-6 space-y-5">
-            <!-- Timing badge -->
-            <div class="flex items-center gap-3">
-              <span id="timing-badge" class="text-xs text-slate-500 bg-slate-900 px-3 py-1  border border-slate-800"></span>
-              <span id="period-badge" class="text-xs text-slate-500 bg-slate-900 px-3 py-1  border border-slate-800"></span>
-            </div>
-
-            <!-- Stats cards -->
-            <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" id="stats-grid">
-              <!-- Filled by JS -->
-            </div>
-
-            <!-- Equity + Drawdown chart -->
-            <div class="bg-slate-900  border border-slate-800 p-4">
-              <div class="flex items-center justify-between mb-3">
-                <h3 class="text-sm font-semibold text-slate-400">Equity Curve &amp; Drawdown</h3>
-                <button id="equity-axis-toggle" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs transition-colors">
-                  Switch to Date
-                </button>
-              </div>
-              <div id="equity-chart" class="plotly-chart" style="width:100%; height:340px;"></div>
-            </div>
-
-            <!-- Monthly PnL chart -->
-            <div class="bg-slate-900  border border-slate-800 p-4">
-              <h3 class="text-sm font-semibold text-slate-400 mb-3">Monthly PnL</h3>
-              <div id="monthly-chart" class="plotly-chart" style="width:100%; height:300px;"></div>
-            </div>
-
-            <!-- Yearly summary -->
-            <div class="bg-slate-900  border border-slate-800 p-4">
-              <h3 class="text-sm font-semibold text-slate-400 mb-3">Yearly Summary</h3>
-              <div id="yearly-grid" class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3"></div>
-            </div>
-
-            <!-- ═══ Trade Chart Viewer ═══ -->
-            <div id="chart-viewer" class="hidden bg-slate-900  border border-slate-800 p-4">
-              <!-- Nav bar -->
-              <div class="flex items-center justify-between mb-3">
-                <div class="flex items-center gap-3">
-                  <h3 class="text-sm font-semibold text-slate-400">Trade Chart</h3>
-                  <span id="chart-trade-counter" class="text-xs text-slate-500 bg-slate-800 px-2 py-0.5 "></span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <button id="chart-first" title="First trade (Home)"
-                    class="px-2 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">&#x23EE;</button>
-                  <button id="chart-prev" title="Previous trade (Left arrow)"
-                    class="px-3 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">&larr; Prev</button>
-                  <button id="chart-next" title="Next trade (Right arrow)"
-                    class="px-3 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">Next &rarr;</button>
-                  <button id="chart-last" title="Last trade (End)"
-                    class="px-2 py-1 bg-slate-800 hover:bg-slate-700  text-xs text-slate-400 transition-colors">&#x23ED;</button>
-                  <span class="text-slate-700 mx-1">|</span>
-                  <button id="chart-close" title="Close chart"
-                    class="px-2 py-1 bg-slate-800 hover:bg-red-900/50  text-xs text-slate-400 transition-colors">&times;</button>
-                </div>
-              </div>
-              <!-- Trade info strip -->
-              <div id="chart-info-strip" class="flex items-center gap-4 mb-3 text-xs"></div>
-              <!-- Chart -->
-              <div id="trade-chart" class="plotly-chart" style="width:100%; height:460px;"></div>
-              <!-- Loading overlay -->
-              <div id="chart-loading" class="hidden absolute inset-0 bg-slate-950/60 flex items-center justify-center ">
-                <div class="loading-bar w-32"></div>
-              </div>
-            </div>
-
-            <!-- Trade table -->
-            <div class="bg-slate-900  border border-slate-800 p-4">
-              <div class="flex items-center justify-between mb-3">
-                <h3 class="text-sm font-semibold text-slate-400">Trade Log</h3>
-                <span id="trade-count-badge" class="text-xs text-slate-500"></span>
-              </div>
-              <div class="overflow-auto max-h-[420px]  border border-slate-800">
-                <table class="trade-table w-full text-xs">
-                  <thead>
-                    <tr class="bg-slate-800/80 text-slate-400 text-left">
-                      <th class="px-3 py-2 font-medium">#</th>
-                      <th class="px-3 py-2 font-medium">Entry</th>
-                      <th class="px-3 py-2 font-medium">Exit</th>
-                      <th class="px-3 py-2 font-medium">Dir</th>
-                      <th class="px-3 py-2 font-medium text-right">Qty</th>
-                      <th class="px-3 py-2 font-medium text-right">Entry $</th>
-                      <th class="px-3 py-2 font-medium text-right">Exit $</th>
-                      <th class="px-3 py-2 font-medium text-right">PnL</th>
-                      <th class="px-3 py-2 font-medium text-right">Dur (min)</th>
-                    </tr>
-                  </thead>
-                  <tbody id="trade-tbody" class="divide-y divide-slate-800/50"></tbody>
-                </table>
-              </div>
-            </div>
-        </div><!-- /stats-results -->
-      </div><!-- /tab-stats -->
+      <!-- ═══ Stats Tab removed - now separate page at /stats ═══ -->
 
       <!-- ═══ Funded Stats Tab ═══ -->
       <div id="tab-funded" class="tab-content hidden flex-1 flex overflow-hidden">
@@ -957,6 +598,98 @@
         </div>
       </div>
 
+      <!-- ═══ Settings Tab ═══ -->
+      <div id="tab-settings" class="tab-content hidden flex-1 overflow-y-auto bg-slate-950">
+        <div class="max-w-6xl mx-auto p-8 space-y-6">
+          <!-- System Information Section -->
+          <div class="bg-slate-900 border border-slate-800 p-6">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4">System Information</h2>
+            
+            <!-- CPU Stats -->
+            <div class="mb-6">
+              <h3 class="text-sm font-semibold text-slate-300 mb-3">CPU</h3>
+              <div id="cpu-info" class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">Physical Cores</div>
+                  <div id="cpu-cores" class="text-slate-200 font-mono">—</div>
+                </div>
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">Logical Cores</div>
+                  <div id="cpu-cores-logical" class="text-slate-200 font-mono">—</div>
+                </div>
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">CPU Usage</div>
+                  <div id="cpu-usage" class="text-slate-200 font-mono">—</div>
+                </div>
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">Frequency</div>
+                  <div id="cpu-freq" class="text-slate-200 font-mono">—</div>
+                </div>
+              </div>
+              <div class="mt-3">
+                <div class="text-slate-500 text-xs mb-1">Processor</div>
+                <div id="cpu-processor" class="text-slate-300 text-sm">—</div>
+              </div>
+            </div>
+            
+            <!-- Memory Stats -->
+            <div class="mb-6">
+              <h3 class="text-sm font-semibold text-slate-300 mb-3">Memory</h3>
+              <div id="memory-info" class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">Total</div>
+                  <div id="mem-total" class="text-slate-200 font-mono">—</div>
+                </div>
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">Used</div>
+                  <div id="mem-used" class="text-slate-200 font-mono">—</div>
+                </div>
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">Available</div>
+                  <div id="mem-available" class="text-slate-200 font-mono">—</div>
+                </div>
+                <div>
+                  <div class="text-slate-500 text-xs mb-1">Usage</div>
+                  <div id="mem-percent" class="text-slate-200 font-mono">—</div>
+                </div>
+              </div>
+            </div>
+            
+            <!-- GPU Stats -->
+            <div>
+              <h3 class="text-sm font-semibold text-slate-300 mb-3">GPU</h3>
+              <div id="gpu-info" class="text-sm">
+                <div class="text-slate-400">Loading GPU information...</div>
+              </div>
+            </div>
+          </div>
+          
+          <!-- Data Files Section -->
+          <div class="bg-slate-900 border border-slate-800 p-6">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4">Data Files</h2>
+            <div id="data-files-list" class="space-y-3">
+              <div class="text-sm text-slate-400">Loading data files...</div>
+            </div>
+          </div>
+          
+        </div>
+      </div>
+
+      <!-- ═══ Guide Tab ═══ -->
+      <div id="tab-guide" class="tab-content hidden flex-1 overflow-y-auto bg-slate-950">
+        <!-- Guide content will go here -->
+      </div>
+
+      <!-- ═══ Community Tab ═══ -->
+      <div id="tab-community" class="tab-content hidden flex-1 overflow-y-auto bg-slate-950">
+        <!-- Community content will go here -->
+      </div>
+
+      <!-- ═══ Downloads Tab ═══ -->
+      <div id="tab-downloads" class="tab-content hidden flex-1 overflow-y-auto bg-slate-950">
+        <!-- Downloads content will go here -->
+      </div>
+
     </main>
   </div>
 
@@ -970,6 +703,7 @@
     let currentEquityCurve = null;
     let currentDrawdownCurve = null;
     let currentTrades = null;
+    let gpuInfoCache = null; // Cached GPU info (fetched once)
 
     // ── DOM refs (will be set after DOM loads) ──
     let $loadingModal, $statsResults, $runBtn, $resetBtn, $loadMsg, $progressFill, $progressPercent, $progressDetails, $fundedLoading, $fundedResults;
@@ -1017,10 +751,10 @@
         tab.classList.add('hidden');
       });
       
-      // Remove active class from all buttons
-      document.querySelectorAll('.tab-btn').forEach(btn => {
-        btn.classList.remove('active', 'bg-slate-800', 'text-slate-100');
-        btn.classList.add('text-slate-400');
+      // Remove active class from all nav links
+      document.querySelectorAll('.nav-link').forEach(link => {
+        link.classList.remove('active', 'bg-slate-800', 'text-slate-100');
+        link.classList.add('text-slate-400');
       });
       
       // Show selected tab
@@ -1098,53 +832,87 @@
             }
           }, 50);
         }
+        
+        // If switching to Settings tab, load system info and data files
+        if (tabName === 'settings') {
+          loadSettingsData();
+          // Ensure content starts at top
+          if (selectedTab) {
+            selectedTab.scrollTop = 0;
+            // Force immediate scroll to top
+            requestAnimationFrame(() => {
+              selectedTab.scrollTop = 0;
+            });
+          }
+        }
       }
       
-      // Activate selected button
-      const selectedBtn = document.querySelector(`[data-tab="${tabName}"]`);
-      if (selectedBtn) {
-        selectedBtn.classList.add('active', 'bg-slate-800', 'text-slate-100');
-        selectedBtn.classList.remove('text-slate-400');
-      }
+      // Activate selected nav link based on tab name
+      const navLinks = document.querySelectorAll('.nav-link');
+      navLinks.forEach(link => {
+        const href = link.getAttribute('href');
+        if ((tabName === 'backtest' && href === '/') || 
+            (tabName !== 'backtest' && href === `/${tabName}`)) {
+          link.classList.add('active', 'bg-slate-800', 'text-slate-100');
+          link.classList.remove('text-slate-400');
+        }
+      });
     }
 
-    // Add click handlers to tab buttons
-    document.addEventListener('DOMContentLoaded', () => {
-      console.log('[INIT] Attaching tab button click handlers');
-      const tabButtons = document.querySelectorAll('.tab-btn');
-      console.log('[INIT] Found tab buttons:', tabButtons.length);
-      tabButtons.forEach(btn => {
-        btn.addEventListener('click', () => {
-          const tabName = btn.dataset.tab;
-          console.log('[CLICK] Tab button clicked:', tabName);
-          switchTab(tabName);
-        });
-      });
-    });
+    // Check URL and show appropriate tab on page load
+    function initTabFromURL() {
+      const path = window.location.pathname;
+      let tabName = 'backtest'; // default
+      
+      if (path === '/stats') tabName = 'stats';
+      else if (path === '/optimize') tabName = 'optimize';
+      else if (path === '/funded') tabName = 'funded';
+      else if (path === '/') tabName = 'backtest';
+      
+      // Switch to the appropriate tab
+      switchTab(tabName);
+      
+      // If we're on stats page and have stored backtest data, load it
+      if (tabName === 'stats') {
+        const storedData = sessionStorage.getItem('backtestData');
+        if (storedData) {
+          try {
+            const data = JSON.parse(storedData);
+            console.log('[STATS] Loading stored backtest data');
+            // Wait for tab to be visible before rendering
+            setTimeout(() => {
+              renderResults(data);
+              // Resize charts after rendering
+              if (typeof resizeAllCharts === 'function') {
+                setTimeout(() => resizeAllCharts(), 200);
+              }
+              // Sync optimizer params
+              if (typeof syncOptimizerFromForm === 'function') {
+                syncOptimizerFromForm();
+              }
+              // Auto-run prop simulation
+              setTimeout(() => {
+                if (typeof runPropSimulation === 'function') {
+                  runPropSimulation();
+                }
+              }, 500);
+            }, 200);
+          } catch (e) {
+            console.error('[STATS] Error parsing stored data:', e);
+          }
+        }
+      }
+    }
 
     // ── Init: load defaults & data info ──
     async function init() {
       // Initialize DOM references first
       initDOMRefs();
       
-      const [defRes, infoRes] = await Promise.all([
-        fetch('/api/defaults').then(r => r.json()),
-        fetch('/api/info').then(r => r.json()),
-      ]);
-      defaults = defRes;
-      populateForm(defaults);
+      // Show appropriate tab based on URL
+      initTabFromURL();
       
-      // Sync optimizer param "current value" badges after defaults are loaded
-      setTimeout(() => { if (typeof syncOptimizerFromForm === 'function') syncOptimizerFromForm(); }, 0);
-      
-      // Modal is hidden by default, params panel is always visible on Backtest tab
-
-      const infoEl = document.getElementById('data-info');
-      if (infoRes.total_bars) {
-        infoEl.textContent = `${infoRes.total_bars.toLocaleString()} bars  |  ${infoRes.start_date} → ${infoRes.end_date}  |  ${infoRes.file}`;
-      }
-      
-      // Attach event listeners after DOM refs are initialized
+      // Attach event listeners immediately (non-blocking)
       console.log('Initializing event listeners, $runBtn:', $runBtn);
       if ($runBtn) {
         $runBtn.addEventListener('click', (e) => {
@@ -1158,7 +926,9 @@
         console.error('Run button not found!');
       }
       if ($resetBtn) {
-        $resetBtn.addEventListener('click', () => populateForm(defaults));
+        $resetBtn.addEventListener('click', () => {
+          if (defaults) populateForm(defaults);
+        });
       }
       
       // Re-run prop simulation button
@@ -1176,14 +946,382 @@
         $equityAxisToggle.addEventListener('click', toggleEquityChartAxis);
       }
       
-      // Initialize saved backtests
-      initSavedBacktests();
+      // Load critical data asynchronously (non-blocking)
+      requestAnimationFrame(async () => {
+        try {
+          const [defRes, infoRes] = await Promise.all([
+            fetch('/api/defaults').then(r => r.json()),
+            fetch('/api/info').then(r => r.json()),
+          ]);
+          defaults = defRes;
+          populateForm(defaults);
+          
+          // Sync optimizer param "current value" badges after defaults are loaded
+          setTimeout(() => { if (typeof syncOptimizerFromForm === 'function') syncOptimizerFromForm(); }, 0);
+          
+          const infoEl = document.getElementById('data-info');
+          if (infoEl && infoRes.total_bars) {
+            infoEl.textContent = `${infoRes.total_bars.toLocaleString()} bars  |  ${infoRes.start_date} → ${infoRes.end_date}  |  ${infoRes.file}`;
+          }
+          
+          // Populate data file selectors immediately with current file from /api/info
+          const dataFileSelect = document.getElementById('data-file-select');
+          const optDataFileSelect = document.getElementById('opt-data-file-select');
+          if (infoRes.file) {
+            const currentOption = `<option value="${infoRes.file}" selected>${infoRes.file} (${infoRes.start_date} → ${infoRes.end_date})</option>`;
+            if (dataFileSelect) dataFileSelect.innerHTML = currentOption;
+            if (optDataFileSelect) optDataFileSelect.innerHTML = currentOption;
+          }
+        } catch (e) {
+          console.error('Error loading defaults/info:', e);
+        }
+      });
       
-      // Initialize optimizer
-      initOptimizer();
+      // Load full data files list separately (non-blocking, can be slow)
+      requestAnimationFrame(async () => {
+        try {
+          const dataFilesRes = await fetch('/api/data-files').then(r => r.json());
+          
+          // Populate data file selectors with full list (replaces the single option)
+          const dataFileSelect = document.getElementById('data-file-select');
+          const optDataFileSelect = document.getElementById('opt-data-file-select');
+          if (dataFilesRes.files) {
+            const options = dataFilesRes.files.map(file => {
+              const selected = file.is_current ? 'selected' : '';
+              const dateRange = file.start_date && file.end_date 
+                ? ` (${file.start_date} → ${file.end_date})` 
+                : '';
+              return `<option value="${file.filename}" ${selected}>${file.filename}${dateRange}</option>`;
+            }).join('');
+            if (dataFileSelect) dataFileSelect.innerHTML = options;
+            if (optDataFileSelect) optDataFileSelect.innerHTML = options;
+          }
+        } catch (e) {
+          console.error('Error loading data files:', e);
+          // Keep the current file option if full list fails to load
+        }
+      });
       
-      // Initialize empty displays for Stats and Funded Stats tabs
-      initializeEmptyDisplays();
+      // Defer non-critical initializations
+      requestAnimationFrame(() => {
+        // Initialize saved backtests (non-blocking)
+        initSavedBacktests();
+        
+        // Initialize optimizer (non-blocking)
+        initOptimizer();
+        
+        // Initialize empty displays for Stats and Funded Stats tabs
+        initializeEmptyDisplays();
+        
+        // Check GPU availability once (cached for both Settings and Optimizer tabs)
+        fetchGpuInfoOnce();
+        
+        // Pre-load settings data to cache (non-blocking, for faster Settings page load)
+        preloadSettingsData();
+      });
+    }
+    
+    // ── Cache helpers (shared with settings page) ──
+    function getCachedData(key) {
+      try {
+        const cached = sessionStorage.getItem(key);
+        if (!cached) return null;
+        const { data, timestamp } = JSON.parse(cached);
+        if (Date.now() - timestamp > 30000) { // 30 second TTL
+          sessionStorage.removeItem(key);
+          return null;
+        }
+        return data;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function setCachedData(key, data) {
+      try {
+        sessionStorage.setItem(key, JSON.stringify({
+          data,
+          timestamp: Date.now()
+        }));
+      } catch (e) {
+        console.warn('Failed to cache data:', e);
+      }
+    }
+
+    // ── Pre-load settings data (for faster Settings page load) ──
+    async function preloadSettingsData() {
+      // Pre-load system info in background
+      fetch('/api/system-info').then(r => r.json()).then(data => {
+        setCachedData('systemInfoCache', data);
+        console.log('[PRELOAD] System info cached');
+      }).catch(e => console.warn('[PRELOAD] Failed to cache system info:', e));
+    }
+
+    // ── GPU Info (fetched once, cached for all tabs) ──
+    async function fetchGpuInfoOnce() {
+      // Check sessionStorage first (shared across pages)
+      const cached = getCachedData('gpuInfoCache');
+      if (cached) {
+        gpuInfoCache = cached;
+        updateOptimizerGpuStatus(cached);
+        return cached;
+      }
+
+      if (gpuInfoCache !== null) {
+        // Already fetched, use cache
+        return gpuInfoCache;
+      }
+      
+      try {
+        console.log('[GPU] Fetching GPU info (one-time check)...');
+        const res = await fetch('/api/gpu-check');
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+        const data = await res.json();
+        gpuInfoCache = data;
+        setCachedData('gpuInfoCache', data);
+        console.log('[GPU] GPU info cached:', data);
+        
+        // Update Optimizer tab GPU status immediately
+        updateOptimizerGpuStatus(data);
+        
+        return data;
+      } catch (e) {
+        console.error('[GPU] Error fetching GPU info:', e);
+        gpuInfoCache = {
+          available: false,
+          compatible: false,
+          compatibility_reason: `Error: ${e.message}`,
+        };
+        setCachedData('gpuInfoCache', gpuInfoCache);
+        // Update Optimizer tab with error
+        updateOptimizerGpuStatus(gpuInfoCache);
+        return gpuInfoCache;
+      }
+    }
+    
+    function updateOptimizerGpuStatus(data) {
+      const statusEl = document.getElementById('opt-gpu-status');
+      const gpuCheckbox = document.getElementById('opt-gpu-mode');
+      
+      if (!statusEl || !gpuCheckbox) return;
+      
+      if (data.available && data.compatible) {
+        // GPU is available and compatible
+        let infoText = `${data.device_name || 'NVIDIA GPU'}`;
+        if (data.compute_capability) {
+          infoText += ` (Compute ${data.compute_capability[0]}.${data.compute_capability[1]})`;
+        }
+        if (data.total_memory_mb) {
+          const memGB = (data.total_memory_mb / 1024).toFixed(1);
+          infoText += ` • ${memGB} GB VRAM`;
+        }
+        if (data.cuda_version) {
+          infoText += ` • CUDA ${data.cuda_version}`;
+        }
+        
+        statusEl.innerHTML = `<span class="text-green-400">✓ ${infoText}</span>`;
+        statusEl.className = 'text-[10px] mt-0.5';
+        gpuCheckbox.disabled = false;
+      } else if (data.available && !data.compatible) {
+        // GPU detected but not compatible
+        let reason = data.compatibility_reason || 'GPU not compatible';
+        statusEl.innerHTML = `<span class="text-yellow-400">⚠ ${data.device_name || 'NVIDIA GPU'}: ${reason}</span>`;
+        statusEl.className = 'text-[10px] mt-0.5';
+        gpuCheckbox.disabled = true;
+        gpuCheckbox.checked = false;
+      } else {
+        // No GPU available
+        let reason = data.compatibility_reason || 'No CUDA GPU detected';
+        // Check if it's a simulator mode issue and provide helpful message
+        if (reason.includes('NUMBA_ENABLE_CUDASIM')) {
+          statusEl.innerHTML = `<span class="text-yellow-400">⚠ ${reason}</span>`;
+          statusEl.className = 'text-[10px] mt-0.5';
+          statusEl.title = 'To fix: Unset NUMBA_ENABLE_CUDASIM environment variable and restart the app';
+        } else {
+          statusEl.innerHTML = `<span class="text-slate-500">✗ ${reason}</span>`;
+          statusEl.className = 'text-[10px] mt-0.5';
+        }
+        gpuCheckbox.disabled = true;
+        gpuCheckbox.checked = false;
+      }
+    }
+    
+    // ── Settings Tab Data Loading ──
+    async function loadSettingsData() {
+      console.log('[SETTINGS] Loading settings data...');
+      try {
+        await Promise.all([
+          loadSystemInfo(),
+          loadDataFiles(),
+          loadGpuInfo(),
+        ]);
+        console.log('[SETTINGS] Settings data loaded successfully');
+      } catch (e) {
+        console.error('[SETTINGS] Error loading settings data:', e);
+      }
+    }
+    
+    async function loadSystemInfo() {
+      try {
+        console.log('[SETTINGS] Fetching system info...');
+        const res = await fetch('/api/system-info');
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+        const data = await res.json();
+        console.log('[SETTINGS] System info received:', data);
+        
+        // CPU Info
+        const cpuEl = document.getElementById('cpu-cores');
+        const cpuLogicalEl = document.getElementById('cpu-cores-logical');
+        const cpuUsageEl = document.getElementById('cpu-usage');
+        const cpuFreqEl = document.getElementById('cpu-freq');
+        const cpuProcessorEl = document.getElementById('cpu-processor');
+        
+        if (cpuEl && data.cpu) {
+          cpuEl.textContent = data.cpu.cpu_count ?? '—';
+          if (cpuLogicalEl) cpuLogicalEl.textContent = data.cpu.cpu_count_logical ?? '—';
+          if (cpuUsageEl) cpuUsageEl.textContent = `${data.cpu.cpu_percent ?? 0}%`;
+          
+          if (cpuFreqEl && data.cpu.cpu_freq) {
+            const freq = data.cpu.cpu_freq;
+            if (freq.current) {
+              cpuFreqEl.textContent = `${freq.current} MHz`;
+            } else {
+              cpuFreqEl.textContent = '—';
+            }
+          }
+          
+          if (cpuProcessorEl && data.system) {
+            cpuProcessorEl.textContent = data.system.processor || '—';
+          }
+        }
+        
+        // Memory Info
+        const memTotalEl = document.getElementById('mem-total');
+        const memUsedEl = document.getElementById('mem-used');
+        const memAvailableEl = document.getElementById('mem-available');
+        const memPercentEl = document.getElementById('mem-percent');
+        
+        if (memTotalEl && data.memory) {
+          const mem = data.memory;
+          if (memTotalEl) memTotalEl.textContent = `${mem.total_gb ?? 0} GB`;
+          if (memUsedEl) memUsedEl.textContent = `${mem.used_gb ?? 0} GB`;
+          if (memAvailableEl) memAvailableEl.textContent = `${mem.available_gb ?? 0} GB`;
+          if (memPercentEl) memPercentEl.textContent = `${mem.percent ?? 0}%`;
+        }
+      } catch (e) {
+        console.error('[SETTINGS] Error loading system info:', e);
+        // Show error in UI
+        const cpuEl = document.getElementById('cpu-cores');
+        if (cpuEl) cpuEl.textContent = 'Error';
+      }
+    }
+    
+    async function loadGpuInfo() {
+      // Use cached GPU info (fetched once during init)
+      const data = await fetchGpuInfoOnce();
+      const gpuInfoEl = document.getElementById('gpu-info');
+      
+      if (!gpuInfoEl) {
+        console.error('[SETTINGS] GPU info element not found');
+        return;
+      }
+      
+      if (data.available && data.compatible) {
+        const memGb = data.total_memory_mb ? (data.total_memory_mb / 1024).toFixed(2) : '—';
+        const freeGb = data.free_memory_mb ? (data.free_memory_mb / 1024).toFixed(2) : '—';
+        
+        gpuInfoEl.innerHTML = `
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+            <div>
+              <div class="text-slate-500 text-xs mb-1">Device</div>
+              <div class="text-slate-200 font-mono text-xs">${data.device_name || '—'}</div>
+            </div>
+            <div>
+              <div class="text-slate-500 text-xs mb-1">Total VRAM</div>
+              <div class="text-slate-200 font-mono">${memGb} GB</div>
+            </div>
+            <div>
+              <div class="text-slate-500 text-xs mb-1">Free VRAM</div>
+              <div class="text-slate-200 font-mono">${freeGb} GB</div>
+            </div>
+            <div>
+              <div class="text-slate-500 text-xs mb-1">CUDA Version</div>
+              <div class="text-slate-200 font-mono">${data.cuda_version || '—'}</div>
+            </div>
+          </div>
+          ${data.compute_capability ? `
+            <div class="mt-3">
+              <div class="text-slate-500 text-xs mb-1">Compute Capability</div>
+              <div class="text-slate-300 text-sm">${data.compute_capability[0]}.${data.compute_capability[1]}</div>
+            </div>
+          ` : ''}
+        `;
+      } else {
+        gpuInfoEl.innerHTML = `
+          <div class="text-sm text-slate-400">
+            ${data.compatibility_reason || 'GPU not available'}
+          </div>
+        `;
+      }
+    }
+    
+    async function loadDataFiles() {
+      try {
+        console.log('[SETTINGS] Fetching data files...');
+        const res = await fetch('/api/data-files');
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+        const data = await res.json();
+        console.log('[SETTINGS] Data files received:', data);
+        const filesListEl = document.getElementById('data-files-list');
+        
+        if (!filesListEl) {
+          console.error('[SETTINGS] Data files list element not found');
+          return;
+        }
+        
+        const files = data.files || [];
+        
+        if (files.length === 0) {
+          filesListEl.innerHTML = '<div class="text-sm text-slate-400">No data files found</div>';
+          return;
+        }
+        
+        filesListEl.innerHTML = files.map(file => {
+          const isCurrent = file.is_current;
+          const bars = file.total_bars ? file.total_bars.toLocaleString() : '—';
+          const dateRange = file.start_date && file.end_date 
+            ? `${file.start_date} → ${file.end_date}` 
+            : '—';
+          
+          return `
+            <div class="bg-slate-800 border ${isCurrent ? 'border-blue-500' : 'border-slate-700'} p-4 rounded hover:bg-slate-750 transition-colors">
+              <div class="flex items-center justify-between">
+                <div class="flex-1">
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="text-sm font-medium text-slate-200">${file.filename}</span>
+                    ${isCurrent ? '<span class="px-2 py-0.5 bg-blue-600 text-white text-xs rounded">Current</span>' : ''}
+                  </div>
+                  <div class="text-xs text-slate-400">
+                    ${bars} bars • ${dateRange}
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (e) {
+        console.error('[SETTINGS] Error loading data files:', e);
+        const filesListEl = document.getElementById('data-files-list');
+        if (filesListEl) {
+          filesListEl.innerHTML = '<div class="text-sm text-red-400">Error loading data files</div>';
+        }
+      }
     }
     
     // Initialize empty displays
@@ -1437,46 +1575,28 @@
 
         const data = await res.json();
         
-        // Switch to Stats tab FIRST so elements are visible
-        switchTab('stats');
+        // Store backtest data in sessionStorage before redirecting
+        window.currentBacktestData = data;
+        window.currentBacktestParams = params;
+        sessionStorage.setItem('backtestData', JSON.stringify(data));
+        sessionStorage.setItem('backtestParams', JSON.stringify(params));
+        console.log('[BACKTEST] Stored backtest data, redirecting to stats page');
         
-        // Small delay to ensure tab switch is complete
-        setTimeout(() => {
-          console.log('[BACKTEST] Rendering results, data keys:', Object.keys(data));
-          console.log('[BACKTEST] Switching to stats tab');
-          
-          // Then render results
-          renderResults(data);
-          
-          // Hide the modal now that rendering is complete
-          showState('ready');
-          
-          // Store current backtest data for saving
-          window.currentBacktestData = data;
-          window.currentBacktestParams = params;
-          console.log('[BACKTEST] Stored backtest data for saving');
-          
-          // Resize charts after they become visible
-          requestAnimationFrame(() => {
-            resizeAllCharts();
-          });
-          
-          // Sync optimizer param values with the new backtest parameters
-          if (typeof syncOptimizerFromForm === 'function') syncOptimizerFromForm();
-        }, 100);
-
-        // Auto-run prop simulation for new backtest
-        setTimeout(() => {
-          runPropSimulation();
-        }, 500);
+        // Hide the modal
+        showState('ready');
+        
+        // Redirect to stats page
+        window.location.href = '/stats';
       } catch (e) {
         clearInterval(pollId);
-        showState('ready'); // Hide modal
+        showState('ready');
         await showAlert('Error: ' + e.message, 'Backtest Error');
       } finally {
-        $runBtn.disabled = false;
-        $runBtn.textContent = 'Run Backtest';
-        $runBtn.classList.remove('opacity-60', 'cursor-not-allowed');
+        if ($runBtn) {
+          $runBtn.disabled = false;
+          $runBtn.textContent = 'Run Backtest';
+          $runBtn.classList.remove('opacity-60', 'cursor-not-allowed');
+        }
       }
     }
 
@@ -1806,15 +1926,21 @@
     const $chartInfo    = document.getElementById('chart-info-strip');
     const $chartLoading = document.getElementById('chart-loading');
 
-    document.getElementById('chart-prev').addEventListener('click', () => navigateChart(-1));
-    document.getElementById('chart-next').addEventListener('click', () => navigateChart(1));
-    document.getElementById('chart-first').addEventListener('click', () => { chartCurrentIdx = 0; loadTradeChart(0); });
-    document.getElementById('chart-last').addEventListener('click', () => { chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); });
-    document.getElementById('chart-close').addEventListener('click', () => { $chartViewer.classList.add('hidden'); });
+    const $chartPrev = document.getElementById('chart-prev');
+    const $chartNext = document.getElementById('chart-next');
+    const $chartFirst = document.getElementById('chart-first');
+    const $chartLast = document.getElementById('chart-last');
+    const $chartClose = document.getElementById('chart-close');
+    
+    if ($chartPrev) $chartPrev.addEventListener('click', () => navigateChart(-1));
+    if ($chartNext) $chartNext.addEventListener('click', () => navigateChart(1));
+    if ($chartFirst) $chartFirst.addEventListener('click', () => { chartCurrentIdx = 0; loadTradeChart(0); });
+    if ($chartLast) $chartLast.addEventListener('click', () => { chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); });
+    if ($chartClose) $chartClose.addEventListener('click', () => { if ($chartViewer) $chartViewer.classList.add('hidden'); });
 
     // Keyboard navigation
     document.addEventListener('keydown', (e) => {
-      if ($chartViewer.classList.contains('hidden')) return;
+      if (!$chartViewer || $chartViewer.classList.contains('hidden')) return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); navigateChart(-1); }
       if (e.key === 'ArrowRight') { e.preventDefault(); navigateChart(1); }
       if (e.key === 'Home') { e.preventDefault(); chartCurrentIdx = 0; loadTradeChart(0); }
@@ -3042,8 +3168,14 @@
       initOptimizerParams();
       runBtn.addEventListener('click', () => runOptimizer());
 
-      // Check GPU availability on init
-      checkGPUAvailability();
+      // GPU availability is checked once during page init, just update the UI here
+      // If GPU info is already cached, update immediately; otherwise it will update when fetched
+      if (gpuInfoCache !== null) {
+        updateOptimizerGpuStatus(gpuInfoCache);
+      } else {
+        // GPU check is in progress, will update when done
+        checkGPUAvailability();
+      }
 
       // Cancel button
       cancelBtn.addEventListener('click', async () => {
@@ -3554,62 +3686,15 @@
 
       const baseParams = { ...readForm(), ...boolOverrides };
       const gpuMode = document.getElementById('opt-gpu-mode').checked;
+      const dataFile = document.getElementById('opt-data-file-select')?.value || '';
 
-      return { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, gpuMode };
+      return { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, gpuMode, DataFile: dataFile };
     }
 
     async function checkGPUAvailability() {
-      const statusEl = document.getElementById('opt-gpu-status');
-      const gpuCheckbox = document.getElementById('opt-gpu-mode');
-      try {
-        const res = await fetch('/api/gpu-check');
-        const data = await res.json();
-        
-        if (data.available && data.compatible) {
-          // GPU is available and compatible
-          let infoText = `${data.device_name || 'NVIDIA GPU'}`;
-          if (data.compute_capability) {
-            infoText += ` (Compute ${data.compute_capability[0]}.${data.compute_capability[1]})`;
-          }
-          if (data.total_memory_mb) {
-            const memGB = (data.total_memory_mb / 1024).toFixed(1);
-            infoText += ` • ${memGB} GB VRAM`;
-          }
-          if (data.cuda_version) {
-            infoText += ` • CUDA ${data.cuda_version}`;
-          }
-          
-          statusEl.innerHTML = `<span class="text-green-400">✓ ${infoText}</span>`;
-          statusEl.className = 'text-[10px] mt-0.5';
-          gpuCheckbox.disabled = false;
-        } else if (data.available && !data.compatible) {
-          // GPU detected but not compatible
-          let reason = data.compatibility_reason || 'GPU not compatible';
-          statusEl.innerHTML = `<span class="text-yellow-400">⚠ ${data.device_name || 'NVIDIA GPU'}: ${reason}</span>`;
-          statusEl.className = 'text-[10px] mt-0.5';
-          gpuCheckbox.disabled = true;
-          gpuCheckbox.checked = false;
-        } else {
-          // No GPU available
-          let reason = data.compatibility_reason || 'No CUDA GPU detected';
-          // Check if it's a simulator mode issue and provide helpful message
-          if (reason.includes('NUMBA_ENABLE_CUDASIM')) {
-            statusEl.innerHTML = `<span class="text-yellow-400">⚠ ${reason}</span>`;
-            statusEl.className = 'text-[10px] mt-0.5';
-            statusEl.title = 'To fix: Unset NUMBA_ENABLE_CUDASIM environment variable and restart the app';
-          } else {
-            statusEl.innerHTML = `<span class="text-slate-500">✗ ${reason}</span>`;
-            statusEl.className = 'text-[10px] mt-0.5';
-          }
-          gpuCheckbox.disabled = true;
-          gpuCheckbox.checked = false;
-        }
-      } catch (err) {
-        statusEl.innerHTML = '<span class="text-slate-500">✗ GPU check failed (using CPU)</span>';
-        statusEl.className = 'text-[10px] mt-0.5';
-        gpuCheckbox.disabled = true;
-        gpuCheckbox.checked = false;
-      }
+      // Use cached GPU info (fetched once during init)
+      const data = await fetchGpuInfoOnce();
+      updateOptimizerGpuStatus(data);
     }
 
     let _optProgressInterval = null;

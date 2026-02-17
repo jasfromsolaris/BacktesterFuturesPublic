@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Settings - BananaAlgo Backtester</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+        }
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; }
+    
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+  </style>
+</head>
+
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
+
+  <!-- ═══ Header ═══ -->
+  <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
+    <div class="flex items-center gap-3">
+      <span class="text-xl">&#127820;</span>
+      <h1 class="text-lg font-semibold tracking-tight">BananaAlgo Backtester</h1>
+    </div>
+    <div id="data-info" class="text-xs text-slate-500"></div>
+  </header>
+
+  <!-- ═══ Main layout ═══ -->
+  <div class="flex flex-1 overflow-hidden">
+    
+    <!-- ═══ Left Sidebar — Navigation ═══ -->
+    <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
+      <!-- Navigation Section -->
+      <div class="p-2 space-y-1">
+        <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Backtest
+        </a>
+        <a href="/optimize" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Optimize
+        </a>
+        <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Stats
+        </a>
+        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Funded Stats
+        </a>
+        <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Guide
+        </a>
+        <a href="/community" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Community
+        </a>
+        <a href="/downloads" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Downloads
+        </a>
+        <a href="/settings" class="nav-link active w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">
+          Settings
+        </a>
+      </div>
+      
+      <!-- Saved Settings Section -->
+      <div class="border-t border-slate-800 px-2 py-3 flex-1 overflow-y-auto">
+        <h3 class="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider px-2">Saved Settings</h3>
+        
+        <div id="saved-backtests-list" class="space-y-1.5 mb-3 px-2">
+          <!-- Saved settings will be populated here -->
+        </div>
+        
+         <button id="save-backtest-btn" class="w-full py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors">
+           Save Current Settings
+         </button>
+      </div>
+    </aside>
+
+    <!-- ═══ Content Area ═══ -->
+    <main class="flex-1 overflow-y-auto bg-slate-950">
+      <div class="max-w-6xl mx-auto p-8 space-y-6">
+        
+        <!-- System Information Section -->
+        <div class="bg-slate-900 border border-slate-800 p-6">
+          <h2 class="text-xl font-semibold text-slate-100 mb-4">System Information</h2>
+          
+          <!-- CPU Stats -->
+          <div class="mb-6">
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">CPU</h3>
+            <div id="cpu-info" class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+              <div>
+                <div class="text-slate-500 text-xs mb-1">Physical Cores</div>
+                <div id="cpu-cores" class="text-slate-200 font-mono">—</div>
+              </div>
+              <div>
+                <div class="text-slate-500 text-xs mb-1">Logical Cores</div>
+                <div id="cpu-cores-logical" class="text-slate-200 font-mono">—</div>
+              </div>
+              <div>
+                <div class="text-slate-500 text-xs mb-1">CPU Usage</div>
+                <div id="cpu-usage" class="text-slate-200 font-mono">—</div>
+              </div>
+              <div>
+                <div class="text-slate-500 text-xs mb-1">Frequency</div>
+                <div id="cpu-freq" class="text-slate-200 font-mono">—</div>
+              </div>
+            </div>
+            <div class="mt-3">
+              <div class="text-slate-500 text-xs mb-1">Processor</div>
+              <div id="cpu-processor" class="text-slate-300 text-sm">—</div>
+            </div>
+          </div>
+          
+          <!-- Memory Stats -->
+          <div class="mb-6">
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">Memory</h3>
+            <div id="memory-info" class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+              <div>
+                <div class="text-slate-500 text-xs mb-1">Total</div>
+                <div id="mem-total" class="text-slate-200 font-mono">—</div>
+              </div>
+              <div>
+                <div class="text-slate-500 text-xs mb-1">Used</div>
+                <div id="mem-used" class="text-slate-200 font-mono">—</div>
+              </div>
+              <div>
+                <div class="text-slate-500 text-xs mb-1">Available</div>
+                <div id="mem-available" class="text-slate-200 font-mono">—</div>
+              </div>
+              <div>
+                <div class="text-slate-500 text-xs mb-1">Usage</div>
+                <div id="mem-percent" class="text-slate-200 font-mono">—</div>
+              </div>
+            </div>
+          </div>
+          
+          <!-- GPU Stats -->
+          <div>
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">GPU</h3>
+            <div id="gpu-info" class="text-sm">
+              <div class="text-slate-400">Loading GPU information...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // ── State ──
+    let gpuInfoCache = null;
+    let systemInfoCache = null;
+    const CACHE_TTL = 30000; // 30 seconds cache TTL
+
+    // ── Cache helpers ──
+    function getCachedData(key) {
+      try {
+        const cached = sessionStorage.getItem(key);
+        if (!cached) return null;
+        const { data, timestamp } = JSON.parse(cached);
+        if (Date.now() - timestamp > CACHE_TTL) {
+          sessionStorage.removeItem(key);
+          return null;
+        }
+        return data;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function setCachedData(key, data) {
+      try {
+        sessionStorage.setItem(key, JSON.stringify({
+          data,
+          timestamp: Date.now()
+        }));
+      } catch (e) {
+        console.warn('Failed to cache data:', e);
+      }
+    }
+
+    // ── GPU Info (fetched once, cached) ──
+    async function fetchGpuInfoOnce() {
+      // Check sessionStorage first (shared across pages)
+      const cached = getCachedData('gpuInfoCache');
+      if (cached) {
+        gpuInfoCache = cached;
+        return cached;
+      }
+
+      if (gpuInfoCache !== null) {
+        return gpuInfoCache;
+      }
+      
+      try {
+        console.log('[GPU] Fetching GPU info (one-time check)...');
+        const res = await fetch('/api/gpu-check');
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+        const data = await res.json();
+        gpuInfoCache = data;
+        setCachedData('gpuInfoCache', data);
+        console.log('[GPU] GPU info cached:', data);
+        return data;
+      } catch (e) {
+        console.error('[GPU] Error fetching GPU info:', e);
+        gpuInfoCache = {
+          available: false,
+          compatible: false,
+          compatibility_reason: `Error: ${e.message}`,
+        };
+        setCachedData('gpuInfoCache', gpuInfoCache);
+        return gpuInfoCache;
+      }
+    }
+    
+    // ── Settings Data Loading ──
+    async function loadSettingsData() {
+      console.log('[SETTINGS] Loading settings data...');
+      try {
+        await Promise.all([
+          loadSystemInfo(),
+          loadGpuInfo(),
+        ]);
+        console.log('[SETTINGS] Settings data loaded successfully');
+      } catch (e) {
+        console.error('[SETTINGS] Error loading settings data:', e);
+      }
+    }
+    
+    async function loadSystemInfo() {
+      // Check cache first
+      const cached = getCachedData('systemInfoCache');
+      if (cached) {
+        systemInfoCache = cached;
+        renderSystemInfo(cached);
+        return;
+      }
+
+      if (systemInfoCache !== null) {
+        renderSystemInfo(systemInfoCache);
+        return;
+      }
+
+      try {
+        console.log('[SETTINGS] Fetching system info...');
+        const res = await fetch('/api/system-info');
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+        const data = await res.json();
+        systemInfoCache = data;
+        setCachedData('systemInfoCache', data);
+        console.log('[SETTINGS] System info received and cached:', data);
+        renderSystemInfo(data);
+      } catch (e) {
+        console.error('[SETTINGS] Error loading system info:', e);
+        const cpuEl = document.getElementById('cpu-cores');
+        if (cpuEl) cpuEl.textContent = 'Error';
+      }
+    }
+
+    function renderSystemInfo(data) {
+        
+        // CPU Info
+        const cpuEl = document.getElementById('cpu-cores');
+        const cpuLogicalEl = document.getElementById('cpu-cores-logical');
+        const cpuUsageEl = document.getElementById('cpu-usage');
+        const cpuFreqEl = document.getElementById('cpu-freq');
+        const cpuProcessorEl = document.getElementById('cpu-processor');
+        
+        if (cpuEl && data.cpu) {
+          cpuEl.textContent = data.cpu.cpu_count ?? '—';
+          if (cpuLogicalEl) cpuLogicalEl.textContent = data.cpu.cpu_count_logical ?? '—';
+          if (cpuUsageEl) cpuUsageEl.textContent = `${data.cpu.cpu_percent ?? 0}%`;
+          
+          if (cpuFreqEl && data.cpu.cpu_freq) {
+            const freq = data.cpu.cpu_freq;
+            if (freq.current) {
+              cpuFreqEl.textContent = `${freq.current} MHz`;
+            } else {
+              cpuFreqEl.textContent = '—';
+            }
+          }
+          
+          if (cpuProcessorEl && data.system) {
+            cpuProcessorEl.textContent = data.system.processor || '—';
+          }
+        }
+        
+        // Memory Info
+        const memTotalEl = document.getElementById('mem-total');
+        const memUsedEl = document.getElementById('mem-used');
+        const memAvailableEl = document.getElementById('mem-available');
+        const memPercentEl = document.getElementById('mem-percent');
+        
+        if (memTotalEl && data.memory) {
+          const mem = data.memory;
+          if (memTotalEl) memTotalEl.textContent = `${mem.total_gb ?? 0} GB`;
+          if (memUsedEl) memUsedEl.textContent = `${mem.used_gb ?? 0} GB`;
+          if (memAvailableEl) memAvailableEl.textContent = `${mem.available_gb ?? 0} GB`;
+          if (memPercentEl) memPercentEl.textContent = `${mem.percent ?? 0}%`;
+        }
+    }
+    
+    async function loadGpuInfo() {
+      const data = await fetchGpuInfoOnce();
+      const gpuInfoEl = document.getElementById('gpu-info');
+      
+      if (!gpuInfoEl) {
+        console.error('[SETTINGS] GPU info element not found');
+        return;
+      }
+      
+      if (data.available && data.compatible) {
+        const memGb = data.total_memory_mb ? (data.total_memory_mb / 1024).toFixed(2) : '—';
+        const freeGb = data.free_memory_mb ? (data.free_memory_mb / 1024).toFixed(2) : '—';
+        
+        gpuInfoEl.innerHTML = `
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+            <div>
+              <div class="text-slate-500 text-xs mb-1">Device</div>
+              <div class="text-slate-200 font-mono text-xs">${data.device_name || '—'}</div>
+            </div>
+            <div>
+              <div class="text-slate-500 text-xs mb-1">Total VRAM</div>
+              <div class="text-slate-200 font-mono">${memGb} GB</div>
+            </div>
+            <div>
+              <div class="text-slate-500 text-xs mb-1">Free VRAM</div>
+              <div class="text-slate-200 font-mono">${freeGb} GB</div>
+            </div>
+            <div>
+              <div class="text-slate-500 text-xs mb-1">CUDA Version</div>
+              <div class="text-slate-200 font-mono">${data.cuda_version || '—'}</div>
+            </div>
+          </div>
+          ${data.compute_capability ? `
+            <div class="mt-3">
+              <div class="text-slate-500 text-xs mb-1">Compute Capability</div>
+              <div class="text-slate-300 text-sm">${data.compute_capability[0]}.${data.compute_capability[1]}</div>
+            </div>
+          ` : ''}
+        `;
+      } else {
+        gpuInfoEl.innerHTML = `
+          <div class="text-sm text-slate-400">
+            ${data.compatibility_reason || 'GPU not available'}
+          </div>
+        `;
+      }
+    }
+    
+
+    // ── Initialize ──
+    async function init() {
+      // Load data info in header (non-blocking)
+      requestAnimationFrame(async () => {
+        try {
+          const infoRes = await fetch('/api/info');
+          const info = await infoRes.json();
+          const infoEl = document.getElementById('data-info');
+          if (infoEl && info.total_bars) {
+            infoEl.textContent = `${info.total_bars.toLocaleString()} bars  |  ${info.start_date} → ${info.end_date}  |  ${info.file}`;
+          }
+        } catch (e) {
+          console.error('Error loading data info:', e);
+        }
+      });
+
+      // Load settings data (non-blocking)
+      requestAnimationFrame(() => {
+        loadSettingsData();
+      });
+      
+      // Load saved backtests (non-blocking)
+      requestAnimationFrame(() => {
+        renderSavedBacktestsList();
+      });
+    }
+
+    // ── Saved Backtests Management ──
+    async function getSavedBacktests() {
+      try {
+        const res = await fetch('/api/saved-backtests');
+        const data = await res.json();
+        return data.backtests || [];
+      } catch (e) {
+        console.error('Error loading saved backtests:', e);
+        return [];
+      }
+    }
+
+    async function renderSavedBacktestsList() {
+      const list = document.getElementById('saved-backtests-list');
+      if (!list) return;
+      
+      const savedBacktests = await getSavedBacktests();
+      
+      if (savedBacktests.length === 0) {
+        list.innerHTML = '<p class="text-xs text-slate-500 text-center py-4">No saved settings</p>';
+        return;
+      }
+      
+      const html = savedBacktests.map(bt => {
+        const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+        return `
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}">
+            <div class="flex items-center justify-between">
+              <div class="flex-1 min-w-0">
+                <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+              </div>
+              <button class="ml-2 px-1.5 py-0.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all text-sm font-bold" onclick="deleteBacktest('${bt.id}', event)" title="Delete settings">
+                ×
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      
+      list.innerHTML = html;
+      
+      // Add click handlers to load backtests
+      const items = list.querySelectorAll('[data-id]');
+      items.forEach(el => {
+        el.addEventListener('click', (e) => {
+          if (e.target.tagName === 'BUTTON') return;
+          const id = el.dataset.id;
+          window.location.href = '/'; // Redirect to backtest page to load settings
+        });
+      });
+    }
+
+    async function deleteBacktest(id, event) {
+      event.stopPropagation();
+      
+      if (!confirm('Delete this saved settings preset?')) return;
+      
+      try {
+        const res = await fetch(`/api/saved-backtest/${id}`, {
+          method: 'DELETE',
+        });
+        
+        if (!res.ok) {
+          const err = await res.json();
+          alert('Error deleting settings: ' + (err.error || res.statusText));
+          return;
+        }
+        
+        renderSavedBacktestsList();
+      } catch (e) {
+        alert('Error deleting settings: ' + e.message);
+      }
+    }
+
+    // Make deleteBacktest available globally for onclick
+    window.deleteBacktest = deleteBacktest;
+    
+    // Save button handler
+    const saveBtn = document.getElementById('save-backtest-btn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', () => {
+        window.location.href = '/'; // Redirect to backtest page to save settings
+      });
+    }
+
+    // Wait for DOM to be ready
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  </script>
+</body>
+</html>

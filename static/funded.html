@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Funded Stats - BananaAlgo Backtester</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+        }
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; }
+    input[type="number"] { -moz-appearance: textfield; }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button { opacity: 1; }
+
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+
+    /* Modal */
+    .modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .modal-content {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      padding: 2rem;
+      min-width: 400px;
+      max-width: 500px;
+    }
+
+    /* Tooltip */
+    .stat-tooltip {
+      position: relative;
+      display: inline-block;
+      cursor: help;
+    }
+    .stat-tooltip .tooltip-text {
+      visibility: hidden;
+      opacity: 0;
+      width: 280px;
+      background: #1e293b;
+      color: #e2e8f0;
+      text-align: left;
+      padding: 10px 14px;
+      position: absolute;
+      z-index: 100;
+      top: -5px;
+      right: 25px;
+      font-size: 11px;
+      line-height: 1.5;
+      border: 1px solid #334155;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+      transition: opacity 0.2s, visibility 0.2s;
+      pointer-events: none;
+      white-space: pre-line;
+    }
+    .stat-tooltip .tooltip-text strong {
+      color: #60a5fa;
+      font-weight: 600;
+    }
+    .stat-tooltip:hover .tooltip-text {
+      visibility: visible;
+      opacity: 1;
+    }
+    .stat-tooltip .tooltip-text::after {
+      content: "";
+      position: absolute;
+      top: 8px;
+      left: 100%;
+      margin-left: 0;
+      border-width: 5px;
+      border-style: solid;
+      border-color: transparent transparent transparent #1e293b;
+    }
+
+    /* Expandable sections */
+    details summary { cursor: pointer; user-select: none; }
+    details summary::-webkit-details-marker { display: none; }
+    details.group summary span:first-child { transition: transform 0.2s; }
+    details.group[open] summary span:first-child { transform: rotate(90deg); }
+  </style>
+</head>
+
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
+
+  <!-- ═══ Header ═══ -->
+  <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
+    <div class="flex items-center gap-3">
+      <span class="text-xl">&#127820;</span>
+      <h1 class="text-lg font-semibold tracking-tight">BananaAlgo Backtester</h1>
+    </div>
+    <div id="data-info" class="text-xs text-slate-500"></div>
+  </header>
+
+  <!-- ═══ Main layout ═══ -->
+  <div class="flex flex-1 overflow-hidden">
+    
+    <!-- ═══ Left Sidebar — Navigation ═══ -->
+    <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
+      <!-- Navigation Section -->
+      <div class="p-2 space-y-1">
+        <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Backtest
+        </a>
+        <a href="/optimize" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Optimize
+        </a>
+        <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Stats
+        </a>
+        <a href="/funded" class="nav-link active w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">
+          Funded Stats
+        </a>
+        <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Guide
+        </a>
+        <a href="/community" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Community
+        </a>
+        <a href="/downloads" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Downloads
+        </a>
+        <a href="/settings" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Settings
+        </a>
+      </div>
+    </aside>
+
+    <!-- ═══ Content Area ═══ -->
+    <main class="flex-1 flex overflow-hidden">
+      <!-- ═══ Funded Stats Content ═══ -->
+      <div class="flex-1 flex overflow-hidden">
+        <!-- Parameters Sidebar -->
+        <div class="w-80 shrink-0 bg-slate-900/60 border-r border-slate-800 p-4 overflow-y-auto">
+            <h3 class="text-sm font-semibold text-slate-300 mb-4">Trade Data Sources</h3>
+            
+            <!-- Eval / Funded trade source selectors -->
+            <div class="space-y-3 mb-5 pb-4 border-b border-slate-800">
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Eval Phase Trades</label>
+                <select id="prop-eval-source" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
+                  <option value="current">Current Backtest</option>
+                  <!-- Saved backtests populated dynamically -->
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Funded Phase Trades</label>
+                <select id="prop-funded-source" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
+                  <option value="same">Same as Eval</option>
+                  <option value="current">Current Backtest</option>
+                  <!-- Saved backtests populated dynamically -->
+                </select>
+              </div>
+              <p class="text-[10px] text-slate-600 leading-tight">Use different backtests for the qualification and funded phases if your eval and funded strategies differ.</p>
+            </div>
+
+            <h3 class="text-sm font-semibold text-slate-300 mb-4">Simulation Parameters</h3>
+            
+            <div class="space-y-4">
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Number of Simulations</label>
+                <input type="number" id="prop-num-sims" value="10000" min="100" step="1000" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Max Qualification Days</label>
+                <input type="number" id="prop-max-qual-days" value="30" min="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Master Account Sim Length (days)</label>
+                <input type="number" id="prop-master-days" value="365" min="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Eval Cost ($)</label>
+                <input type="number" id="prop-eval-cost" value="40" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Pass Fee ($)</label>
+                <input type="number" id="prop-pass-fee" value="150" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Starting Balance ($)</label>
+                <input type="number" id="prop-starting-balance" value="50000" step="1000" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Trailing Drawdown ($)</label>
+                <input type="number" id="prop-trailing-dd" value="2500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Profit Target ($)</label>
+                <input type="number" id="prop-profit-target" value="3000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Payout Threshold ($)</label>
+                <input type="number" id="prop-payout-threshold" value="52600" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
+                <input type="number" id="prop-min-payout" value="1000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Max Payout (First 3) ($)</label>
+                <input type="number" id="prop-max-payout" value="1500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Consistency Rule (%)</label>
+                <input type="number" id="prop-consistency-pct" value="40" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+              
+              <div>
+                <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                <input type="number" id="prop-max-sim-days" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+              </div>
+            </div>
+            
+            <!-- Re-run Simulation Button -->
+            <div class="mt-6 pt-4 border-t border-slate-800">
+              <button id="rerun-prop-sim-btn" class="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold  transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400">
+                Run Simulation
+              </button>
+            </div>
+          </div>
+          
+          <!-- Main Content Area -->
+          <div class="flex-1 overflow-y-auto p-6">
+            <!-- Loading state (hidden by default) -->
+            <div id="funded-loading-state" class="hidden flex items-center justify-center h-full">
+              <div class="w-full max-w-md px-8">
+                <p class="text-slate-400 text-lg font-medium text-center mb-4" id="funded-loading-msg">Running simulation...</p>
+                <div class="relative w-full h-3 bg-slate-800  overflow-hidden mb-3">
+                  <div id="funded-progress-fill" class="h-full bg-gradient-to-r from-blue-600 to-blue-400  transition-all duration-300 ease-out" style="width: 0%"></div>
+                </div>
+                <div class="flex items-center justify-between text-xs text-slate-500">
+                  <span id="funded-progress-percent">0%</span>
+                  <span id="funded-progress-details"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Results (always visible) -->
+            <div id="funded-results" class="space-y-5">
+              <!-- Results will be populated by JavaScript -->
+            </div>
+          </div>
+        </div>
+    </main>
+  </div>
+
+  <!-- ═══ Modals ═══ -->
+  <div id="confirm-modal" class="modal-overlay hidden">
+    <div class="modal-content w-full max-w-md px-8">
+      <h3 class="text-lg font-semibold text-slate-200 mb-3 text-center" id="confirm-title">Confirm</h3>
+      <p class="text-slate-400 text-sm text-center mb-6" id="confirm-message"></p>
+      <div class="flex gap-3 justify-center">
+        <button id="confirm-cancel-btn" class="px-6 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200  transition-colors text-sm font-medium">
+          Cancel
+        </button>
+        <button id="confirm-ok-btn" class="px-6 py-2 bg-red-600 hover:bg-red-500 text-white  transition-colors text-sm font-medium">
+          OK
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="alert-modal" class="modal-overlay hidden">
+    <div class="modal-content w-full max-w-md px-8">
+      <h3 class="text-lg font-semibold text-slate-200 mb-3 text-center" id="alert-title">Alert</h3>
+      <p class="text-slate-400 text-sm text-center mb-6" id="alert-message"></p>
+      <div class="flex justify-center">
+        <button id="alert-ok-btn" class="px-8 py-2 bg-blue-600 hover:bg-blue-500 text-white  transition-colors text-sm font-medium">
+          OK
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="prompt-modal" class="modal-overlay hidden">
+    <div class="modal-content w-full max-w-md px-8">
+      <h3 class="text-lg font-semibold text-slate-200 mb-3 text-center" id="prompt-title">Input</h3>
+      <p class="text-slate-400 text-sm text-center mb-4" id="prompt-message"></p>
+      <input type="text" id="prompt-input" class="w-full bg-slate-800 border border-slate-700  px-4 py-2 text-sm text-slate-200 mb-6 focus:border-blue-500 focus:outline-none" />
+      <div class="flex gap-3 justify-center">
+        <button id="prompt-cancel-btn" class="px-6 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200  transition-colors text-sm font-medium">
+          Cancel
+        </button>
+        <button id="prompt-ok-btn" class="px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white  transition-colors text-sm font-medium">
+          OK
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <!-- JavaScript -->
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <script>
+    // ── State ──
+    let $fundedLoading, $fundedResults;
+    let $confirmModal, $confirmTitle, $confirmMessage, $confirmOkBtn, $confirmCancelBtn;
+    let $alertModal, $alertTitle, $alertMessage, $alertOkBtn;
+    let $promptModal, $promptTitle, $promptMessage, $promptInput, $promptOkBtn, $promptCancelBtn;
+    
+    function initDOMRefs() {
+      $fundedLoading = document.getElementById('funded-loading-state');
+      $fundedResults = document.getElementById('funded-results');
+      
+      // Modal elements
+      $confirmModal = document.getElementById('confirm-modal');
+      $confirmTitle = document.getElementById('confirm-title');
+      $confirmMessage = document.getElementById('confirm-message');
+      $confirmOkBtn = document.getElementById('confirm-ok-btn');
+      $confirmCancelBtn = document.getElementById('confirm-cancel-btn');
+      $alertModal = document.getElementById('alert-modal');
+      $alertTitle = document.getElementById('alert-title');
+      $alertMessage = document.getElementById('alert-message');
+      $alertOkBtn = document.getElementById('alert-ok-btn');
+      $promptModal = document.getElementById('prompt-modal');
+      $promptTitle = document.getElementById('prompt-title');
+      $promptMessage = document.getElementById('prompt-message');
+      $promptInput = document.getElementById('prompt-input');
+      $promptOkBtn = document.getElementById('prompt-ok-btn');
+      $promptCancelBtn = document.getElementById('prompt-cancel-btn');
+    }
+
+    // ── Custom Alert Modal ──
+    function showAlert(message, title = 'Alert') {
+      return new Promise((resolve) => {
+        if ($alertModal) {
+          $alertTitle.textContent = title;
+          $alertMessage.textContent = message;
+          $alertModal.classList.remove('hidden');
+          
+          const handleOk = () => {
+            $alertModal.classList.add('hidden');
+            cleanup();
+            resolve();
+          };
+          
+          const cleanup = () => {
+            $alertOkBtn.removeEventListener('click', handleOk);
+          };
+          
+          $alertOkBtn.addEventListener('click', handleOk);
+        } else {
+          alert(message);
+          resolve();
+        }
+      });
+    }
+
+    // ── Custom Confirm Modal ──
+    function showConfirm(message, title = 'Confirm') {
+      return new Promise((resolve) => {
+        if ($confirmModal) {
+          $confirmTitle.textContent = title;
+          $confirmMessage.textContent = message;
+          $confirmModal.classList.remove('hidden');
+          
+          const handleOk = () => {
+            $confirmModal.classList.add('hidden');
+            cleanup();
+            resolve(true);
+          };
+          
+          const handleCancel = () => {
+            $confirmModal.classList.add('hidden');
+            cleanup();
+            resolve(false);
+          };
+          
+          const cleanup = () => {
+            $confirmOkBtn.removeEventListener('click', handleOk);
+            $confirmCancelBtn.removeEventListener('click', handleCancel);
+          };
+          
+          $confirmOkBtn.addEventListener('click', handleOk);
+          $confirmCancelBtn.addEventListener('click', handleCancel);
+        } else {
+          resolve(confirm(message));
+        }
+      });
+    }
+
+    // ── Custom Prompt Modal ──
+    function showPrompt(message, defaultValue = '', title = 'Input') {
+      return new Promise((resolve) => {
+        if ($promptModal) {
+          $promptTitle.textContent = title;
+          $promptMessage.textContent = message;
+          $promptInput.value = defaultValue;
+          $promptModal.classList.remove('hidden');
+          
+          setTimeout(() => {
+            $promptInput.focus();
+            $promptInput.select();
+          }, 100);
+          
+          const handleOk = () => {
+            const value = $promptInput.value;
+            $promptModal.classList.add('hidden');
+            cleanup();
+            resolve(value);
+          };
+          
+          const handleCancel = () => {
+            $promptModal.classList.add('hidden');
+            cleanup();
+            resolve(null);
+          };
+          
+          const handleKeydown = (e) => {
+            if (e.key === 'Enter') {
+              handleOk();
+            } else if (e.key === 'Escape') {
+              handleCancel();
+            }
+          };
+          
+          const cleanup = () => {
+            $promptOkBtn.removeEventListener('click', handleOk);
+            $promptCancelBtn.removeEventListener('click', handleCancel);
+            $promptInput.removeEventListener('keydown', handleKeydown);
+          };
+          
+          $promptOkBtn.addEventListener('click', handleOk);
+          $promptCancelBtn.addEventListener('click', handleCancel);
+          $promptInput.addEventListener('keydown', handleKeydown);
+        } else {
+          resolve(prompt(message, defaultValue));
+        }
+      });
+    }
+
+    // ── Chart resize helper ──
+    function resizeAllCharts() {
+      document.querySelectorAll('.plotly-chart .js-plotly-plot').forEach(el => {
+        Plotly.Plots.resize(el);
+      });
+      const evalChart = document.getElementById('eval-curves-chart');
+      if (evalChart && evalChart.data) {
+        Plotly.Plots.resize(evalChart);
+      }
+      // Resize success story charts
+      for (let i = 0; i < 10; i++) {
+        const chart = document.getElementById(`success-story-${i}`);
+        if (chart && chart.data) {
+          Plotly.Plots.resize(chart);
+        }
+      }
+    }
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(resizeAllCharts, 150);
+    });
+
+    // ── Prop Simulation Functions ──
+    function readPropParams() {
+      const maxSimDays = document.getElementById('prop-max-sim-days').value;
+      return {
+        num_simulations: parseInt(document.getElementById('prop-num-sims').value) || 10000,
+        max_qualification_days: parseInt(document.getElementById('prop-max-qual-days').value) || 30,
+        master_account_sim_length_days: parseInt(document.getElementById('prop-master-days').value) || 365,
+        eval_cost: parseFloat(document.getElementById('prop-eval-cost').value) || 40,
+        pass_fee: parseFloat(document.getElementById('prop-pass-fee').value) || 150,
+        starting_balance: parseFloat(document.getElementById('prop-starting-balance').value) || 50000,
+        trailing_drawdown: parseFloat(document.getElementById('prop-trailing-dd').value) || 2500,
+        profit_target: parseFloat(document.getElementById('prop-profit-target').value) || 3000,
+        payout_threshold: parseFloat(document.getElementById('prop-payout-threshold').value) || 52600,
+        locked_trailing_stop: parseFloat(document.getElementById('prop-starting-balance').value) + 100 || 50100,
+        min_payout: parseFloat(document.getElementById('prop-min-payout').value) || 1000,
+        max_payout_first_3: parseFloat(document.getElementById('prop-max-payout').value) || 1500,
+        consistency_rule_pct: parseFloat(document.getElementById('prop-consistency-pct').value) / 100 || 0.40,
+        max_simulation_days: maxSimDays ? parseInt(maxSimDays) : null,
+      };
+    }
+
+    async function getTradesFromSource(sourceValue) {
+      if (sourceValue === 'current') {
+        // Try to get from sessionStorage (set by backtest page)
+        const storedData = sessionStorage.getItem('backtestData');
+        if (storedData) {
+          try {
+            const data = JSON.parse(storedData);
+            return data.trades || null;
+          } catch (e) {
+            console.error('Error parsing stored backtest data:', e);
+          }
+        }
+        return null;
+      }
+      // Otherwise it's a saved backtest ID
+      try {
+        const res = await fetch(`/api/saved-backtest/${sourceValue}`);
+        if (!res.ok) return null;
+        const bt = await res.json();
+        return bt.data ? bt.data.trades : null;
+      } catch (e) {
+        console.error('Error loading trades from saved backtest:', e);
+        return null;
+      }
+    }
+
+    async function runPropSimulation() {
+      const evalSource = document.getElementById('prop-eval-source').value;
+      const fundedSource = document.getElementById('prop-funded-source').value;
+      
+      const evalTrades = await getTradesFromSource(evalSource);
+      
+      if (!evalTrades || evalTrades.length === 0) {
+        const label = evalSource === 'current' ? 'Current Backtest' : 'the selected saved backtest';
+        await showAlert(`No eval trade data available from ${label}. Run a backtest or load a saved one first.`, 'No Data');
+        return;
+      }
+      
+      let fundedTrades = null;
+      if (fundedSource !== 'same') {
+        fundedTrades = await getTradesFromSource(fundedSource);
+        if (!fundedTrades || fundedTrades.length === 0) {
+          const label = fundedSource === 'current' ? 'Current Backtest' : 'the selected saved backtest';
+          await showAlert(`No funded trade data available from ${label}. Please select a valid source.`, 'No Data');
+          return;
+        }
+      }
+
+      $fundedLoading.classList.remove('hidden');
+
+      const params = readPropParams();
+      
+      const payload = {
+        ...params,
+        eval_trades: evalTrades,
+        funded_trades: fundedTrades,
+      };
+
+      try {
+        const res = await fetch('/api/prop-sim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        if (!res.ok) {
+          const err = await res.json();
+          await showAlert('Error: ' + (err.error || res.statusText), 'Simulation Error');
+          $fundedLoading.classList.add('hidden');
+          return;
+        }
+
+        const data = await res.json();
+        renderPropResults(data);
+        
+        $fundedLoading.classList.add('hidden');
+      } catch (e) {
+        console.error('Prop simulation error:', e);
+        $fundedLoading.classList.add('hidden');
+        await showAlert('Simulation error: ' + e.message, 'Error');
+      }
+    }
+
+    // Helper function to generate stat card with tooltip
+    function statCard(label, value, color, tooltip, size = 'lg') {
+      const textSize = size === 'lg' ? 'text-lg' : 'text-sm';
+      const labelSize = size === 'lg' ? 'text-xs' : 'text-[10px]';
+      return `
+        <div class="bg-slate-800/50 p-3 relative">
+          <div class="flex items-start justify-between">
+            <div class="${labelSize} text-slate-500 mb-1">${label}</div>
+            ${tooltip ? `<div class="stat-tooltip">
+              <span class="text-slate-600 hover:text-slate-400 text-xs">?</span>
+              <span class="tooltip-text">${tooltip}</span>
+            </div>` : ''}
+          </div>
+          <div class="${textSize} font-bold ${color}">${value}</div>
+        </div>
+      `;
+    }
+
+    function showFundedStatsPrompt() {
+      if (!$fundedResults) return;
+      
+      const storedData = sessionStorage.getItem('backtestData');
+      const hasBacktest = storedData && JSON.parse(storedData).trades && JSON.parse(storedData).trades.length > 0;
+      
+      if (hasBacktest) {
+        const data = JSON.parse(storedData);
+        $fundedResults.innerHTML = `
+          <div class="flex items-center justify-center h-full">
+            <div class="text-center max-w-md p-8 bg-slate-800/30 border border-slate-700">
+              <div class="text-6xl mb-4">📊</div>
+              <h3 class="text-lg font-semibold text-slate-300 mb-2">Monte Carlo Simulation Ready</h3>
+              <p class="text-sm text-slate-400 mb-4">
+                Backtest loaded with ${data.trades.length} trades. 
+                Select trade sources in the sidebar (you can use different backtests for eval vs funded), then click "Run Simulation".
+              </p>
+              <button 
+                onclick="runPropSimulation()" 
+                class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 text-sm font-medium transition-colors"
+              >
+                Run Simulation Now
+              </button>
+            </div>
+          </div>
+        `;
+      } else {
+        $fundedResults.innerHTML = `
+          <div class="flex items-center justify-center h-full">
+            <div class="text-center max-w-md p-8">
+              <div class="text-6xl mb-4 opacity-30">📈</div>
+              <h3 class="text-lg font-semibold text-slate-400 mb-2">No Backtest Data</h3>
+              <p class="text-sm text-slate-500">
+                Run a backtest first, then come back here to simulate funded account performance.
+              </p>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    // Store bucket data for shuffle
+    let _payoutDistBuckets = null;
+
+    function renderPropResults(data) {
+      // Handle empty data
+      if (!data || !data.qualification) {
+        data = {
+          qualification: {
+            pass_rate: 0, avg_days_to_pass: 0, avg_days_to_fail: 0, blow_rate: 0, timeout_rate: 0,
+            avg_peak_drawdown_during_eval: 0, worst_drawdown_survived: 0, median_days_to_pass: 0,
+          },
+          breakeven_roi: { cost_to_fund_avg: 0, total_investment: 0, first_payout_roi: 0, expected_net_profit_per_attempt: 0 },
+          master_account: { avg_total_profit: 0, avg_total_payouts: 0, avg_days_active: 0, accounts_with_payouts: 0 },
+          master_survival: { blow_rate_without_payout: 0, drawdown_lock_rate: 0, avg_days_to_drawdown_lock: 0 },
+          payouts: (() => {
+            const p = {};
+            for (let n = 1; n <= 9; n++) {
+              p[`pct_accounts_with_${n}_payouts`] = 0;
+              p[`avg_days_to_${n}_payout`] = 0;
+              p[`avg_amount_${n}_payout`] = 0;
+              p[`avg_cumulative_withdrawn_${n}_payout`] = 0;
+              p[`avg_net_to_trader_${n}_payout`] = 0;
+            }
+            p.total_avg_gross_payouts = 0;
+            p.total_avg_net_to_trader = 0;
+            return p;
+          })(),
+          payout_smoothness: {
+            smoothness_factor: 0, avg_days_between_payouts: 0, consistency_block_rate: 0,
+            avg_times_blocked_per_account: 0, total_days_wasted_by_consistency_avg: 0, psf_score: 0,
+            median_days_between_payouts: 0, pct_gaps_on_time: 0, pct_gaps_profit_delay: 0,
+            pct_gaps_consistency_delay: 0, avg_extra_days_profit_delay: 0, avg_extra_days_consistency_delay: 0,
+          },
+          eval_curves: { passed: [], blown: [], timed_out: [], profit_target: 3000, starting_balance: 50000, trailing_drawdown: 2500, max_days: 30, max_days_reached: 0 },
+          success_stories: [],
+          simulation_time_sec: 0,
+          num_simulations: 0,
+        };
+      } else {
+        // Ensure all nested objects exist
+        if (!data.qualification) data.qualification = {};
+        if (!data.eval_curves) data.eval_curves = { passed: [], blown: [], timed_out: [], profit_target: 3000, starting_balance: 50000, trailing_drawdown: 2500, max_days: 30, max_days_reached: 0 };
+        if (!data.breakeven_roi) data.breakeven_roi = {};
+        if (!data.master_account) data.master_account = {};
+        if (!data.master_survival) data.master_survival = {};
+        if (!data.payouts) data.payouts = {};
+        if (!data.success_stories) data.success_stories = [];
+        if (!data.payout_smoothness) data.payout_smoothness = {};
+        
+        // Initialize payout properties
+        for (let n = 1; n <= 9; n++) {
+          if (data.payouts[`pct_accounts_with_${n}_payouts`] === undefined) data.payouts[`pct_accounts_with_${n}_payouts`] = 0;
+          if (data.payouts[`avg_days_to_${n}_payout`] === undefined) data.payouts[`avg_days_to_${n}_payout`] = 0;
+          if (data.payouts[`avg_amount_${n}_payout`] === undefined) data.payouts[`avg_amount_${n}_payout`] = 0;
+          if (data.payouts[`avg_cumulative_withdrawn_${n}_payout`] === undefined) data.payouts[`avg_cumulative_withdrawn_${n}_payout`] = 0;
+          if (data.payouts[`avg_net_to_trader_${n}_payout`] === undefined) data.payouts[`avg_net_to_trader_${n}_payout`] = 0;
+        }
+        if (data.payouts.total_avg_gross_payouts === undefined) data.payouts.total_avg_gross_payouts = 0;
+        if (data.payouts.total_avg_net_to_trader === undefined) data.payouts.total_avg_net_to_trader = 0;
+        
+        const safe = (obj, prop, def = 0) => obj[prop] !== undefined ? obj[prop] : def;
+        data.qualification.pass_rate = safe(data.qualification, 'pass_rate');
+        data.qualification.avg_days_to_pass = safe(data.qualification, 'avg_days_to_pass');
+        data.qualification.blow_rate = safe(data.qualification, 'blow_rate');
+        data.qualification.timeout_rate = safe(data.qualification, 'timeout_rate');
+        data.qualification.avg_peak_drawdown_during_eval = safe(data.qualification, 'avg_peak_drawdown_during_eval');
+        data.qualification.worst_drawdown_survived = safe(data.qualification, 'worst_drawdown_survived');
+        data.qualification.median_days_to_pass = safe(data.qualification, 'median_days_to_pass');
+        data.master_survival.blow_rate_without_payout = safe(data.master_survival, 'blow_rate_without_payout');
+        data.master_survival.drawdown_lock_rate = safe(data.master_survival, 'drawdown_lock_rate');
+        data.master_survival.avg_days_to_drawdown_lock = safe(data.master_survival, 'avg_days_to_drawdown_lock');
+        data.payout_smoothness.psf_score = safe(data.payout_smoothness, 'psf_score');
+        data.payout_smoothness.avg_days_between_payouts = safe(data.payout_smoothness, 'avg_days_between_payouts');
+        data.payout_smoothness.median_days_between_payouts = safe(data.payout_smoothness, 'median_days_between_payouts');
+        data.payout_smoothness.pct_gaps_on_time = safe(data.payout_smoothness, 'pct_gaps_on_time');
+        data.payout_smoothness.pct_gaps_profit_delay = safe(data.payout_smoothness, 'pct_gaps_profit_delay');
+        data.payout_smoothness.pct_gaps_consistency_delay = safe(data.payout_smoothness, 'pct_gaps_consistency_delay');
+        data.payout_smoothness.avg_extra_days_profit_delay = safe(data.payout_smoothness, 'avg_extra_days_profit_delay');
+        data.payout_smoothness.avg_extra_days_consistency_delay = safe(data.payout_smoothness, 'avg_extra_days_consistency_delay');
+        data.payout_smoothness.consistency_block_rate = safe(data.payout_smoothness, 'consistency_block_rate');
+        data.payout_smoothness.avg_times_blocked_per_account = safe(data.payout_smoothness, 'avg_times_blocked_per_account');
+        data.payout_smoothness.total_days_wasted_by_consistency_avg = safe(data.payout_smoothness, 'total_days_wasted_by_consistency_avg');
+        data.simulation_time_sec = data.simulation_time_sec || 0;
+        data.num_simulations = data.num_simulations || 0;
+      }
+      
+      const html = [];
+
+      // Section 1: Qualification Stats
+      const numSims = data.num_simulations || 10000;
+      const passedAccounts = Math.round(numSims * (data.qualification.pass_rate / 100));
+      const blownAccounts = Math.round(numSims * (data.qualification.blow_rate / 100));
+      const timeoutAccounts = Math.round(numSims * (data.qualification.timeout_rate / 100));
+      
+      html.push(`
+        <div class="bg-slate-900  border border-slate-800 p-4">
+          <h3 class="text-sm font-semibold text-slate-300 mb-3">1. Qualification Stats</h3>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            ${statCard('Pass Rate', `${(data.qualification.pass_rate || 0).toFixed(1)}%`, 'text-emerald-400', `<strong>Pass Rate = (Passed / Total) × 100</strong><br><br>= (${passedAccounts.toLocaleString()} / ${numSims.toLocaleString()}) × 100<br>= ${(data.qualification.pass_rate || 0).toFixed(1)}%<br><br>Accounts that reached profit target without violating rules.`)}
+            ${statCard('Blow Rate', `${(data.qualification.blow_rate || 0).toFixed(1)}%`, 'text-red-400', `<strong>Blow Rate = (Blown / Total) × 100</strong><br><br>= (${blownAccounts.toLocaleString()} / ${numSims.toLocaleString()}) × 100<br>= ${(data.qualification.blow_rate || 0).toFixed(1)}%<br><br>Accounts that violated the trailing drawdown rule.`)}
+            ${statCard('Timeout Rate', `${(data.qualification.timeout_rate || 0).toFixed(1)}%`, 'text-amber-400', `<strong>Timeout Rate = (Timeouts / Total) × 100</strong><br><br>= (${timeoutAccounts.toLocaleString()} / ${numSims.toLocaleString()}) × 100<br>= ${(data.qualification.timeout_rate || 0).toFixed(1)}%<br><br>Failed to reach profit target within max days.`)}
+            ${statCard('Avg Days to Pass', `${(data.qualification.avg_days_to_pass || 0).toFixed(1)}`, 'text-slate-300', 'Average number of trading days it takes for successful accounts to pass qualification.')}
+            ${statCard('Median Days to Pass', `${data.qualification.median_days_to_pass || 0}`, 'text-slate-300', 'Middle value of days to pass - 50% of accounts pass faster, 50% slower. Less affected by outliers than average.')}
+            ${statCard('Avg Peak Drawdown', `$${data.qualification.avg_peak_drawdown_during_eval.toFixed(2)}`, 'text-orange-400', 'Average of the worst (peak) drawdowns experienced during the evaluation phase across all simulations.')}
+            ${statCard('Worst DD Survived', `$${data.qualification.worst_drawdown_survived.toFixed(2)}`, 'text-orange-400', 'The largest drawdown that any account managed to recover from and still pass qualification.')}
+          </div>
+        </div>
+      `);
+
+      // Section 2: Eval Equity Curves
+      if (data.eval_curves && (data.eval_curves.passed || data.eval_curves.blown || data.eval_curves.timed_out)) {
+        html.push(`
+          <div class="bg-slate-900  border border-slate-800 p-4">
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">2. Bulenox 50K Eval — All Qualification Attempts</h3>
+            <div class="text-xs text-slate-500 mb-4">Pass ${data.qualification.pass_rate.toFixed(1)}% • Blown ${data.qualification.blow_rate.toFixed(1)}% • Timeout ${data.qualification.timeout_rate.toFixed(1)}%</div>
+            <div id="eval-curves-chart" style="height: 500px;"></div>
+          </div>
+        `);
+      }
+
+      // Section 3: Breakeven & ROI Analysis
+      const evalCost = data.breakeven_roi.eval_cost || 40;
+      const passFee = data.breakeven_roi.pass_fee || 150;
+      const passRateDecimal = (data.qualification.pass_rate || 0) / 100;
+      const costToFundBase = data.breakeven_roi.cost_to_fund_avg || 0;
+      const calcTotalInvestment = costToFundBase + passFee;
+      const pctWith1Payout = (data.payouts && data.payouts.pct_accounts_with_1_payouts) || 0;
+      const pctWith1PayoutDecimal = pctWith1Payout / 100;
+      const avg1stPayout = (data.payouts && data.payouts.avg_amount_1_payout) || 0;
+      const costToFirstPayout = pctWith1PayoutDecimal > 0 ? calcTotalInvestment / pctWith1PayoutDecimal : 0;
+      
+      html.push(`
+        <div class="bg-slate-900  border border-slate-800 p-4">
+          <h3 class="text-sm font-semibold text-slate-300 mb-3">3. Breakeven & ROI Analysis</h3>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            ${statCard('Cost to Fund', `$${calcTotalInvestment.toFixed(2)}`, 'text-blue-400', `<strong>Cost to Fund = (Eval Cost / Pass Rate) + Pass Fee</strong><br><br>= ($${evalCost} / ${passRateDecimal.toFixed(3)}) + $${passFee.toFixed(2)}<br>= $${costToFundBase.toFixed(2)} + $${passFee.toFixed(2)}<br>= $${calcTotalInvestment.toFixed(2)}<br><br>Total upfront cost to get a funded account.`)}
+            ${statCard('Cost to First Payout', `$${costToFirstPayout.toFixed(2)}`, 'text-amber-400', `<strong>Cost to First Payout = Cost to Fund / % Getting Payout</strong><br><br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1Payout.toFixed(1)}%<br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1PayoutDecimal.toFixed(3)}<br>= $${costToFirstPayout.toFixed(2)}<br><br>Accounts for funded accounts that blow out before first payout.`)}
+            ${statCard('First Payout ROI', `$${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`, 'text-emerald-400', `<strong>First Payout ROI = Expected 1st Payout - Cost to Fund</strong><br><br>Expected 1st = ${pctWith1Payout.toFixed(1)}% × $${avg1stPayout.toFixed(2)}<br>= $${(pctWith1Payout / 100 * avg1stPayout).toFixed(2)}<br><br>ROI = $${(pctWith1Payout / 100 * avg1stPayout).toFixed(2)} - $${calcTotalInvestment.toFixed(2)}<br>= $${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`)}
+            ${statCard('Expected Net Profit/Attempt', `$${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}`, 'text-emerald-400', 'Expected profit per qualification attempt. Positive means profitable long-term. Calculated from pass rate and average account profits.')}
+          </div>
+        </div>
+      `);
+
+      // Section 4: Master Account Survival
+      const passedAccountsForSurvival = passedAccounts;
+      const blownWithoutPayout = Math.round(passedAccountsForSurvival * (data.master_survival.blow_rate_without_payout / 100));
+      const lockedAccounts = Math.round(passedAccountsForSurvival * (data.master_survival.drawdown_lock_rate / 100));
+      
+      html.push(`
+        <div class="bg-slate-900  border border-slate-800 p-4">
+          <h3 class="text-sm font-semibold text-slate-300 mb-3">4. Master Account Survival</h3>
+          <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+            ${statCard('Blow Rate (no payout)', `${(data.master_survival.blow_rate_without_payout || 0).toFixed(1)}%`, 'text-red-400', `<strong>Blow Rate = Blown Before Payout / Passed Accounts</strong><br><br>= (${blownWithoutPayout.toLocaleString()} / ${passedAccountsForSurvival.toLocaleString()}) × 100<br>= ${(data.master_survival.blow_rate_without_payout || 0).toFixed(1)}%<br><br>Never received a single payout before blowing out.`)}
+            ${statCard('Drawdown Lock Rate', `${(data.master_survival.drawdown_lock_rate || 0).toFixed(1)}%`, 'text-orange-400', `<strong>Lock Rate = Locked Accounts / Passed Accounts</strong><br><br>= (${lockedAccounts.toLocaleString()} / ${passedAccountsForSurvival.toLocaleString()}) × 100<br>= ${(data.master_survival.drawdown_lock_rate || 0).toFixed(1)}%<br><br>Equity fell below Safety Threshold, blocking payouts.`)}
+            ${statCard('Avg Days to Drawdown Lock', `${(data.master_survival.avg_days_to_drawdown_lock || 0).toFixed(1)}`, 'text-slate-300', 'Among accounts that experience drawdown lock, the average number of days until it first occurs.')}
+          </div>
+        </div>
+      `);
+
+      // Section 5: First Payout Analysis
+      const pct1 = (data.payouts && data.payouts.pct_accounts_with_1_payouts) || 0;
+      const days1 = (data.payouts && data.payouts.avg_days_to_1_payout) || 0;
+      const amount1 = (data.payouts && data.payouts.avg_amount_1_payout) || 0;
+      const cumul1 = (data.payouts && data.payouts.avg_cumulative_withdrawn_1_payout) || 0;
+      const net1 = (data.payouts && data.payouts.avg_net_to_trader_1_payout) || 0;
+      const calcNet1 = amount1 - calcTotalInvestment;
+      const accountsWithPayout = Math.round(passedAccounts * (pct1 / 100));
+      const totalDaysAllAccounts = days1 * accountsWithPayout;
+      const totalPayoutAmountAllAccounts = amount1 * accountsWithPayout;
+      
+      html.push(`
+        <div class="bg-slate-900  border border-slate-800 p-4">
+          <h3 class="text-sm font-semibold text-slate-300 mb-3">5. First Payout Analysis</h3>
+          <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+            ${statCard('% Accounts', `${pct1.toFixed(1)}%`, 'text-emerald-400', `<strong>% Accounts = Accounts w/ Payout / Passed</strong><br><br>= (${accountsWithPayout.toLocaleString()} / ${passedAccounts.toLocaleString()}) × 100<br>= ${pct1.toFixed(1)}%<br><br>Funded accounts that receive ≥1 payout.`)}
+            ${statCard('Avg Days', `${days1.toFixed(1)}`, 'text-slate-300', `<strong>Avg Days = Sum of Days to 1st Payout / Accounts w/ Payout</strong><br><br>Each simulated account that receives a first payout tracks how many days it took. We sum all ${accountsWithPayout.toLocaleString()} individual "days to first payout" values:<br><br>= ${totalDaysAllAccounts.toFixed(0)} days / ${accountsWithPayout.toLocaleString()}<br>= ${days1.toFixed(1)} days<br><br>Average time from funding to first payout.`)}
+            ${statCard('Avg Amount', `$${amount1.toFixed(2)}`, 'text-emerald-400', `<strong>Avg Amount = Sum of All 1st Payouts / Accounts w/ Payout</strong><br><br>First payout rules (Bulenox 50K):<br>• Min: $1,000 / Max: $1,500<br>• Only when balance > $52,600<br>• Payout amount = balance - $52,600<br>• After payout, balance returns to $52,600<br><br>Sum of ${accountsWithPayout.toLocaleString()} payouts:<br>= $${totalPayoutAmountAllAccounts.toFixed(2)} / ${accountsWithPayout.toLocaleString()}<br>= $${amount1.toFixed(2)}`)}
+            ${statCard('Cumulative', `$${cumul1.toFixed(2)}`, 'text-slate-300', 'Total amount withdrawn after first payout (same as amount for first payout).')}
+            ${statCard('Net to Trader', `$${net1.toFixed(2)}`, 'text-emerald-400', `<strong>Net = Payout - Cost to Fund</strong><br><br>= $${amount1.toFixed(2)} - $${calcTotalInvestment.toFixed(2)}<br>= $${calcNet1.toFixed(2)}<br><br>What you actually keep after all costs.`)}
+          </div>
+        </div>
+      `);
+      
+      // Section 6: Additional Payouts (2-9)
+      html.push(`
+        <div class="bg-slate-900  border border-slate-800 p-4">
+          <details class="group">
+            <summary class="text-sm font-semibold text-slate-300 mb-3 cursor-pointer select-none flex items-center gap-2 hover:text-slate-100 transition-colors">
+              <span class="transform transition-transform group-open:rotate-90">▶</span>
+              <span>6. Additional Payouts (2nd - 9th)</span>
+            </summary>
+            <div class="space-y-2 mt-3">
+              ${[2,3,4,5,6,7,8,9].map(n => {
+                const pct = (data.payouts && data.payouts[`pct_accounts_with_${n}_payouts`]) || 0;
+                const days = (data.payouts && data.payouts[`avg_days_to_${n}_payout`]) || 0;
+                const amount = (data.payouts && data.payouts[`avg_amount_${n}_payout`]) || 0;
+                const cumul = (data.payouts && data.payouts[`avg_cumulative_withdrawn_${n}_payout`]) || 0;
+                const net = (data.payouts && data.payouts[`avg_net_to_trader_${n}_payout`]) || 0;
+                return `
+                  <div class="bg-slate-800/30 p-2.5">
+                    <div class="text-[11px] font-semibold text-slate-400 mb-1.5">${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'} Payout</div>
+                    <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-[10px]">
+                      <div><span class="text-slate-600">% Accounts:</span> <span class="text-slate-300 font-medium">${pct.toFixed(1)}%</span></div>
+                      <div><span class="text-slate-600">Avg Days:</span> <span class="text-slate-300 font-medium">${days.toFixed(1)}</span></div>
+                      <div><span class="text-slate-600">Avg Amount:</span> <span class="text-emerald-400 font-medium">$${amount.toFixed(2)}</span></div>
+                      <div><span class="text-slate-600">Cumulative:</span> <span class="text-slate-300 font-medium">$${cumul.toFixed(2)}</span></div>
+                      <div><span class="text-slate-600">Net to Trader:</span> <span class="text-emerald-400 font-medium">$${net.toFixed(2)}</span></div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+              <div class="bg-slate-800/50  p-3 mt-3">
+                <div class="text-xs font-semibold text-slate-400 mb-2">Total Across All Payouts</div>
+                <div class="grid grid-cols-2 gap-2 text-xs">
+                  <div><span class="text-slate-500">Total Avg Gross Payouts:</span> <span class="text-emerald-400 font-medium">$${((data.payouts && data.payouts.total_avg_gross_payouts) || 0).toFixed(2)}</span></div>
+                  <div><span class="text-slate-500">Total Avg Net to Trader:</span> <span class="text-emerald-400 font-medium">$${((data.payouts && data.payouts.total_avg_net_to_trader) || 0).toFixed(2)}</span></div>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+      `);
+
+      // Section 7: Payout Smoothness Factor
+      const avgDaysBetween = data.payout_smoothness.avg_days_between_payouts || 0;
+      const psfScore = data.payout_smoothness.psf_score || 0;
+      const blockedAccounts = Math.round(passedAccountsForSurvival * (data.payout_smoothness.consistency_block_rate / 100));
+      
+      html.push(`
+        <div class="bg-slate-900  border border-slate-800 p-4">
+          <h3 class="text-sm font-semibold text-slate-300 mb-3">7. Payout Smoothness Factor</h3>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+            <div class="bg-slate-800/50 p-3 relative">
+              <div class="flex items-start justify-between">
+                <div class="text-xs text-slate-500 mb-1">PSF Score</div>
+                <div class="stat-tooltip">
+                  <span class="text-slate-600 hover:text-slate-400 text-xs">?</span>
+                  <span class="tooltip-text"><strong>PSF = Avg Days Between / 10</strong><br><br>= ${avgDaysBetween.toFixed(1)} / 10<br>= ${psfScore.toFixed(2)}<br><br>Score of 1.0 means perfect 10-day cycles. Higher = longer delays.</span>
+                </div>
+              </div>
+              <div class="text-lg font-bold text-blue-400">${psfScore.toFixed(2)}</div>
+              <div class="text-[10px] text-slate-600 mt-1">(1.0 = ideal)</div>
+            </div>
+            ${statCard('Avg Days Between', `${avgDaysBetween.toFixed(1)}`, 'text-slate-300', 'Average number of days between consecutive payouts across all payout gaps. Ideal is 10 days (profit target / daily profit rate).')}
+            ${statCard('Median Days Between', `${(data.payout_smoothness.median_days_between_payouts || 0).toFixed(1)}`, 'text-slate-300', 'Middle value of days between payouts - 50% of gaps are shorter, 50% longer. Less affected by outliers than average.')}
+            ${statCard('% Gaps On Time', `${(data.payout_smoothness.pct_gaps_on_time || 0).toFixed(1)}%`, 'text-emerald-400', 'Percentage of payout gaps that are exactly 10 days or less (on schedule without delays).')}
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+            ${statCard('% Profit Delays', `${(data.payout_smoothness.pct_gaps_profit_delay || 0).toFixed(1)}%`, 'text-amber-400', 'Percentage of payout gaps delayed because insufficient profit was accumulated (not making enough money fast enough).')}
+            ${statCard('% Consistency Delays', `${(data.payout_smoothness.pct_gaps_consistency_delay || 0).toFixed(1)}%`, 'text-orange-400', 'Percentage of payout gaps delayed due to consistency rule violation (one day made too much of the total profit).')}
+            ${statCard('Avg Extra Days (Profit)', `${(data.payout_smoothness.avg_extra_days_profit_delay || 0).toFixed(1)}`, 'text-slate-300', 'For profit-delayed gaps, the average number of extra days beyond 10 needed to accumulate sufficient profit.')}
+            ${statCard('Avg Extra Days (Consistency)', `${(data.payout_smoothness.avg_extra_days_consistency_delay || 0).toFixed(1)}`, 'text-slate-300', 'For consistency-delayed gaps, the average number of extra days beyond 10 needed to satisfy the consistency rule.')}
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+            ${statCard('Consistency Block Rate', `${(data.payout_smoothness.consistency_block_rate || 0).toFixed(1)}%`, 'text-orange-400', `<strong>Block Rate = Blocked Accounts / Passed</strong><br><br>= (${blockedAccounts.toLocaleString()} / ${passedAccountsForSurvival.toLocaleString()}) × 100<br>= ${(data.payout_smoothness.consistency_block_rate || 0).toFixed(1)}%<br><br>Had at least one consistency rule delay.`)}
+            ${statCard('Avg Times Blocked/Account', `${(data.payout_smoothness.avg_times_blocked_per_account || 0).toFixed(2)}`, 'text-slate-300', 'Average number of times each account is delayed by the consistency rule during its lifetime.')}
+            ${statCard('Total Days Wasted (avg)', `${(data.payout_smoothness.total_days_wasted_by_consistency_avg || 0).toFixed(1)}`, 'text-orange-400', 'Average total days per account spent waiting due to consistency rule violations. Days that could have been payout days.')}
+          </div>
+        </div>
+      `);
+
+      // Section 8: Payout Distribution Visualization
+      if (data.success_stories && data.success_stories.length > 0) {
+        html.push(`
+          <div class="bg-slate-900  border border-slate-800 p-4">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="text-sm font-semibold text-slate-300">8. Payout Distribution Visualization</h3>
+              <button id="refresh-stories-btn" class="flex items-center gap-1 px-2 py-1 text-[10px] bg-slate-700 hover:bg-slate-600 text-slate-300 transition" title="Show different example accounts">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clip-rule="evenodd"/></svg>
+                Shuffle Examples
+              </button>
+            </div>
+            <div class="text-xs text-slate-500 mb-4">Accounts grouped by number of payouts received. Each chart shows a representative simulation from that group with the percentage of all funded accounts that ended up in that bucket.</div>
+            <div id="success-stories-grid"></div>
+          </div>
+        `);
+      }
+
+      // Simulation info
+      html.push(`
+        <div class="bg-slate-900  border border-slate-800 p-3">
+          <div class="text-xs text-slate-500 text-center">
+            Simulation completed in ${(data.simulation_time_sec || 0)}s | ${((data.num_simulations || 0)).toLocaleString()} simulations
+          </div>
+        </div>
+      `);
+
+      if ($fundedResults) {
+        $fundedResults.innerHTML = html.join('');
+        
+        // Render eval curves if data exists
+        if (data.eval_curves && (data.eval_curves.passed || data.eval_curves.blown || data.eval_curves.timed_out)) {
+          renderEvalCurves(data.eval_curves);
+        }
+        
+        // Render success stories charts if data exists
+        if (data.success_stories && data.success_stories.length > 0) {
+          renderSuccessStories(data.success_stories);
+        }
+        
+        // Resize charts
+        requestAnimationFrame(() => {
+          setTimeout(() => { resizeAllCharts(); }, 200);
+        });
+      }
+    }
+    
+    function renderEvalCurves(curves) {
+      const chartDiv = document.getElementById('eval-curves-chart');
+      if (!chartDiv) return;
+      
+      const traces = [];
+      
+      const startingBalance = curves.starting_balance || 50000;
+      const profitTarget = curves.profit_target || 3000;
+      const targetBalance = startingBalance + profitTarget;
+      const trailingDrawdown = curves.trailing_drawdown || 2500;
+      const blowoutLevel = startingBalance - trailingDrawdown;
+      const maxDays = curves.max_days_reached || curves.max_days || 30;
+      
+      // Add passed curves (green)
+      if (curves.passed && curves.passed.length > 0) {
+        curves.passed.forEach((balanceHistory, idx) => {
+          const days = Array.from({ length: balanceHistory.length }, (_, i) => i);
+          traces.push({
+            x: days,
+            y: balanceHistory,
+            type: 'scatter',
+            mode: 'lines',
+            name: idx === 0 ? `Passed (${curves.passed.length})` : undefined,
+            legendgroup: 'passed',
+            showlegend: idx === 0,
+            line: { color: 'rgba(16, 185, 129, 0.3)', width: 1 },
+            hoverinfo: 'skip',
+          });
+        });
+      }
+      
+      // Add blown curves (red)
+      if (curves.blown && curves.blown.length > 0) {
+        curves.blown.forEach((balanceHistory, idx) => {
+          const days = Array.from({ length: balanceHistory.length }, (_, i) => i);
+          traces.push({
+            x: days,
+            y: balanceHistory,
+            type: 'scatter',
+            mode: 'lines',
+            name: idx === 0 ? `Blown (${curves.blown.length})` : undefined,
+            legendgroup: 'blown',
+            showlegend: idx === 0,
+            line: { color: 'rgba(239, 68, 68, 0.3)', width: 1 },
+            hoverinfo: 'skip',
+          });
+        });
+      }
+      
+      // Add timed out curves (gray)
+      if (curves.timed_out && curves.timed_out.length > 0) {
+        curves.timed_out.forEach((balanceHistory, idx) => {
+          const days = Array.from({ length: balanceHistory.length }, (_, i) => i);
+          traces.push({
+            x: days,
+            y: balanceHistory,
+            type: 'scatter',
+            mode: 'lines',
+            name: idx === 0 ? `Continue (${curves.timed_out.length})` : undefined,
+            legendgroup: 'timed_out',
+            showlegend: idx === 0,
+            line: { color: 'rgba(148, 163, 184, 0.2)', width: 1 },
+            hoverinfo: 'skip',
+          });
+        });
+      }
+      
+      // Add profit target line (green dashed)
+      traces.push({
+        x: [0, maxDays],
+        y: [targetBalance, targetBalance],
+        type: 'scatter',
+        mode: 'lines',
+        name: 'Profit Target',
+        line: { color: '#10b981', width: 2, dash: 'dash' },
+        hovertemplate: '$%{y:,.0f}<extra></extra>',
+      });
+      
+      // Add starting balance line (white dashed)
+      traces.push({
+        x: [0, maxDays],
+        y: [startingBalance, startingBalance],
+        type: 'scatter',
+        mode: 'lines',
+        name: 'Starting Balance',
+        line: { color: '#64748b', width: 1, dash: 'dot' },
+        hovertemplate: '$%{y:,.0f}<extra></extra>',
+      });
+      
+      // Add blowout level line (red dashed)
+      traces.push({
+        x: [0, maxDays],
+        y: [blowoutLevel, blowoutLevel],
+        type: 'scatter',
+        mode: 'lines',
+        name: 'Trailing Stop',
+        line: { color: '#ef4444', width: 2, dash: 'dash' },
+        hovertemplate: '$%{y:,.0f}<extra></extra>',
+      });
+      
+      const layout = {
+        showlegend: true,
+        legend: {
+          x: 0.02,
+          y: 0.98,
+          bgcolor: 'rgba(15, 23, 42, 0.8)',
+          bordercolor: '#334155',
+          borderwidth: 1,
+          font: { color: '#cbd5e1', size: 11 },
+        },
+        margin: { l: 60, r: 20, t: 20, b: 50 },
+        paper_bgcolor: 'rgba(0,0,0,0)',
+        plot_bgcolor: 'rgba(0,0,0,0)',
+        xaxis: {
+          title: 'Trading Day',
+          gridcolor: '#1e293b',
+          color: '#64748b',
+          tickfont: { size: 11 },
+        },
+        yaxis: {
+          title: 'Account Equity',
+          gridcolor: '#1e293b',
+          color: '#64748b',
+          tickfont: { size: 11 },
+          tickformat: '$,.0f',
+        },
+        hovermode: 'closest',
+      };
+      
+      const config = {
+        displayModeBar: false,
+        responsive: true,
+      };
+      
+      Plotly.newPlot(chartDiv, traces, layout, config).then(() => {
+        setTimeout(() => {
+          if (chartDiv && chartDiv.data) {
+            Plotly.Plots.resize(chartDiv);
+          }
+        }, 100);
+      });
+    }
+    
+    function renderSuccessStories(buckets) {
+      _payoutDistBuckets = buckets;
+      _renderSuccessStoriesFromBuckets(buckets);
+      
+      const btn = document.getElementById('refresh-stories-btn');
+      if (btn) {
+        btn.onclick = () => {
+          if (_payoutDistBuckets) _renderSuccessStoriesFromBuckets(_payoutDistBuckets);
+        };
+      }
+    }
+    
+    function _renderSuccessStoriesFromBuckets(buckets) {
+      const grid = document.getElementById('success-stories-grid');
+      if (!grid) return;
+      
+      grid.className = 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3';
+      grid.innerHTML = '';
+      
+      buckets.forEach((bucket, index) => {
+        const alts = bucket.alternatives || [bucket];
+        const story = alts[Math.floor(Math.random() * alts.length)];
+        const isNoPayout = bucket.num_payouts === 0;
+        
+        const wrapper = document.createElement('div');
+        wrapper.className = 'bg-slate-800/30 p-2 flex flex-col';
+        
+        const pctLabel = bucket.percentile_label || `${bucket.num_payouts} Payout${bucket.num_payouts !== 1 ? 's' : ''}`;
+        const pctOfAccounts = bucket.pct_of_accounts != null ? bucket.pct_of_accounts : '';
+        const headerColor = isNoPayout ? 'text-red-400' : 'text-emerald-400';
+        
+        const header = document.createElement('div');
+        header.className = 'text-center mb-1';
+        header.innerHTML = `
+          <div class="text-xs font-bold ${headerColor}">${pctLabel}</div>
+          ${pctOfAccounts !== '' ? `<div class="text-[10px] text-slate-500">${pctOfAccounts}% of accounts</div>` : ''}
+        `;
+        wrapper.appendChild(header);
+        
+        const chartDiv = document.createElement('div');
+        chartDiv.id = `success-story-${index}`;
+        chartDiv.style.height = '190px';
+        chartDiv.style.flex = '1';
+        wrapper.appendChild(chartDiv);
+        grid.appendChild(wrapper);
+        
+        const days = Array.from({ length: story.balance_history.length }, (_, i) => i + 1);
+        const balances = story.balance_history;
+        
+        const equityTrace = {
+          x: days,
+          y: balances,
+          type: 'scatter',
+          mode: 'lines',
+          name: 'Balance',
+          line: { color: '#10b981', width: 1.5 },
+          hovertemplate: 'Day %{x}<br>Balance: $%{y:,.0f}<extra></extra>',
+        };
+        
+        const traces = [equityTrace];
+        
+        story.payouts.forEach((payout, idx) => {
+          const balanceBefore = payout.balance_after + payout.amount;
+          const balanceAfter = payout.balance_after;
+          const day = payout.day;
+          
+          traces.push({
+            x: [day, day], y: [balanceBefore, balanceAfter],
+            type: 'scatter', mode: 'lines',
+            line: { color: '#ef4444', width: 2 },
+            showlegend: false, hoverinfo: 'skip',
+          });
+          traces.push({
+            x: [day], y: [balanceBefore],
+            type: 'scatter', mode: 'markers',
+            marker: { color: '#ef4444', size: 8, symbol: 'triangle-down', line: { color: '#991b1b', width: 1 } },
+            showlegend: false,
+            text: [`Payout #${idx + 1}<br>Amount: $${payout.amount.toFixed(0)}<br>Balance before: $${balanceBefore.toFixed(0)}<br>Balance after: $${balanceAfter.toFixed(0)}`],
+            hovertemplate: '%{text}<extra></extra>',
+          });
+          traces.push({
+            x: [day], y: [balanceAfter],
+            type: 'scatter', mode: 'markers',
+            marker: { color: '#ef4444', size: 6, symbol: 'circle', line: { color: '#991b1b', width: 1 } },
+            showlegend: false, hoverinfo: 'skip',
+          });
+        });
+        
+        const titleText = isNoPayout
+          ? `No Payouts — Blown after ${story.days_simulated}d`
+          : `$${story.total_payouts.toFixed(0)} (${story.num_payouts} payout${story.num_payouts > 1 ? 's' : ''}, ${story.days_simulated}d)`;
+        
+        const layout = {
+          title: { text: titleText, font: { size: 10, color: isNoPayout ? '#f87171' : '#cbd5e1' }, y: 0.98, yanchor: 'top' },
+          showlegend: false,
+          margin: { l: 35, r: 10, t: 25, b: 25 },
+          paper_bgcolor: 'rgba(0,0,0,0)',
+          plot_bgcolor: 'rgba(0,0,0,0)',
+          xaxis: { title: '', gridcolor: '#1e293b', color: '#64748b', tickfont: { size: 8 } },
+          yaxis: { title: '', gridcolor: '#1e293b', color: '#64748b', tickfont: { size: 8 }, tickformat: '$,.0f' },
+          hovermode: 'closest',
+        };
+        
+        Plotly.newPlot(chartDiv.id, traces, layout, { displayModeBar: false, responsive: true });
+      });
+      
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          buckets.forEach((_, index) => {
+            const el = document.getElementById(`success-story-${index}`);
+            if (el && el.data) Plotly.Plots.resize(el);
+          });
+        }, 100);
+      });
+    }
+
+    // ── Refresh trade source dropdowns ──
+    async function refreshTradeSourceDropdowns() {
+      try {
+        const res = await fetch('/api/saved-backtests');
+        const data = await res.json();
+        const savedBacktests = data.backtests || [];
+        
+        const evalSelect = document.getElementById('prop-eval-source');
+        const fundedSelect = document.getElementById('prop-funded-source');
+        if (!evalSelect || !fundedSelect) return;
+        
+        const prevEval = evalSelect.value;
+        const prevFunded = fundedSelect.value;
+        
+        const savedOptions = savedBacktests.map(bt => 
+          `<option value="${bt.id}">${bt.name}</option>`
+        ).join('');
+        
+        evalSelect.innerHTML = `<option value="current">Current Backtest</option>${savedOptions}`;
+        fundedSelect.innerHTML = `<option value="same">Same as Eval</option><option value="current">Current Backtest</option>${savedOptions}`;
+        
+        if ([...evalSelect.options].some(o => o.value === prevEval)) {
+          evalSelect.value = prevEval;
+        }
+        if ([...fundedSelect.options].some(o => o.value === prevFunded)) {
+          fundedSelect.value = prevFunded;
+        }
+      } catch (e) {
+        console.error('Error refreshing trade source dropdowns:', e);
+      }
+    }
+
+    // ── Init ──
+    async function init() {
+      initDOMRefs();
+      
+      // Wire up re-run button
+      const $rerunPropSimBtn = document.getElementById('rerun-prop-sim-btn');
+      if ($rerunPropSimBtn) {
+        $rerunPropSimBtn.addEventListener('click', runPropSimulation);
+      }
+      
+      // Load data info
+      requestAnimationFrame(async () => {
+        try {
+          const infoRes = await fetch('/api/info').then(r => r.json());
+          const infoEl = document.getElementById('data-info');
+          if (infoEl && infoRes.total_bars) {
+            infoEl.textContent = `${infoRes.total_bars.toLocaleString()} bars  |  ${infoRes.start_date} → ${infoRes.end_date}  |  ${infoRes.file}`;
+          }
+        } catch (e) {
+          console.error('Error loading data info:', e);
+        }
+      });
+      
+      // Refresh trade source dropdowns
+      refreshTradeSourceDropdowns();
+      
+      // Show initial prompt
+      showFundedStatsPrompt();
+    }
+
+    // ── Boot ──
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+
+    // Make runPropSimulation available globally for onclick
+    window.runPropSimulation = runPropSimulation;
+  </script>
+</body>
+</html>

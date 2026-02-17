@@ -1,0 +1,2045 @@
+<!DOCTYPE html>
+<!-- OPTIMIZE PAGE - This is the optimizer page, not the backtest page -->
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Optimize - BananaAlgo Backtester</title>
+  <meta name="page-type" content="optimizer-page">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+        }
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; }
+    
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+
+    /* Loading animation */
+    @keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+    .loading-bar { position: relative; overflow: hidden; height: 3px; background: #1e293b; border-radius: 2px; }
+    .loading-bar::after { content: ''; position: absolute; top: 0; left: 0; width: 50%;
+      height: 100%; background: linear-gradient(90deg, transparent, #3b82f6, transparent);
+      animation: shimmer 1.5s infinite; }
+
+    /* Table */
+    .trade-table th { position: sticky; top: 0; z-index: 1; }
+
+    /* Modal */
+    .modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .modal-content {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      padding: 2rem;
+      min-width: 400px;
+      max-width: 500px;
+    }
+
+    /* Tooltip */
+    .stat-tooltip {
+      position: relative;
+      display: inline-block;
+      cursor: help;
+    }
+    .stat-tooltip .tooltip-text {
+      visibility: hidden;
+      opacity: 0;
+      width: 280px;
+      background: #1e293b;
+      color: #e2e8f0;
+      text-align: left;
+      padding: 10px 14px;
+      position: absolute;
+      z-index: 100;
+      top: -5px;
+      right: 25px;
+      font-size: 11px;
+      line-height: 1.5;
+      border: 1px solid #334155;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+      transition: opacity 0.2s, visibility 0.2s;
+      pointer-events: none;
+      white-space: pre-line;
+    }
+    .stat-tooltip .tooltip-text strong {
+      color: #60a5fa;
+      font-weight: 600;
+    }
+    .stat-tooltip:hover .tooltip-text {
+      visibility: visible;
+      opacity: 1;
+    }
+    .stat-tooltip .tooltip-text::after {
+      content: "";
+      position: absolute;
+      top: 8px;
+      left: 100%;
+      margin-left: 0;
+      border-width: 5px;
+      border-style: solid;
+      border-color: transparent transparent transparent #1e293b;
+    }
+  </style>
+</head>
+
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
+
+  <!-- ═══ Header ═══ -->
+  <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
+    <div class="flex items-center gap-3">
+      <span class="text-xl">&#127820;</span>
+      <h1 class="text-lg font-semibold tracking-tight">BananaAlgo Backtester</h1>
+    </div>
+    <div id="data-info" class="text-xs text-slate-500"></div>
+  </header>
+
+  <!-- ═══ Main layout ═══ -->
+  <div class="flex flex-1 overflow-hidden">
+    
+    <!-- ═══ Left Sidebar — Navigation ═══ -->
+    <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
+      <!-- Navigation Section -->
+      <div class="p-2 space-y-1">
+        <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Backtest
+        </a>
+        <a href="/optimize" class="nav-link active w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">
+          Optimize
+        </a>
+        <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Stats
+        </a>
+        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Funded Stats
+        </a>
+        <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Guide
+        </a>
+        <a href="/community" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Community
+        </a>
+        <a href="/downloads" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Downloads
+        </a>
+        <a href="/settings" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Settings
+        </a>
+      </div>
+      
+      <!-- Saved Settings Section -->
+      <div class="border-t border-slate-800 px-2 py-3 flex-1 overflow-y-auto">
+        <h3 class="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider px-2">Saved Settings</h3>
+        
+        <div id="saved-backtests-list" class="space-y-1.5 mb-3 px-2">
+          <!-- Saved settings will be populated here -->
+        </div>
+        
+         <button id="save-backtest-btn" class="w-full py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors">
+           Save Current Settings
+         </button>
+      </div>
+    </aside>
+
+    <!-- ═══ Content Area ═══ -->
+    <main class="flex-1 overflow-y-auto bg-slate-950">
+      <div class="max-w-6xl mx-auto p-8">
+        <!-- DEBUG: This is the OPTIMIZER page, not the backtest page -->
+        <!-- Data File Selector -->
+        <div class="bg-slate-900 border border-slate-800 p-4 mb-4">
+          <label class="block mb-2">
+            <span class="text-sm font-semibold text-slate-300">Data File</span>
+            <select id="opt-data-file-select" name="DataFile" class="w-full mt-1 bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
+              <option value="">Loading...</option>
+            </select>
+          </label>
+        </div>
+        
+        <div class="bg-slate-900 border border-slate-800 p-6">
+
+          <!-- Optimizer Template & Saved Settings Bar -->
+          <div class="mb-6 pb-5 border-b border-slate-800 space-y-3">
+            <!-- Row 1: Saved Settings (just sets param ranges) -->
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider whitespace-nowrap w-20">Settings</span>
+              <select id="opt-settings-select" class="flex-1 min-w-[180px] max-w-xs bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-300 focus:border-purple-500 focus:outline-none">
+                <option value="">— select saved settings —</option>
+              </select>
+              <button id="opt-settings-load-btn" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium transition-colors" title="Apply saved settings to parameter min/max ranges">Apply Params</button>
+              <span class="text-[10px] text-slate-600 hidden sm:inline">Sets all parameter min/max to saved values</span>
+            </div>
+            <!-- Row 2: Optimizer Templates (full config) -->
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider whitespace-nowrap w-20">Template</span>
+              <select id="opt-template-select" class="flex-1 min-w-[180px] max-w-xs bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-300 focus:border-purple-500 focus:outline-none">
+                <option value="">— none —</option>
+              </select>
+              <button id="opt-template-load-btn" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium transition-colors" title="Load selected template (full config)">Load</button>
+              <button id="opt-template-save-btn" class="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium transition-colors" title="Save current settings as template">Save As…</button>
+              <button id="opt-template-delete-btn" class="px-3 py-1.5 bg-slate-800 hover:bg-red-600/80 text-slate-400 hover:text-white text-xs font-medium transition-colors" title="Delete selected template">Delete</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+
+            <!-- Objective Function -->
+            <div>
+              <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Objective Function</h3>
+              <div class="space-y-3">
+                <div>
+                  <label class="block text-[11px] text-slate-500 mb-1">Optimize For</label>
+                  <select id="opt-objective" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
+                    <optgroup label="── Backtest Metrics ──">
+                      <option value="profit_factor">Profit Factor</option>
+                      <option value="total_pnl">Net PnL ($)</option>
+                      <option value="sharpe">Sharpe Ratio</option>
+                      <option value="sortino">Sortino Ratio</option>
+                      <option value="win_rate">Win Rate (%)</option>
+                      <option value="max_drawdown_inv">Min Max Drawdown</option>
+                      <option value="calmar">Calmar Ratio (PnL / Max DD)</option>
+                      <option value="avg_trade">Avg Trade PnL</option>
+                    </optgroup>
+                    <optgroup label="── Funded Stats (MC Sim) ──">
+                      <option value="mc_pass_rate">Eval Pass Rate (%)</option>
+                      <option value="mc_avg_days_to_pass">Eval Avg Days to Pass (minimize)</option>
+                      <option value="mc_pct_getting_payout">% Getting First Payout</option>
+                      <option value="mc_avg_first_payout">Avg First Payout Amount ($)</option>
+                      <option value="mc_total_avg_gross">Avg Total Gross Payouts ($)</option>
+                      <option value="mc_total_avg_net">Avg Net to Trader ($)</option>
+                      <option value="mc_survival_rate">Master Survival Rate (%)</option>
+                      <option value="mc_drawdown_lock_rate">Drawdown Lock Rate (%)</option>
+                      <option value="mc_blow_rate_inv">Min Blow Rate (without payout)</option>
+                    </optgroup>
+                    <optgroup label="── Combined ──">
+                      <option value="mc_roi">First Payout ROI (payout / cost)</option>
+                      <option value="mc_cost_efficiency">Cost to First Payout (minimize)</option>
+                      <option value="custom">Custom Formula…</option>
+                    </optgroup>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[11px] text-slate-500 mb-1">Direction</label>
+                  <select id="opt-direction" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
+                    <option value="maximize">Maximize</option>
+                    <option value="minimize">Minimize</option>
+                  </select>
+                  <p id="opt-direction-hint" class="text-[10px] text-slate-600 mt-1"></p>
+                </div>
+                <!-- Custom formula editor (hidden by default) -->
+                <div id="opt-custom-formula-section" class="hidden">
+                  <label class="block text-[11px] text-slate-500 mb-1">Custom Formula</label>
+                  <textarea id="opt-custom-formula" rows="3"
+                    class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-emerald-400 focus:border-blue-500 focus:outline-none placeholder-slate-600"
+                    placeholder="e.g. mc_pass_rate * 0.5 + profit_factor * 10"></textarea>
+                  <div class="mt-1 text-[10px] text-slate-600 leading-relaxed">
+                    <details>
+                      <summary class="cursor-pointer text-slate-500 hover:text-slate-400">Available variables ▸</summary>
+                      <div class="mt-1 pl-2 space-y-1 border-l border-slate-700">
+                        <div class="text-slate-500 font-semibold mt-1">Backtest:</div>
+                        <div><code class="text-blue-400">profit_factor</code> — Profit factor</div>
+                        <div><code class="text-blue-400">total_pnl</code> — Net PnL ($)</div>
+                        <div><code class="text-blue-400">sharpe</code> — Sharpe ratio</div>
+                        <div><code class="text-blue-400">sortino</code> — Sortino ratio</div>
+                        <div><code class="text-blue-400">win_rate</code> — Win rate (%)</div>
+                        <div><code class="text-blue-400">max_drawdown</code> — Max drawdown ($)</div>
+                        <div><code class="text-blue-400">avg_win</code> — Avg win ($)</div>
+                        <div><code class="text-blue-400">avg_loss</code> — Avg loss ($, negative)</div>
+                        <div><code class="text-blue-400">total_trades</code> — Total trade count</div>
+                        <div><code class="text-blue-400">avg_trade</code> — Avg trade PnL ($)</div>
+                        <div class="text-slate-500 font-semibold mt-1">Funded Stats (MC):</div>
+                        <div><code class="text-blue-400">mc_pass_rate</code> — Eval pass rate (%)</div>
+                        <div><code class="text-blue-400">mc_avg_days_to_pass</code> — Avg days to pass</div>
+                        <div><code class="text-blue-400">mc_blow_rate</code> — Eval blow rate (%)</div>
+                        <div><code class="text-blue-400">mc_pct_getting_payout</code> — % getting 1st payout</div>
+                        <div><code class="text-blue-400">mc_avg_first_payout</code> — Avg 1st payout ($)</div>
+                        <div><code class="text-blue-400">mc_total_avg_gross</code> — Avg gross payouts ($)</div>
+                        <div><code class="text-blue-400">mc_total_avg_net</code> — Avg net to trader ($)</div>
+                        <div><code class="text-blue-400">mc_survival_rate</code> — 100 - blow rate w/o payout</div>
+                        <div><code class="text-blue-400">mc_drawdown_lock_rate</code> — DD lock rate (%)</div>
+                        <div class="text-slate-500 font-semibold mt-1">Operators:</div>
+                        <div><code class="text-yellow-400">+ - * / ** ( )</code>  <code class="text-yellow-400">Math.min() Math.max() Math.abs() Math.log()</code></div>
+                      </div>
+                    </details>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Search Method & Budget -->
+            <div>
+              <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Search Method</h3>
+              <div class="space-y-3">
+                <div>
+                  <label class="block text-[11px] text-slate-500 mb-1">Algorithm</label>
+                  <select id="opt-method" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
+                    <option value="grid">Grid Search (exhaustive)</option>
+                    <option value="random">Random Search</option>
+                    <option value="bayesian">Bayesian (GP-EI)</option>
+                    <option value="tpe">Tree-Parzen Estimators (TPE)</option>
+                    <option value="cmaes">CMA-ES (Evolution Strategy)</option>
+                    <option value="sobol">Sobol Sequences + Local Search</option>
+                  </select>
+                  <p id="opt-method-desc" class="text-[10px] text-slate-600 mt-0.5">Tests every combination in the parameter grid.</p>
+                </div>
+                <div id="opt-budget-section" class="hidden">
+                  <label class="block text-[11px] text-slate-500 mb-1">Evaluation Budget</label>
+                  <input type="number" id="opt-budget" value="200" min="10" step="10" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
+                  <p class="text-[10px] text-slate-600 mt-0.5">Max number of parameter evaluations</p>
+                </div>
+                <div>
+                  <label class="flex items-center justify-between">
+                    <span class="text-sm text-slate-400">GPU Acceleration</span>
+                    <input type="checkbox" id="opt-gpu-mode" class="toggle">
+                  </label>
+                  <p class="text-[10px] text-slate-600 mt-0.5" id="opt-gpu-status">Checking GPU availability...</p>
+                </div>
+                <!-- MC Simulation Settings -->
+                <div id="opt-mc-settings">
+                  <label class="block text-[11px] text-slate-500 mb-1">MC Sims per eval (funded objectives)</label>
+                  <input type="number" id="opt-mc-sims" value="2000" min="100" step="500" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
+                  <p class="text-[10px] text-slate-600 mt-0.5">Lower = faster, less accurate</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Validation -->
+            <div>
+              <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Validation</h3>
+              <div class="space-y-3">
+                <div>
+                  <label class="block text-[11px] text-slate-500 mb-1">Method</label>
+                  <select id="opt-validation" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none">
+                    <option value="none">None (In-Sample)</option>
+                    <option value="wfa" selected>Walk-Forward Analysis</option>
+                    <option value="cpcv">Combinatorial Purged CV (CPCV)</option>
+                  </select>
+                  <p id="opt-validation-desc" class="text-[10px] text-slate-600 mt-0.5">Scores on all data. Risk of overfitting.</p>
+                </div>
+                <!-- WFA Parameters -->
+                <div id="opt-wfa-params" class="space-y-2">
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[10px] text-slate-500 mb-0.5">Splits</label>
+                      <input type="number" id="opt-wfa-splits" value="5" min="3" max="20" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
+                    </div>
+                    <div>
+                      <label class="block text-[10px] text-slate-500 mb-0.5">Mode</label>
+                      <select id="opt-wfa-mode" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs text-slate-300 focus:border-blue-500 focus:outline-none">
+                        <option value="anchored" selected>Anchored</option>
+                        <option value="rolling">Rolling</option>
+                      </select>
+                    </div>
+                  </div>
+                  <p class="text-[10px] text-slate-600">Anchored: IS grows from start. Rolling: fixed-length IS window.</p>
+                </div>
+                <!-- CPCV Parameters -->
+                <div id="opt-cpcv-params" class="space-y-2 hidden">
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[10px] text-slate-500 mb-0.5">Groups</label>
+                      <input type="number" id="opt-cpcv-groups" value="6" min="3" max="20" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
+                    </div>
+                    <div>
+                      <label class="block text-[10px] text-slate-500 mb-0.5">Test Groups</label>
+                      <input type="number" id="opt-cpcv-test" value="2" min="1" max="5" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[10px] text-slate-500 mb-0.5">Purge %</label>
+                      <input type="number" id="opt-cpcv-purge" value="1" min="0" max="10" step="0.5" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
+                    </div>
+                    <div>
+                      <label class="block text-[10px] text-slate-500 mb-0.5">Embargo %</label>
+                      <input type="number" id="opt-cpcv-embargo" value="1" min="0" max="10" step="0.5" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none">
+                    </div>
+                  </div>
+                  <p class="text-[10px] text-slate-600">Purge removes trades near boundaries. Embargo adds buffer after test periods.</p>
+                </div>
+              </div>
+            </div>
+
+          </div><!-- /grid -->
+
+          <!-- Parameters to Optimize (full width below the 3-column grid) -->
+          <div class="mt-6 pt-6 border-t border-slate-800">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider">Parameters</h3>
+              <span id="opt-selected-count" class="text-[10px] text-slate-500">0 selected</span>
+            </div>
+            <div id="opt-params-list" class="space-y-4">
+              <!-- All parameters rendered here by initOptimizerParams() -->
+            </div>
+          </div>
+
+          <!-- Optimization Summary -->
+          <div id="opt-summary" class="mt-4 p-3 bg-slate-800/60 border border-slate-700 text-xs text-slate-400 space-y-1">
+            <div class="flex items-center justify-between">
+              <span><strong class="text-slate-300" id="opt-sum-vars">0</strong> variables being optimized</span>
+              <span>Total grid combos: <strong class="text-slate-300" id="opt-sum-combos">—</strong></span>
+            </div>
+            <div id="opt-sum-recommendation" class="text-[10px] text-purple-400"></div>
+          </div>
+
+          <!-- Run / Cancel Buttons -->
+          <div class="mt-4 pt-4 border-t border-slate-800 flex items-center gap-3">
+            <button id="opt-run-btn"
+              class="w-full py-3 bg-purple-600 hover:bg-purple-500 text-white text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-purple-400">
+              Run Optimizer
+            </button>
+            <button id="opt-cancel-btn"
+              class="hidden w-full py-3 bg-red-600 hover:bg-red-500 text-white text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-red-400">
+              Cancel
+            </button>
+          </div>
+
+        </div><!-- /bg-slate-900 card -->
+
+        <!-- Results area (below the config card) -->
+        <div class="mt-6 space-y-4">
+          <div id="opt-empty" class="hidden"></div>
+
+          <div id="opt-results" class="hidden space-y-4">
+            <!-- Progress bar -->
+            <div id="opt-progress-section" class="hidden bg-slate-900 border border-slate-800 p-4 space-y-4">
+              <div>
+                <div class="flex items-center justify-between mb-2">
+                  <span class="text-sm text-slate-300 font-semibold">Optimizing…</span>
+                  <span id="opt-progress-pct" class="text-sm text-slate-400">0%</span>
+                </div>
+                <div class="w-full bg-slate-800 h-2">
+                  <div id="opt-progress-bar" class="bg-purple-500 h-2 transition-all duration-300" style="width: 0%"></div>
+                </div>
+                <p id="opt-progress-detail" class="text-xs text-slate-600 mt-2"></p>
+              </div>
+              
+              <!-- Optimization Logs -->
+              <div id="opt-logs-section" class="hidden">
+                <h4 class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Optimization Logs</h4>
+                <div id="opt-logs-container" class="bg-slate-950 border border-slate-800 rounded p-3 max-h-48 overflow-y-auto font-mono text-[10px] space-y-1">
+                  <div class="text-slate-500">Waiting for optimization to start...</div>
+                </div>
+              </div>
+              
+              <!-- Live Top 20 Results -->
+              <div id="opt-live-top20" class="hidden">
+                <h4 class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Top 20 Results (Live)</h4>
+                <div class="overflow-x-auto max-h-96 overflow-y-auto">
+                  <table class="w-full text-xs">
+                    <thead class="text-slate-500 sticky top-0 bg-slate-900">
+                      <tr>
+                        <th class="text-left py-1.5 px-2 border-b border-slate-700">Rank</th>
+                        <th class="text-left py-1.5 px-2 border-b border-slate-700">Score</th>
+                        <th class="text-left py-1.5 px-2 border-b border-slate-700">PnL</th>
+                        <th class="text-left py-1.5 px-2 border-b border-slate-700">Trades</th>
+                        <th class="text-left py-1.5 px-2 border-b border-slate-700">Parameters</th>
+                      </tr>
+                    </thead>
+                    <tbody id="opt-top20-body" class="text-slate-400">
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Best result summary -->
+            <div id="opt-best-result" class="hidden bg-slate-900 border border-slate-800 p-4">
+              <h3 class="text-sm font-semibold text-emerald-400 mb-3">Best Parameters Found</h3>
+              <div id="opt-best-params" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2"></div>
+              <div class="mt-3 flex items-center gap-3">
+                <span id="opt-best-score" class="text-lg font-bold text-emerald-400"></span>
+                <span id="opt-best-label" class="text-xs text-slate-500"></span>
+                <span id="opt-val-badge" class="hidden text-[10px] px-2 py-0.5 bg-blue-900/50 text-blue-300 border border-blue-700/50"></span>
+                <button id="opt-apply-best-btn" class="ml-auto px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">Apply to Backtest</button>
+              </div>
+            </div>
+
+            <!-- Results table -->
+            <div id="opt-results-table-section" class="hidden bg-slate-900 border border-slate-800 p-4">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-semibold text-slate-300">All Results</h3>
+                <span id="opt-results-count" class="text-xs text-slate-500"></span>
+              </div>
+              <div class="overflow-x-auto max-h-96 overflow-y-auto">
+                <table class="w-full text-xs">
+                  <thead id="opt-table-head" class="text-slate-500 sticky top-0 bg-slate-900">
+                  </thead>
+                  <tbody id="opt-table-body" class="text-slate-400">
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Optimization chart -->
+            <div id="opt-chart-section" class="hidden bg-slate-900 border border-slate-800 p-4">
+              <h3 class="text-sm font-semibold text-slate-300 mb-3">Optimization Surface</h3>
+              <div id="opt-chart" style="height: 400px;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Alert Modal -->
+  <div id="alert-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <h3 id="alert-title" class="text-lg font-semibold text-slate-200 mb-4"></h3>
+      <p id="alert-message" class="text-slate-300 mb-6"></p>
+      <button id="alert-ok-btn" class="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors">
+        OK
+      </button>
+    </div>
+  </div>
+
+  <!-- Confirm Modal -->
+  <div id="confirm-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <h3 id="confirm-title" class="text-lg font-semibold text-slate-200 mb-4"></h3>
+      <p id="confirm-message" class="text-slate-300 mb-6"></p>
+      <div class="flex gap-3">
+        <button id="confirm-ok-btn" class="flex-1 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors">
+          OK
+        </button>
+        <button id="confirm-cancel-btn" class="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold transition-colors">
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Prompt Modal -->
+  <div id="prompt-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <h3 id="prompt-title" class="text-lg font-semibold text-slate-200 mb-4"></h3>
+      <p id="prompt-message" class="text-slate-300 mb-4"></p>
+      <input id="prompt-input" type="text" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-slate-200 mb-6 focus:border-blue-500 focus:outline-none">
+      <div class="flex gap-3">
+        <button id="prompt-ok-btn" class="flex-1 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors">
+          OK
+        </button>
+        <button id="prompt-cancel-btn" class="flex-1 py-2.5 bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold transition-colors">
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <!-- JavaScript -->
+  <!-- ═══════════════════════════════════════════════════════ -->
+  <script>
+    // ── State ──
+    let defaults = {};
+    let gpuInfoCache = null; // Cached GPU info (fetched once)
+
+    // ── DOM refs ──
+    let $alertModal, $alertTitle, $alertMessage, $alertOkBtn;
+    let $confirmModal, $confirmTitle, $confirmMessage, $confirmOkBtn, $confirmCancelBtn;
+    let $promptModal, $promptTitle, $promptMessage, $promptInput, $promptOkBtn, $promptCancelBtn;
+    
+    function initDOMRefs() {
+      $alertModal = document.getElementById('alert-modal');
+      $alertTitle = document.getElementById('alert-title');
+      $alertMessage = document.getElementById('alert-message');
+      $alertOkBtn = document.getElementById('alert-ok-btn');
+      $confirmModal = document.getElementById('confirm-modal');
+      $confirmTitle = document.getElementById('confirm-title');
+      $confirmMessage = document.getElementById('confirm-message');
+      $confirmOkBtn = document.getElementById('confirm-ok-btn');
+      $confirmCancelBtn = document.getElementById('confirm-cancel-btn');
+      $promptModal = document.getElementById('prompt-modal');
+      $promptTitle = document.getElementById('prompt-title');
+      $promptMessage = document.getElementById('prompt-message');
+      $promptInput = document.getElementById('prompt-input');
+      $promptOkBtn = document.getElementById('prompt-ok-btn');
+      $promptCancelBtn = document.getElementById('prompt-cancel-btn');
+    }
+
+    // ── Custom Alert Modal ──
+    function showAlert(message, title = 'Alert') {
+      return new Promise((resolve) => {
+        if ($alertModal) {
+          $alertTitle.textContent = title;
+          $alertMessage.textContent = message;
+          $alertModal.classList.remove('hidden');
+          
+          const handleOk = () => {
+            $alertModal.classList.add('hidden');
+            cleanup();
+            resolve();
+          };
+          
+          const cleanup = () => {
+            $alertOkBtn.removeEventListener('click', handleOk);
+          };
+          
+          $alertOkBtn.addEventListener('click', handleOk);
+        } else {
+          alert(message);
+          resolve();
+        }
+      });
+    }
+
+    // ── Custom Confirm Modal ──
+    function showConfirm(message, title = 'Confirm') {
+      return new Promise((resolve) => {
+        if ($confirmModal) {
+          $confirmTitle.textContent = title;
+          $confirmMessage.textContent = message;
+          $confirmModal.classList.remove('hidden');
+          
+          const handleOk = () => {
+            $confirmModal.classList.add('hidden');
+            cleanup();
+            resolve(true);
+          };
+          
+          const handleCancel = () => {
+            $confirmModal.classList.add('hidden');
+            cleanup();
+            resolve(false);
+          };
+          
+          const cleanup = () => {
+            $confirmOkBtn.removeEventListener('click', handleOk);
+            $confirmCancelBtn.removeEventListener('click', handleCancel);
+          };
+          
+          $confirmOkBtn.addEventListener('click', handleOk);
+          $confirmCancelBtn.addEventListener('click', handleCancel);
+        } else {
+          resolve(confirm(message));
+        }
+      });
+    }
+
+    // ── Custom Prompt Modal ──
+    function showPrompt(message, defaultValue = '', title = 'Input') {
+      return new Promise((resolve) => {
+        if ($promptModal) {
+          $promptTitle.textContent = title;
+          $promptMessage.textContent = message;
+          $promptInput.value = defaultValue;
+          $promptModal.classList.remove('hidden');
+          
+          setTimeout(() => {
+            $promptInput.focus();
+            $promptInput.select();
+          }, 100);
+          
+          const handleOk = () => {
+            const value = $promptInput.value;
+            $promptModal.classList.add('hidden');
+            cleanup();
+            resolve(value);
+          };
+          
+          const handleCancel = () => {
+            $promptModal.classList.add('hidden');
+            cleanup();
+            resolve(null);
+          };
+          
+          const handleKeydown = (e) => {
+            if (e.key === 'Enter') {
+              handleOk();
+            } else if (e.key === 'Escape') {
+              handleCancel();
+            }
+          };
+          
+          const cleanup = () => {
+            $promptOkBtn.removeEventListener('click', handleOk);
+            $promptCancelBtn.removeEventListener('click', handleCancel);
+            $promptInput.removeEventListener('keydown', handleKeydown);
+          };
+          
+          $promptOkBtn.addEventListener('click', handleOk);
+          $promptCancelBtn.addEventListener('click', handleCancel);
+          $promptInput.addEventListener('keydown', handleKeydown);
+        } else {
+          resolve(prompt(message, defaultValue));
+        }
+      });
+    }
+
+    // ── Read form into params object (works without #params-panel by fetching defaults) ──
+    async function readForm() {
+      // On optimize page, there's no #params-panel, so fetch defaults from API
+      if (!document.getElementById('params-panel')) {
+        if (Object.keys(defaults).length === 0) {
+          try {
+            defaults = await fetch('/api/defaults').then(r => r.json());
+          } catch (e) {
+            console.error('Failed to fetch defaults:', e);
+            return {};
+          }
+        }
+        return defaults;
+      }
+      // Original logic for when #params-panel exists
+      const params = {};
+      document.querySelectorAll('#params-panel input').forEach(input => {
+        if (!input.name) return;
+        if (input.type === 'checkbox') {
+          params[input.name] = input.checked;
+        } else {
+          const v = input.value;
+          if (input.step === '1') {
+            params[input.name] = parseInt(v) || 0;
+          } else {
+            params[input.name] = parseFloat(v) || 0;
+          }
+        }
+      });
+      document.querySelectorAll('#params-panel select[name]').forEach(sel => {
+        params[sel.name] = sel.value;
+      });
+      return params;
+    }
+
+    // ── GPU Info (fetched once, cached) ──
+    function updateOptimizerGpuStatus(data) {
+      const statusEl = document.getElementById('opt-gpu-status');
+      if (!statusEl) return;
+      if (data && data.available && data.name) {
+        statusEl.textContent = `✓ ${data.name} (${data.compute_capability || 'N/A'})`;
+        statusEl.className = 'text-[10px] text-emerald-400 mt-0.5';
+      } else {
+        statusEl.textContent = '✗ GPU not available';
+        statusEl.className = 'text-[10px] text-red-400 mt-0.5';
+      }
+    }
+
+    async function fetchGpuInfoOnce() {
+      const cached = getCachedData('gpuInfoCache');
+      if (cached) {
+        gpuInfoCache = cached;
+        updateOptimizerGpuStatus(cached);
+        return cached;
+      }
+      if (gpuInfoCache !== null) return gpuInfoCache;
+      try {
+        const res = await fetch('/api/gpu-check');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        gpuInfoCache = data;
+        setCachedData('gpuInfoCache', data);
+        updateOptimizerGpuStatus(data);
+        return data;
+      } catch (e) {
+        gpuInfoCache = { available: false, compatible: false, compatibility_reason: `Error: ${e.message}` };
+        setCachedData('gpuInfoCache', gpuInfoCache);
+        updateOptimizerGpuStatus(gpuInfoCache);
+        return gpuInfoCache;
+      }
+    }
+    
+    function updateOptimizerGpuStatus(data) {
+      const statusEl = document.getElementById('opt-gpu-status');
+      const gpuCheckbox = document.getElementById('opt-gpu-mode');
+      if (!statusEl || !gpuCheckbox) return;
+      if (data.available && data.compatible) {
+        let infoText = `${data.device_name || 'NVIDIA GPU'}`;
+        if (data.compute_capability) infoText += ` (Compute ${data.compute_capability[0]}.${data.compute_capability[1]})`;
+        if (data.total_memory_mb) infoText += ` • ${(data.total_memory_mb / 1024).toFixed(1)} GB VRAM`;
+        if (data.cuda_version) infoText += ` • CUDA ${data.cuda_version}`;
+        statusEl.innerHTML = `<span class="text-green-400">✓ ${infoText}</span>`;
+        statusEl.className = 'text-[10px] mt-0.5';
+        gpuCheckbox.disabled = false;
+      } else if (data.available && !data.compatible) {
+        statusEl.innerHTML = `<span class="text-yellow-400">⚠ ${data.device_name || 'NVIDIA GPU'}: ${data.compatibility_reason || 'GPU not compatible'}</span>`;
+        statusEl.className = 'text-[10px] mt-0.5';
+        gpuCheckbox.disabled = true;
+        gpuCheckbox.checked = false;
+      } else {
+        statusEl.innerHTML = `<span class="text-slate-500">✗ ${data.compatibility_reason || 'No CUDA GPU detected'}</span>`;
+        statusEl.className = 'text-[10px] mt-0.5';
+        gpuCheckbox.disabled = true;
+        gpuCheckbox.checked = false;
+      }
+    }
+    
+    // ── Cache helpers ──
+    function getCachedData(key) {
+      try {
+        const cached = sessionStorage.getItem(key);
+        if (!cached) return null;
+        const { data, timestamp } = JSON.parse(cached);
+        if (Date.now() - timestamp > 30000) {
+          sessionStorage.removeItem(key);
+          return null;
+        }
+        return data;
+      } catch (e) { return null; }
+    }
+    
+    function setCachedData(key, data) {
+      try {
+        sessionStorage.setItem(key, JSON.stringify({ data, timestamp: Date.now() }));
+      } catch (e) { console.warn('Failed to cache data:', e); }
+    }
+
+    // ═══════════════════════════════════════════
+    // Optimizer
+    // ═══════════════════════════════════════════
+
+    // All optimizable strategy parameters with metadata
+    const OPTIMIZABLE_PARAMS = [
+      // EMA & ATR
+      { name: 'FastEMAPeriod',         label: 'Fast EMA',             group: 'EMA & ATR',        type: 'int',   default: 9,    min: 3,    max: 50,   step: 1 },
+      { name: 'SlowEMAPeriod',         label: 'Slow EMA',             group: 'EMA & ATR',        type: 'int',   default: 24,   min: 10,   max: 100,  step: 1 },
+      { name: 'ATRPeriod',             label: 'ATR Period',            group: 'EMA & ATR',        type: 'int',   default: 14,   min: 5,    max: 50,   step: 1 },
+      { name: 'ATRSmoothPeriod',       label: 'ATR Smooth',            group: 'EMA & ATR',        type: 'int',   default: 5,    min: 1,    max: 20,   step: 1 },
+      { name: 'RangeEMAPeriod',        label: 'Range EMA',             group: 'EMA & ATR',        type: 'int',   default: 5,    min: 2,    max: 30,   step: 1 },
+      { name: 'EMASlopeThreshold',     label: 'EMA Slope Threshold',   group: 'EMA & ATR',        type: 'float', default: 1.0,  min: 0.0,  max: 5.0,  step: 0.1 },
+      // TP / SL
+      { name: 'ATRMultiplierTP1',      label: 'TP1 (ATR x)',           group: 'TP / SL',          type: 'float', default: 1.5,  min: 0.5,  max: 5.0,  step: 0.1 },
+      { name: 'ATRMultiplierTP2',      label: 'TP2 (ATR x)',           group: 'TP / SL',          type: 'float', default: 2.0,  min: 0.5,  max: 8.0,  step: 0.1 },
+      { name: 'ATRMultiplierTP3',      label: 'TP3 (ATR x)',           group: 'TP / SL',          type: 'float', default: 3.0,  min: 1.0,  max: 10.0, step: 0.1 },
+      { name: 'ATRMultiplierTP4',      label: 'TP4 (ATR x)',           group: 'TP / SL',          type: 'float', default: 4.0,  min: 1.0,  max: 15.0, step: 0.5 },
+      { name: 'ATRMultiplierTP5',      label: 'TP5 (ATR x)',           group: 'TP / SL',          type: 'float', default: 6.0,  min: 2.0,  max: 20.0, step: 0.5 },
+      { name: 'ATRMultiplierSL',       label: 'SL (ATR x)',            group: 'TP / SL',          type: 'float', default: 1.0,  min: 0.3,  max: 5.0,  step: 0.1 },
+      { name: 'BreakEvenCushionTicks', label: 'BE Cushion (ticks)',     group: 'TP / SL',          type: 'int',   default: 15,   min: 0,    max: 50,   step: 1 },
+      { name: 'NumTPLevels',           label: '# TP Levels',            group: 'TP / SL',          type: 'int',   default: 5,    min: 1,    max: 5,    step: 1 },
+      // Position & Session
+      { name: 'Contracts',             label: 'Contracts',              group: 'Position',         type: 'int',   default: 5,    min: 1,    max: 20,   step: 1 },
+      { name: 'RangeMinutes',          label: 'Range Minutes',          group: 'Session',          type: 'int',   default: 15,   min: 5,    max: 60,   step: 5 },
+      { name: 'StartHour',             label: 'Start Hour',             group: 'Session',          type: 'int',   default: 9,    min: 0,    max: 23,   step: 1 },
+      { name: 'StartMinute',           label: 'Start Minute',           group: 'Session',          type: 'int',   default: 30,   min: 0,    max: 59,   step: 5 },
+      { name: 'EndHour',               label: 'End Hour',               group: 'Session',          type: 'int',   default: 16,   min: 0,    max: 23,   step: 1 },
+      { name: 'EndMinute',             label: 'End Minute',             group: 'Session',          type: 'int',   default: 0,    min: 0,    max: 59,   step: 5 },
+      { name: 'LastEntryHour',         label: 'Last Entry Hour',        group: 'Session',          type: 'int',   default: 11,   min: 0,    max: 23,   step: 1 },
+      { name: 'LastEntryMinute',       label: 'Last Entry Minute',      group: 'Session',          type: 'int',   default: 0,    min: 0,    max: 59,   step: 5 },
+      // Trailing Stop
+      { name: 'TrailingSLAtTPLevel',      label: 'Trail At TP Level',   group: 'Trailing Stop',    type: 'int',   default: 2,    min: 0,    max: 5,    step: 1 },
+      { name: 'TrailingSLATRMultiplier',  label: 'Trail ATR Mult',      group: 'Trailing Stop',    type: 'float', default: 1.0,  min: 0.3,  max: 5.0,  step: 0.1 },
+      // Risk Management
+      { name: 'MaxDailyDrawdown',      label: 'Max Daily DD ($)',       group: 'Risk',             type: 'float', default: 500,  min: 100,  max: 2000, step: 50 },
+      { name: 'StopAfterProfitReached', label: 'Profit Target ($)',     group: 'Risk',             type: 'float', default: 0,    min: 0,    max: 3000, step: 50 },
+      { name: 'MaxConsecutiveLosses',  label: 'Max Consec Losses',      group: 'Risk',             type: 'int',   default: 3,    min: 1,    max: 10,   step: 1 },
+      { name: 'DelayAfterLossMinutes', label: 'Delay After Loss (min)', group: 'Risk',             type: 'int',   default: 0,    min: 0,    max: 60,   step: 5 },
+      // ADX
+      { name: 'ADXPeriod',             label: 'ADX Period',             group: 'ADX',              type: 'int',   default: 14,   min: 5,    max: 50,   step: 1 },
+      { name: 'ADXSmoothPeriod',       label: 'ADX Smooth',             group: 'ADX',              type: 'int',   default: 3,    min: 1,    max: 10,   step: 1 },
+      { name: 'ADXMinimum',            label: 'ADX Minimum',            group: 'ADX',              type: 'float', default: 25,   min: 10,   max: 50,   step: 1 },
+      // RSI
+      { name: 'RSIPeriod',             label: 'RSI Period',             group: 'RSI',              type: 'int',   default: 24,   min: 5,    max: 50,   step: 1 },
+      { name: 'LongMinimumRSI',        label: 'Long Min RSI',           group: 'RSI',              type: 'float', default: 40,   min: 20,   max: 60,   step: 1 },
+      { name: 'ShortMaximumRSI',       label: 'Short Max RSI',          group: 'RSI',              type: 'float', default: 56,   min: 40,   max: 80,   step: 1 },
+      // Boolean Filters
+      { name: 'EnableTrailingSL',           label: 'Enable Trailing SL',          group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'EnableBreakEvenSL',          label: 'Enable Break-Even SL',        group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'RequireORB',                 label: 'Require ORB',                 group: 'Filters (on/off)', type: 'bool', default: true,  min: 0, max: 1, step: 1 },
+      { name: 'AllowReversalTrades',        label: 'Allow Reversal Trades',       group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'AllowTradingInRangeAfterBreak', label: 'Trade In Range After Break', group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'UseVWAPStdDevFilter',        label: 'VWAP StdDev Filter',          group: 'Filters (on/off)', type: 'bool', default: true,  min: 0, max: 1, step: 1 },
+      { name: 'EnableVWAPEarlyExit',        label: 'VWAP Early Exit',             group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'UseADXFilter',               label: 'ADX Filter',                  group: 'Filters (on/off)', type: 'bool', default: true,  min: 0, max: 1, step: 1 },
+      { name: 'UseRSIFilter',               label: 'RSI Filter',                  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'EnableConsecutiveLossStop',   label: 'Consecutive Loss Stop',       group: 'Filters (on/off)', type: 'bool', default: true,  min: 0, max: 1, step: 1 },
+      { name: 'ReverseOnOppositeSignal',     label: 'Reverse On Opposite Signal',  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+    ];
+
+    // Objectives that auto-set direction
+    const OBJECTIVE_DIRECTIONS = {
+      'profit_factor': 'maximize',
+      'total_pnl': 'maximize',
+      'sharpe': 'maximize',
+      'sortino': 'maximize',
+      'win_rate': 'maximize',
+      'max_drawdown_inv': 'minimize',
+      'calmar': 'maximize',
+      'avg_trade': 'maximize',
+      'mc_pass_rate': 'maximize',
+      'mc_avg_days_to_pass': 'minimize',
+      'mc_pct_getting_payout': 'maximize',
+      'mc_avg_first_payout': 'maximize',
+      'mc_total_avg_gross': 'maximize',
+      'mc_total_avg_net': 'maximize',
+      'mc_survival_rate': 'maximize',
+      'mc_drawdown_lock_rate': 'maximize',
+      'mc_blow_rate_inv': 'minimize',
+      'mc_roi': 'maximize',
+      'mc_cost_efficiency': 'minimize',
+    };
+
+    // Objectives that require MC simulation
+    const MC_OBJECTIVES = new Set([
+      'mc_pass_rate', 'mc_avg_days_to_pass', 'mc_pct_getting_payout',
+      'mc_avg_first_payout', 'mc_total_avg_gross', 'mc_total_avg_net',
+      'mc_survival_rate', 'mc_drawdown_lock_rate', 'mc_blow_rate_inv',
+      'mc_roi', 'mc_cost_efficiency', 'custom',
+    ]);
+
+    const METHOD_DESCRIPTIONS = {
+      grid:     'Tests every combination in the parameter grid.',
+      random:   'Randomly samples parameter combos. Fast coverage of large spaces.',
+      bayesian: 'Gaussian Process models the objective surface, picks the most promising point each step.',
+      tpe:      'Tree-Parzen Estimators: fits separate distributions to good/bad results.',
+      cmaes:    'Evolutionary strategy that adapts a covariance matrix to walk toward the optimum.',
+      sobol:    'Quasi-random Sobol exploration for uniform coverage, then Nelder-Mead local search around the best points.',
+    };
+
+    const VALIDATION_DESCRIPTIONS = {
+      none: 'Scores on all data (in-sample). Risk of overfitting to historical data.',
+      wfa:  'Walk-Forward Analysis: trains on past data, scores on unseen future data. Prevents overfitting.',
+      cpcv: 'Combinatorial Purged CV (de Prado): all train/test splits with temporal purging. Most robust.',
+    };
+
+    // ═══════════════════════════════════════════
+    // Optimizer Functions
+    // ═══════════════════════════════════════════
+
+    let _optProgressInterval = null;
+
+    async function runOptimizer() {
+      const config = readOptimizerConfig();
+      
+      if (config.params.length === 0) {
+        await showAlert('No parameters to optimize.\nFor numeric params, set min ≠ max to create a range. For filters, set the toggle to "Optimize".');
+        return;
+      }
+
+      for (const p of config.params) {
+        if (isNaN(p.min) || isNaN(p.max) || isNaN(p.step) || p.step <= 0) {
+          await showAlert(`Invalid range for ${p.label}. Check min/max/step values.`);
+          return;
+        }
+      }
+
+      // Determine evaluation count for display
+      let evalCount;
+      if (config.method === 'grid') {
+        evalCount = 1;
+        config.params.forEach(p => { evalCount *= Math.floor((p.max - p.min) / p.step) + 1; });
+      } else {
+        evalCount = config.budget;
+      }
+
+      const needsMC = MC_OBJECTIVES.has(config.objective);
+      const methodLabel = document.getElementById('opt-method').selectedOptions[0].text;
+      const gpuMode = config.gpuMode;
+      const mcSims = config.mcSims || 2000; // Default 2000 if not set
+      const validation = config.validation || 'none';
+      
+      // Base time per evaluation (CPU, no validation, no MC)
+      // Based on real performance: ~0.2-0.25s for basic backtest with Numba JIT
+      let secPerEval = needsMC ? (1.0 * mcSims / 2000) : 0.25;
+      // Note: MC sims are faster than initially estimated
+      // Real data: 1000 MC sims adds ~0.5s, not 1.5s as originally estimated
+      
+      // Add validation overhead
+      // WFA: ~0.1-0.15s overhead (splits trades into folds, computes fold metrics)
+      // CPCV: ~0.4-0.5s overhead (computes C(n_groups, n_test_groups) train/test combinations)
+      // Real data: 100 TPE+CPCV+1000MC evals in 120s = 1.2s/eval
+      // Breakdown: ~0.25s backtest + ~0.5s MC (1000 sims) + ~0.45s CPCV = ~1.2s
+      if (validation === 'wfa') {
+        const wfaSplits = config.validationParams?.n_splits || 5;
+        secPerEval += 0.1 + (wfaSplits * 0.015); // ~0.1s base + 0.015s per split
+      } else if (validation === 'cpcv') {
+        const cpcvGroups = config.validationParams?.n_groups || 6;
+        const cpcvTest = config.validationParams?.n_test_groups || 2;
+        // CPCV computes C(n_groups, n_test_groups) combinations
+        // Real performance: ~0.45s overhead for 6 groups, 2 test
+        // Scale based on number of paths (approximate)
+        const nPaths = Math.max(1, Math.floor(cpcvGroups / cpcvTest) * 2); // Rough approximation
+        secPerEval += 0.35 + (nPaths * 0.02); // ~0.35s base + 0.02s per path
+      }
+      
+      // GPU acceleration can provide significant speedups, especially for batch processing
+      // GPU is most effective for grid search and large batches
+      // MC simulation time scales with number of sims, but GPU provides consistent speedup
+      if (gpuMode) {
+        if (config.method === 'grid') {
+          // Grid search benefits most from GPU batch processing
+          // Base GPU time of 0.2s is for 2000 MC sims, scale proportionally
+          // GPU provides ~5x speedup for MC simulations
+          secPerEval = needsMC ? (0.2 * mcSims / 2000) : 0.08; // ~5x speedup for MC, ~3x for regular
+          // Validation overhead is reduced on GPU but still present
+          // GPU helps with backtest, but validation is still CPU-bound
+          if (validation === 'wfa') {
+            secPerEval += 0.08; // Reduced overhead on GPU
+          } else if (validation === 'cpcv') {
+            secPerEval += 0.3; // Reduced overhead on GPU (validation still CPU-bound)
+          }
+        } else {
+          // Other methods still benefit but less dramatically (smaller batches)
+          // Base GPU time of 0.6s is for 2000 MC sims, scale proportionally
+          // GPU provides ~1.7x speedup for MC simulations in non-grid mode
+          secPerEval = needsMC ? (0.6 * mcSims / 2000) : 0.15; // ~1.7x speedup for MC, ~1.7x for regular
+          // Validation overhead is reduced on GPU but still present
+          if (validation === 'wfa') {
+            secPerEval += 0.1;
+          } else if (validation === 'cpcv') {
+            secPerEval += 0.4; // Less benefit for smaller batches, validation still CPU-bound
+          }
+        }
+      }
+      
+      const estMin = Math.ceil(evalCount * secPerEval / 60);
+
+      const gpuStatus = gpuMode ? ' (GPU accelerated)' : '';
+      const ok = await showConfirm(
+        `Run optimizer?\n\n` +
+        `Method: ${methodLabel}${gpuStatus}\n` +
+        `Evaluations: ~${evalCount.toLocaleString()}\n` +
+        `Objective: ${document.getElementById('opt-objective').selectedOptions[0].text}\n` +
+        `Direction: ${config.direction}\n` +
+        `Estimated: ~${estMin} min\n\n` +
+        `Continue?`
+      );
+      if (!ok) return;
+
+      // Show progress UI
+      document.getElementById('opt-empty').classList.add('hidden');
+      document.getElementById('opt-results').classList.remove('hidden');
+      document.getElementById('opt-progress-section').classList.remove('hidden');
+      document.getElementById('opt-logs-section').classList.remove('hidden'); // Show logs section
+      document.getElementById('opt-live-top20').classList.remove('hidden'); // Show live top 20 section
+      document.getElementById('opt-best-result').classList.add('hidden');
+      document.getElementById('opt-results-table-section').classList.add('hidden');
+      document.getElementById('opt-chart-section').classList.add('hidden');
+
+      // Show cancel, disable run
+      const runBtn = document.getElementById('opt-run-btn');
+      const cancelBtn = document.getElementById('opt-cancel-btn');
+      runBtn.disabled = true;
+      runBtn.classList.add('opacity-50');
+      cancelBtn.classList.remove('hidden');
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = 'Cancel Optimization';
+
+      // Start progress polling
+      _optProgressInterval = setInterval(async () => {
+        try {
+          const pg = await (await fetch('/api/optimizer-progress')).json();
+          if (pg.status === 'running' || pg.status === 'done' || pg.status === 'cancelled') {
+            const pct = pg.evals_total > 0 ? Math.round(pg.evals_done / pg.evals_total * 100) : 0;
+            document.getElementById('opt-progress-bar').style.width = pct + '%';
+            document.getElementById('opt-progress-pct').textContent = pct + '%';
+            document.getElementById('opt-progress-detail').textContent =
+              `${pg.evals_done.toLocaleString()} / ${pg.evals_total.toLocaleString()} evaluations · ${pg.elapsed_sec}s elapsed · Method: ${pg.method}`;
+            
+            // Update logs
+            if (pg.logs && pg.logs.length > 0) {
+              renderOptimizerLogs(pg.logs);
+            }
+            
+            // Update live top 20 results
+            if (pg.top_results && pg.top_results.length > 0) {
+              renderLiveTop20(pg.top_results, config);
+            }
+          }
+        } catch {}
+      }, 500);
+
+      try {
+        const res = await fetch('/api/optimize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(config),
+        });
+
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.error || 'Optimization failed');
+        }
+
+        const data = await res.json();
+        renderOptimizerResults(data);
+      } catch (e) {
+        document.getElementById('opt-progress-section').classList.add('hidden');
+        await showAlert('Optimizer error: ' + e.message);
+      } finally {
+        clearInterval(_optProgressInterval);
+        _optProgressInterval = null;
+        runBtn.disabled = false;
+        runBtn.classList.remove('opacity-50');
+        cancelBtn.classList.add('hidden');
+      }
+    }
+
+    function renderOptimizerResults(data) {
+      document.getElementById('opt-progress-section').classList.add('hidden');
+
+      if (!data.results || data.results.length === 0) {
+        showAlert('No results returned from optimizer.');
+        return;
+      }
+
+      // Best result
+      const best = data.results[0];
+      const bestParamsDiv = document.getElementById('opt-best-params');
+      bestParamsDiv.innerHTML = '';
+      for (const [key, val] of Object.entries(best.params)) {
+        const paramDef = OPTIMIZABLE_PARAMS.find(p => p.name === key);
+        const label = paramDef ? paramDef.label : key;
+        let displayVal;
+        if (paramDef && paramDef.type === 'bool') {
+          displayVal = val ? '<span class="text-emerald-400">✓ ON</span>' : '<span class="text-red-400">✗ OFF</span>';
+        } else if (typeof val === 'boolean') {
+          displayVal = val ? '<span class="text-emerald-400">✓ ON</span>' : '<span class="text-red-400">✗ OFF</span>';
+        } else {
+          displayVal = typeof val === 'number' ? (Number.isInteger(val) ? val : val.toFixed(2)) : val;
+        }
+        bestParamsDiv.innerHTML += `
+          <div class="bg-slate-800 p-2 text-center">
+            <div class="text-[10px] text-slate-500">${label}</div>
+            <div class="text-sm font-semibold text-slate-200">${displayVal}</div>
+          </div>
+        `;
+      }
+
+      document.getElementById('opt-best-score').textContent = typeof best.score === 'number' ? best.score.toFixed(4) : best.score;
+      document.getElementById('opt-best-label').textContent = document.getElementById('opt-objective').selectedOptions[0].text;
+
+      // Validation badge
+      const valBadge = document.getElementById('opt-val-badge');
+      if (valBadge) {
+        if (data.validation && data.validation !== 'none') {
+          valBadge.textContent = data.validation_desc || data.validation.toUpperCase();
+          valBadge.classList.remove('hidden');
+        } else {
+          valBadge.classList.add('hidden');
+        }
+      }
+
+      document.getElementById('opt-best-result').classList.remove('hidden');
+
+      // Apply best params button - redirect to backtest page
+      document.getElementById('opt-apply-best-btn').onclick = () => {
+        // Store best params in sessionStorage and redirect to backtest page
+        sessionStorage.setItem('applyOptimizerParams', JSON.stringify(best.params));
+        window.location.href = '/';
+        showAlert('Redirecting to Backtest page to apply best parameters...');
+      };
+
+      // Results table — include extra metrics columns
+      const results = data.results;
+      const paramKeys = data.param_names || Object.keys(results[0].params);
+      const thead = document.getElementById('opt-table-head');
+      const tbody = document.getElementById('opt-table-body');
+
+      // Determine which extra metric columns have data
+      const EXTRA_COLS = [
+        { key: 'sharpe',                label: 'Sharpe',       fmt: v => v.toFixed(2) },
+        { key: 'sortino',               label: 'Sortino',      fmt: v => v.toFixed(2) },
+        { key: 'profit_factor',         label: 'PF',           fmt: v => v.toFixed(2) },
+        { key: 'win_rate',              label: 'Win%',         fmt: v => v.toFixed(1) + '%' },
+        { key: 'max_drawdown',          label: 'Max DD',       fmt: v => '$' + Math.round(v).toLocaleString() },
+        { key: 'calmar',                label: 'Calmar',       fmt: v => v.toFixed(2) },
+        { key: 'mc_pass_rate',          label: 'Pass%',        fmt: v => v.toFixed(1) + '%' },
+        { key: 'mc_pct_getting_payout', label: 'Payout%',      fmt: v => v.toFixed(1) + '%' },
+        { key: 'mc_avg_first_payout',   label: '1st Payout',   fmt: v => '$' + Math.round(v).toLocaleString() },
+        { key: 'mc_survival_rate',      label: 'Survival%',    fmt: v => v.toFixed(1) + '%' },
+      ];
+
+      // Only show columns that exist in at least one result's metrics
+      const visibleCols = EXTRA_COLS.filter(c =>
+        results.some(r => r.metrics && r.metrics[c.key] !== undefined && r.metrics[c.key] !== 0)
+      );
+
+      // Use objective label for Score column header
+      const scoreLabel = data.objective_label || 'Score';
+
+      thead.innerHTML = '<tr>' +
+        '<th class="px-2 py-1 text-left">#</th>' +
+        paramKeys.map(k => {
+          const p = OPTIMIZABLE_PARAMS.find(pp => pp.name === k);
+          return `<th class="px-2 py-1 text-left">${p ? p.label : k}</th>`;
+        }).join('') +
+        `<th class="px-2 py-1 text-right">${scoreLabel}</th>` +
+        '<th class="px-2 py-1 text-right">PnL</th>' +
+        '<th class="px-2 py-1 text-right">Trades</th>' +
+        visibleCols.map(c => `<th class="px-2 py-1 text-right">${c.label}</th>`).join('') +
+        '</tr>';
+
+      tbody.innerHTML = results.slice(0, 500).map((r, i) => {
+        const isBest = i === 0;
+        const cls = isBest ? 'bg-emerald-900/20 text-emerald-300' : '';
+        const m = r.metrics || {};
+        return '<tr class="border-t border-slate-800/50 hover:bg-slate-800/30 ' + cls + '">' +
+          `<td class="px-2 py-1">${i + 1}</td>` +
+          paramKeys.map(k => {
+            const pDef = OPTIMIZABLE_PARAMS.find(pp => pp.name === k);
+            const v = r.params[k];
+            if ((pDef && pDef.type === 'bool') || typeof v === 'boolean') {
+              return `<td class="px-2 py-1">${v ? '<span class="text-emerald-400">ON</span>' : '<span class="text-red-400">OFF</span>'}</td>`;
+            }
+            return `<td class="px-2 py-1">${typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(2)) : v}</td>`;
+          }).join('') +
+          `<td class="px-2 py-1 text-right font-mono">${typeof r.score === 'number' ? r.score.toFixed(4) : r.score}</td>` +
+          `<td class="px-2 py-1 text-right font-mono">${r.pnl != null ? '$' + r.pnl.toLocaleString() : '-'}</td>` +
+          `<td class="px-2 py-1 text-right">${r.trades != null ? r.trades : '-'}</td>` +
+          visibleCols.map(c => {
+            const v = m[c.key];
+            return `<td class="px-2 py-1 text-right font-mono">${v !== undefined && v !== null ? c.fmt(v) : '-'}</td>`;
+          }).join('') +
+          '</tr>';
+      }).join('');
+
+      // Performance stats
+      let perfText = `${results.length} evaluations`;
+      if (data.performance) {
+        const p = data.performance;
+        perfText += ` · ${p.elapsed_sec}s · ${p.evals_per_sec} evals/sec`;
+        if (p.indicator_cache_size > 0) perfText += ` · ${p.indicator_cache_size} indicator cache(s)`;
+        perfText += ` · ${p.workers} worker(s)`;
+      }
+      document.getElementById('opt-results-count').textContent = perfText;
+      document.getElementById('opt-results-table-section').classList.remove('hidden');
+
+      // Chart (if 1 or 2 params)
+      if (paramKeys.length <= 2 && results.length > 1) {
+        renderOptimizerChart(results, paramKeys, data.objective_label);
+      }
+    }
+
+    function renderOptimizerChart(results, paramKeys, objectiveLabel) {
+      const chartEl = document.getElementById('opt-chart');
+      
+      if (paramKeys.length === 1) {
+        // Line chart: param value vs score
+        const trace = {
+          x: results.map(r => r.params[paramKeys[0]]),
+          y: results.map(r => r.score),
+          type: 'scatter',
+          mode: 'lines+markers',
+          marker: { color: '#a78bfa', size: 5 },
+          line: { color: '#a78bfa', width: 2 },
+        };
+        const pDef = OPTIMIZABLE_PARAMS.find(p => p.name === paramKeys[0]);
+        Plotly.newPlot(chartEl, [trace], {
+          paper_bgcolor: 'rgba(0,0,0,0)',
+          plot_bgcolor: 'rgba(0,0,0,0)',
+          xaxis: { title: pDef ? pDef.label : paramKeys[0], gridcolor: '#1e293b', color: '#94a3b8' },
+          yaxis: { title: objectiveLabel || 'Score', gridcolor: '#1e293b', color: '#94a3b8' },
+          margin: { l: 60, r: 20, t: 20, b: 50 },
+          hovermode: 'closest',
+        }, { displayModeBar: false, responsive: true });
+      } else if (paramKeys.length === 2) {
+        // Heatmap
+        const p1Vals = [...new Set(results.map(r => r.params[paramKeys[0]]))].sort((a, b) => a - b);
+        const p2Vals = [...new Set(results.map(r => r.params[paramKeys[1]]))].sort((a, b) => a - b);
+        const scoreMap = {};
+        results.forEach(r => { scoreMap[`${r.params[paramKeys[0]]}_${r.params[paramKeys[1]]}`] = r.score; });
+        const z = p2Vals.map(p2 => p1Vals.map(p1 => scoreMap[`${p1}_${p2}`] || 0));
+        
+        const pDef1 = OPTIMIZABLE_PARAMS.find(p => p.name === paramKeys[0]);
+        const pDef2 = OPTIMIZABLE_PARAMS.find(p => p.name === paramKeys[1]);
+        Plotly.newPlot(chartEl, [{
+          x: p1Vals, y: p2Vals, z: z,
+          type: 'heatmap',
+          colorscale: 'Viridis',
+          hovertemplate: `${pDef1 ? pDef1.label : paramKeys[0]}: %{x}<br>${pDef2 ? pDef2.label : paramKeys[1]}: %{y}<br>Score: %{z:.4f}<extra></extra>`,
+        }], {
+          paper_bgcolor: 'rgba(0,0,0,0)',
+          plot_bgcolor: 'rgba(0,0,0,0)',
+          xaxis: { title: pDef1 ? pDef1.label : paramKeys[0], color: '#94a3b8' },
+          yaxis: { title: pDef2 ? pDef2.label : paramKeys[1], color: '#94a3b8' },
+          margin: { l: 60, r: 20, t: 20, b: 50 },
+        }, { displayModeBar: false, responsive: true });
+      }
+      document.getElementById('opt-chart-section').classList.remove('hidden');
+    }
+
+    function renderOptimizerLogs(logs) {
+      const container = document.getElementById('opt-logs-container');
+      if (!container) return;
+      
+      // Only update if logs have changed (avoid flickering)
+      // But always update if we have logs (to replace placeholder message)
+      const currentLogCount = container.children.length;
+      const hasPlaceholder = container.textContent.includes('Waiting for optimization');
+      
+      if (logs.length === currentLogCount && !hasPlaceholder) return;
+      
+      if (logs.length === 0) {
+        // No logs yet, keep placeholder
+        return;
+      }
+      
+      container.innerHTML = logs.map(log => {
+        const levelColors = {
+          'info': 'text-slate-400',
+          'success': 'text-emerald-400',
+          'warning': 'text-yellow-400',
+          'error': 'text-red-400'
+        };
+        const color = levelColors[log.level] || 'text-slate-400';
+        return `<div class="${color}">
+          <span class="text-slate-600">[${log.time}]</span> ${log.message}
+        </div>`;
+      }).join('');
+      
+      // Auto-scroll to bottom
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function renderLiveTop20(topResults, config) {
+      const tbody = document.getElementById('opt-top20-body');
+      const liveSection = document.getElementById('opt-live-top20');
+      if (!tbody || !liveSection) return;
+      
+      if (topResults.length === 0) {
+        liveSection.classList.add('hidden');
+        return;
+      }
+      
+      liveSection.classList.remove('hidden');
+      tbody.innerHTML = '';
+      
+      const direction = config.direction || 'maximize';
+      const objectiveLabel = document.getElementById('opt-objective')?.selectedOptions[0]?.text || 'Score';
+      
+      topResults.forEach((result, idx) => {
+        const row = document.createElement('tr');
+        row.className = idx === 0 ? 'bg-emerald-900/20 border-l-2 border-emerald-500' : 'hover:bg-slate-800/50';
+        
+        const params = result.params || {};
+        const paramsText = Object.entries(params)
+          .map(([k, v]) => {
+            const pDef = OPTIMIZABLE_PARAMS.find(p => p.name === k);
+            const label = pDef ? pDef.label : k;
+            return `${label}: ${typeof v === 'number' ? v.toFixed(pDef?.type === 'float' ? 2 : 0) : v}`;
+          })
+          .join(', ');
+        
+        row.innerHTML = `
+          <td class="py-1.5 px-2 border-b border-slate-800/50 font-semibold ${idx === 0 ? 'text-emerald-400' : 'text-slate-300'}">#${idx + 1}</td>
+          <td class="py-1.5 px-2 border-b border-slate-800/50 ${idx === 0 ? 'text-emerald-400 font-semibold' : 'text-slate-300'}">${result.score?.toFixed(4) || '—'}</td>
+          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">$${(result.metrics?.pnl || result.pnl || 0).toFixed(2)}</td>
+          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">${result.metrics?.trades || result.trades || 0}</td>
+          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-500 text-[10px] max-w-xs truncate" title="${paramsText}">${paramsText}</td>
+        `;
+        tbody.appendChild(row);
+      });
+    }
+
+    function readOptimizerConfig() {
+      const method    = document.getElementById('opt-method').value;
+      const budget    = parseInt(document.getElementById('opt-budget').value) || 200;
+      const objective = document.getElementById('opt-objective').value;
+      const direction = document.getElementById('opt-direction').value;
+      const customFormula = objective === 'custom' ? document.getElementById('opt-custom-formula').value : null;
+      const mcSims = parseInt(document.getElementById('opt-mc-sims').value) || 2000;
+
+      // Validation
+      const validation = document.getElementById('opt-validation').value;
+      const validationParams = {};
+      if (validation === 'wfa') {
+        validationParams.n_splits = parseInt(document.getElementById('opt-wfa-splits').value) || 5;
+        validationParams.anchored = document.getElementById('opt-wfa-mode').value === 'anchored';
+      } else if (validation === 'cpcv') {
+        validationParams.n_groups = parseInt(document.getElementById('opt-cpcv-groups').value) || 6;
+        validationParams.n_test_groups = parseInt(document.getElementById('opt-cpcv-test').value) || 2;
+        validationParams.purge_pct = parseFloat(document.getElementById('opt-cpcv-purge').value) || 1.0;
+        validationParams.embargo_pct = parseFloat(document.getElementById('opt-cpcv-embargo').value) || 1.0;
+      }
+
+      const params = [];
+      const boolOverrides = {}; // locked bool values from the optimizer toggle
+      document.querySelectorAll('#opt-params-list .opt-param-row').forEach(row => {
+        const paramDef = OPTIMIZABLE_PARAMS.find(p => p.name === row.dataset.paramName);
+        if (!paramDef) return;
+
+        if (paramDef.type === 'bool') {
+          const toggle = row.querySelector('.opt-bool-toggle');
+          const state = toggle ? toggle.dataset.state : 'false';
+          if (state === 'optimize') {
+            params.push({ name: paramDef.name, label: paramDef.label, type: 'bool', min: 0, max: 1, step: 1 });
+          } else {
+            // Locked — override baseParams with the chosen value
+            boolOverrides[paramDef.name] = (state === 'true');
+          }
+        } else {
+          const minVal = parseFloat(row.querySelector('.opt-range-min').value);
+          const maxVal = parseFloat(row.querySelector('.opt-range-max').value);
+          const stepVal = parseFloat(row.querySelector('.opt-range-step').value);
+          if (minVal !== maxVal) {
+            // min ≠ max → optimize this parameter
+            params.push({ name: paramDef.name, label: paramDef.label, type: paramDef.type, min: minVal, max: maxVal, step: stepVal });
+          }
+          // else: min == max → locked, value comes from baseParams via the form
+        }
+      });
+
+      const baseParams = { ...readForm(), ...boolOverrides };
+      const gpuMode = document.getElementById('opt-gpu-mode').checked;
+      const dataFile = document.getElementById('opt-data-file-select')?.value || '';
+
+      return { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, gpuMode, DataFile: dataFile };
+    }
+
+    // ── Responsive chart resize ──
+    function resizeAllCharts() {
+      document.querySelectorAll('.plotly-chart .js-plotly-plot').forEach(el => {
+        Plotly.Plots.resize(el);
+      });
+      // Only resize optimizer chart if it exists
+      const optChart = document.getElementById('opt-chart');
+      if (optChart && optChart.data) {
+        Plotly.Plots.resize(optChart);
+      }
+    }
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(resizeAllCharts, 150);
+    });
+
+    // ── Saved Backtests Management ──
+    async function getSavedBacktests() {
+      try {
+        const res = await fetch('/api/saved-backtests');
+        const data = await res.json();
+        return data.backtests || [];
+      } catch (e) {
+        console.error('Error loading saved backtests:', e);
+        return [];
+      }
+    }
+
+    async function renderSavedBacktestsList() {
+      const list = document.getElementById('saved-backtests-list');
+      if (!list) return;
+      
+      const savedBacktests = await getSavedBacktests();
+      
+      if (savedBacktests.length === 0) {
+        list.innerHTML = '<p class="text-xs text-slate-500 text-center py-4">No saved settings</p>';
+        return;
+      }
+      
+      const html = savedBacktests.map(bt => {
+        const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+        return `
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}">
+            <div class="flex items-center justify-between">
+              <div class="flex-1 min-w-0">
+                <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+              </div>
+              <button class="ml-2 px-1.5 py-0.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all text-sm font-bold" onclick="deleteBacktest('${bt.id}', event)" title="Delete settings">
+                ×
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      
+      list.innerHTML = html;
+      
+      // Add click handlers to load backtests
+      const items = list.querySelectorAll('[data-id]');
+      items.forEach(el => {
+        el.addEventListener('click', (e) => {
+          if (e.target.tagName === 'BUTTON') return; // Don't load if clicking delete
+          const id = el.dataset.id;
+          loadSavedBacktest(id);
+        });
+      });
+    }
+
+    async function loadSavedBacktest(id) {
+      // On optimizer page, redirect to backtest page to load settings
+      window.location.href = `/?load=${id}`;
+    }
+
+    async function deleteBacktest(id, event) {
+      event.stopPropagation();
+      
+      const confirmed = await showConfirm('Delete this saved settings preset?', 'Delete Settings');
+      if (!confirmed) return;
+      
+      try {
+        const res = await fetch(`/api/saved-backtest/${id}`, {
+          method: 'DELETE',
+        });
+        
+        if (!res.ok) {
+          const err = await res.json();
+          await showAlert('Error deleting settings: ' + (err.error || res.statusText), 'Delete Error');
+          return;
+        }
+        
+        renderSavedBacktestsList();
+      } catch (e) {
+        await showAlert('Error deleting settings: ' + e.message, 'Delete Error');
+      }
+    }
+
+    // Make deleteBacktest available globally for onclick
+    window.deleteBacktest = deleteBacktest;
+
+    // ═══════════════════════════════════════════
+    // Optimizer Parameter Initialization
+    // ═══════════════════════════════════════════
+
+    function initOptimizerParams() {
+      const list = document.getElementById('opt-params-list');
+      if (!list) return;
+      list.innerHTML = '';
+
+      // Group params
+      const groups = [];
+      let lastGroup = '';
+      for (const p of OPTIMIZABLE_PARAMS) {
+        if (p.group !== lastGroup) {
+          groups.push({ name: p.group, params: [] });
+          lastGroup = p.group;
+        }
+        groups[groups.length - 1].params.push(p);
+      }
+
+      for (const g of groups) {
+        const section = document.createElement('div');
+        section.className = 'space-y-1';
+        section.innerHTML = `<div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">${g.name}</div>`;
+        const grid = document.createElement('div');
+        grid.className = 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-1';
+
+        for (const p of g.params) {
+          const row = document.createElement('div');
+          row.className = 'opt-param-row flex items-center gap-2 py-1 px-2 bg-slate-800/30 border border-slate-800 hover:border-slate-700 transition-colors';
+          row.dataset.paramName = p.name;
+          row.dataset.paramType = p.type;
+
+          if (p.type === 'bool') {
+            row.innerHTML = `
+              <span class="text-xs text-slate-400 flex-1 truncate">${p.label}</span>
+              <div class="opt-bool-toggle flex items-center bg-slate-900 border border-slate-700 text-[11px] leading-none select-none flex-shrink-0" data-name="${p.name}" data-state="false">
+                <button type="button" data-val="false"  class="opt-bool-btn px-2 py-1 transition-colors bg-red-600/80 text-white">False</button>
+                <button type="button" data-val="true"   class="opt-bool-btn px-2 py-1 transition-colors text-slate-500 hover:text-slate-300">True</button>
+                <button type="button" data-val="optimize" class="opt-bool-btn px-2 py-1 transition-colors text-slate-500 hover:text-slate-300">Optimize</button>
+              </div>
+              <input type="hidden" class="opt-range-min" value="0">
+              <input type="hidden" class="opt-range-max" value="0">
+              <input type="hidden" class="opt-range-step" value="1">
+              <input type="hidden" class="opt-param-check" data-name="${p.name}">
+            `;
+          } else {
+            row.innerHTML = `
+              <span class="text-xs text-slate-400 truncate" style="min-width:90px">${p.label}</span>
+              <input type="number" class="opt-range-min w-14 bg-slate-900 border border-slate-700 px-1 py-0.5 text-[11px] text-slate-300 text-center focus:border-purple-500 focus:outline-none" value="${p.min}" step="${p.step}" title="Min">
+              <span class="text-slate-700 text-[10px]">–</span>
+              <input type="number" class="opt-range-max w-14 bg-slate-900 border border-slate-700 px-1 py-0.5 text-[11px] text-slate-300 text-center focus:border-purple-500 focus:outline-none" value="${p.max}" step="${p.step}" title="Max">
+              <span class="text-[10px] text-slate-600" title="Step">Δ</span>
+              <input type="number" class="opt-range-step w-12 bg-slate-900 border border-slate-700 px-1 py-0.5 text-[11px] text-slate-300 text-center focus:border-purple-500 focus:outline-none" value="${p.step}" step="${p.step}" title="Step">
+            `;
+          }
+
+          grid.appendChild(row);
+
+          if (p.type === 'bool') {
+            const toggle = row.querySelector('.opt-bool-toggle');
+            const btns = row.querySelectorAll('.opt-bool-btn');
+            const hiddenCheck = row.querySelector('.opt-param-check');
+            const hiddenMin = row.querySelector('.opt-range-min');
+            const hiddenMax = row.querySelector('.opt-range-max');
+
+            const applyBoolState = (state) => {
+              toggle.dataset.state = state;
+              btns.forEach(b => {
+                const v = b.dataset.val;
+                b.classList.remove('bg-red-600/80', 'bg-emerald-600/80', 'bg-purple-600/80', 'text-white', 'text-slate-500');
+                if (v === state) {
+                  b.classList.add(v === 'false' ? 'bg-red-600/80' : v === 'true' ? 'bg-emerald-600/80' : 'bg-purple-600/80', 'text-white');
+                } else {
+                  b.classList.add('text-slate-500');
+                }
+              });
+              hiddenCheck.checked = (state === 'optimize');
+              if (state === 'false')    { hiddenMin.value = '0'; hiddenMax.value = '0'; }
+              else if (state === 'true'){ hiddenMin.value = '1'; hiddenMax.value = '1'; }
+              else                      { hiddenMin.value = '0'; hiddenMax.value = '1'; }
+              if (state === 'optimize') {
+                row.classList.remove('opacity-40');
+                row.classList.add('border-purple-700/50');
+              } else {
+                row.classList.add('opacity-40');
+                row.classList.remove('border-purple-700/50');
+              }
+              updateSelectedCount();
+            };
+            btns.forEach(b => b.addEventListener('click', () => applyBoolState(b.dataset.val)));
+            applyBoolState('false');
+          } else {
+            const minI = row.querySelector('.opt-range-min');
+            const maxI = row.querySelector('.opt-range-max');
+            const stepI = row.querySelector('.opt-range-step');
+            const updateNumericStyle = () => {
+              const isRange = parseFloat(minI.value) !== parseFloat(maxI.value);
+              row.classList.toggle('border-purple-700/50', isRange);
+              updateSelectedCount();
+            };
+            minI.addEventListener('input', updateNumericStyle);
+            maxI.addEventListener('input', updateNumericStyle);
+            stepI.addEventListener('input', updateNumericStyle);
+            updateNumericStyle();
+          }
+        }
+
+        section.appendChild(grid);
+        list.appendChild(section);
+      }
+    }
+
+    function updateSelectedCount() {
+      let count = 0;
+      let totalCombos = 1;
+      let hasRange = false;
+
+      document.querySelectorAll('#opt-params-list .opt-param-row:not([data-param-type="bool"])').forEach(row => {
+        const minI = row.querySelector('.opt-range-min');
+        const maxI = row.querySelector('.opt-range-max');
+        const stepI = row.querySelector('.opt-range-step');
+        if (minI && maxI && stepI) {
+          const lo = parseFloat(minI.value);
+          const hi = parseFloat(maxI.value);
+          const st = parseFloat(stepI.value);
+          if (lo !== hi && st > 0) {
+            count++;
+            hasRange = true;
+            totalCombos *= Math.max(Math.floor((hi - lo) / st) + 1, 1);
+          }
+        }
+      });
+
+      document.querySelectorAll('#opt-params-list .opt-bool-toggle').forEach(t => {
+        if (t.dataset.state === 'optimize') {
+          count++;
+          hasRange = true;
+          totalCombos *= 2;
+        }
+      });
+
+      const el = document.getElementById('opt-selected-count');
+      if (el) el.textContent = `${count} optimizing`;
+
+      const sumVars = document.getElementById('opt-sum-vars');
+      const sumCombos = document.getElementById('opt-sum-combos');
+      const sumRec = document.getElementById('opt-sum-recommendation');
+      if (sumVars) sumVars.textContent = count;
+      if (sumCombos) sumCombos.textContent = hasRange ? totalCombos.toLocaleString() : '—';
+
+      if (sumRec) {
+        if (count === 0) {
+          sumRec.textContent = 'Set min ≠ max on at least one parameter to begin optimizing.';
+        } else {
+          const method = document.getElementById('opt-method')?.value || 'grid';
+          let rec = '';
+          if (method === 'grid') {
+            if (totalCombos <= 500) {
+              rec = `✓ Grid search is feasible (${totalCombos.toLocaleString()} evaluations).`;
+            } else if (totalCombos <= 5000) {
+              rec = `⚠ Grid search has ${totalCombos.toLocaleString()} combos — may be slow. Consider Random or Bayesian with ~${Math.min(totalCombos, 500)} budget.`;
+            } else {
+              rec = `⛔ Grid search has ${totalCombos.toLocaleString()} combos — too many. Switch to Bayesian/TPE with budget ~${Math.min(Math.round(totalCombos * 0.1), 1000)}.`;
+            }
+          } else {
+            let suggested;
+            if (totalCombos <= 50) suggested = totalCombos;
+            else if (totalCombos <= 200) suggested = Math.round(totalCombos * 0.5);
+            else if (totalCombos <= 1000) suggested = Math.round(totalCombos * 0.25);
+            else if (totalCombos <= 5000) suggested = Math.round(totalCombos * 0.1);
+            else if (totalCombos <= 50000) suggested = Math.min(Math.round(totalCombos * 0.05), 1000);
+            else suggested = Math.min(Math.round(Math.sqrt(totalCombos) * 5), 2000);
+
+            const dimMinimum = count * 15;
+            suggested = Math.max(suggested, Math.min(dimMinimum, totalCombos));
+
+            const currentBudget = parseInt(document.getElementById('opt-budget')?.value) || 200;
+            const pctCoverage = totalCombos > 0 ? Math.min((currentBudget / totalCombos * 100), 100).toFixed(1) : 0;
+
+            rec = `${totalCombos.toLocaleString()} total combos across ${count} variables. Suggested budget: ~${suggested}. `;
+            if (currentBudget < suggested * 0.5) {
+              rec += `⚠ Current budget (${currentBudget}) is low — covers ~${pctCoverage}% of the space.`;
+            } else if (currentBudget >= totalCombos) {
+              rec += `✓ Budget covers the entire search space.`;
+            } else {
+              rec += `Current budget covers ~${pctCoverage}% of the space.`;
+            }
+          }
+          sumRec.textContent = rec;
+        }
+      }
+    }
+
+    async function syncOptimizerFromForm(params) {
+      const formParams = params || await readForm();
+      document.querySelectorAll('#opt-params-list .opt-param-row').forEach(row => {
+        const name = row.dataset.paramName;
+        if (!name || !(name in formParams)) return;
+        const paramDef = OPTIMIZABLE_PARAMS.find(p => p.name === name);
+        if (!paramDef) return;
+
+        if (paramDef.type === 'bool') {
+          const toggle = row.querySelector('.opt-bool-toggle');
+          if (toggle) {
+            const state = formParams[name] ? 'true' : 'false';
+            const btn = toggle.querySelector(`[data-val="${state}"]`);
+            if (btn) btn.click();
+          }
+        } else {
+          const v = formParams[name];
+          const minInput = row.querySelector('.opt-range-min');
+          const maxInput = row.querySelector('.opt-range-max');
+          if (minInput) minInput.value = v;
+          if (maxInput) maxInput.value = v;
+          if (minInput) minInput.dispatchEvent(new Event('input'));
+        }
+      });
+    }
+
+    // ── Optimizer Template Management ──
+    async function fetchOptimizerTemplates() {
+      try {
+        const res = await fetch('/api/optimizer-templates');
+        const data = await res.json();
+        return data.templates || [];
+      } catch (e) { console.error('Failed to fetch optimizer templates', e); return []; }
+    }
+
+    async function renderOptimizerTemplateDropdown() {
+      const sel = document.getElementById('opt-template-select');
+      if (!sel) return;
+      const templates = await fetchOptimizerTemplates();
+      const opts = templates.map(t => {
+        const d = t.date ? new Date(t.date).toLocaleDateString() : '';
+        return `<option value="${t.id}">${t.name}${d ? ' — ' + d : ''}</option>`;
+      }).join('');
+      sel.innerHTML = '<option value="">— none —</option>' + opts;
+    }
+
+    function captureOptimizerState() {
+      const state = {
+        objective: document.getElementById('opt-objective').value,
+        direction: document.getElementById('opt-direction').value,
+        customFormula: document.getElementById('opt-custom-formula')?.value || '',
+        method: document.getElementById('opt-method').value,
+        budget: parseInt(document.getElementById('opt-budget').value) || 200,
+        mcSims: parseInt(document.getElementById('opt-mc-sims').value) || 2000,
+        validation: document.getElementById('opt-validation').value,
+        wfa: {
+          splits: parseInt(document.getElementById('opt-wfa-splits')?.value) || 5,
+          mode: document.getElementById('opt-wfa-mode')?.value || 'anchored',
+        },
+        cpcv: {
+          groups: parseInt(document.getElementById('opt-cpcv-groups')?.value) || 6,
+          testGroups: parseInt(document.getElementById('opt-cpcv-test')?.value) || 2,
+          purge: parseFloat(document.getElementById('opt-cpcv-purge')?.value) || 1,
+          embargo: parseFloat(document.getElementById('opt-cpcv-embargo')?.value) || 1,
+        },
+        params: [],
+      };
+      document.querySelectorAll('#opt-params-list .opt-param-row').forEach(row => {
+        const name = row.dataset.paramName;
+        if (!name) return;
+        const paramDef = OPTIMIZABLE_PARAMS.find(p => p.name === name);
+        if (paramDef && paramDef.type === 'bool') {
+          const toggle = row.querySelector('.opt-bool-toggle');
+          state.params.push({ name, boolState: toggle ? toggle.dataset.state : 'false' });
+        } else {
+          state.params.push({
+            name,
+            min: parseFloat(row.querySelector('.opt-range-min')?.value) ?? 0,
+            max: parseFloat(row.querySelector('.opt-range-max')?.value) ?? 0,
+            step: parseFloat(row.querySelector('.opt-range-step')?.value) ?? 1,
+          });
+        }
+      });
+      return state;
+    }
+
+    function applyOptimizerState(state) {
+      if (!state) return;
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      setVal('opt-objective', state.objective);
+      setVal('opt-direction', state.direction);
+      if (state.customFormula) setVal('opt-custom-formula', state.customFormula);
+      setVal('opt-method', state.method);
+      setVal('opt-budget', state.budget);
+      setVal('opt-mc-sims', state.mcSims);
+      setVal('opt-validation', state.validation);
+      if (state.wfa) {
+        setVal('opt-wfa-splits', state.wfa.splits);
+        setVal('opt-wfa-mode', state.wfa.mode);
+      }
+      if (state.cpcv) {
+        setVal('opt-cpcv-groups', state.cpcv.groups);
+        setVal('opt-cpcv-test', state.cpcv.testGroups);
+        setVal('opt-cpcv-purge', state.cpcv.purge);
+        setVal('opt-cpcv-embargo', state.cpcv.embargo);
+      }
+      document.getElementById('opt-method')?.dispatchEvent(new Event('change'));
+      document.getElementById('opt-validation')?.dispatchEvent(new Event('change'));
+      document.getElementById('opt-objective')?.dispatchEvent(new Event('change'));
+
+      if (Array.isArray(state.params)) {
+        const rowMap = {};
+        document.querySelectorAll('#opt-params-list .opt-param-row').forEach(r => {
+          if (r.dataset.paramName) rowMap[r.dataset.paramName] = r;
+        });
+        state.params.forEach(p => {
+          const row = rowMap[p.name];
+          if (!row) return;
+          if (p.boolState !== undefined) {
+            const toggle = row.querySelector('.opt-bool-toggle');
+            if (toggle) {
+              const btn = toggle.querySelector(`[data-val="${p.boolState}"]`);
+              if (btn) btn.click();
+            }
+          } else {
+            const minI = row.querySelector('.opt-range-min');
+            const maxI = row.querySelector('.opt-range-max');
+            const stepI = row.querySelector('.opt-range-step');
+            if (minI) minI.value = p.min;
+            if (maxI) maxI.value = p.max;
+            if (stepI) stepI.value = p.step;
+            if (minI) minI.dispatchEvent(new Event('input'));
+          }
+        });
+        updateSelectedCount();
+      }
+    }
+
+    async function saveOptimizerTemplate() {
+      const name = await showPrompt('Enter a name for this template:', '', 'Save Optimizer Template');
+      if (!name) return;
+      const config = captureOptimizerState();
+      try {
+        const res = await fetch('/api/save-optimizer-template', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, config }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          await renderOptimizerTemplateDropdown();
+          const sel = document.getElementById('opt-template-select');
+          if (sel && data.id) sel.value = data.id;
+          await showAlert('Template saved successfully.');
+        } else {
+          await showAlert('Failed to save template: ' + (data.error || 'Unknown error'));
+        }
+      } catch (e) { await showAlert('Error saving template: ' + e.message); }
+    }
+
+    async function loadOptimizerTemplate() {
+      const sel = document.getElementById('opt-template-select');
+      const id = sel?.value;
+      if (!id) { await showAlert('Select a template to load first.'); return; }
+      try {
+        const res = await fetch(`/api/optimizer-template/${id}`);
+        if (!res.ok) { await showAlert('Template not found.'); return; }
+        const data = await res.json();
+        applyOptimizerState(data.config);
+        await showAlert(`Loaded template "${data.name}".`);
+      } catch (e) { await showAlert('Error loading template: ' + e.message); }
+    }
+
+    async function deleteOptimizerTemplate() {
+      const sel = document.getElementById('opt-template-select');
+      const id = sel?.value;
+      if (!id) { await showAlert('Select a template to delete first.'); return; }
+      const ok = await showConfirm('Are you sure you want to delete this optimizer template?');
+      if (!ok) return;
+      try {
+        const res = await fetch(`/api/optimizer-template/${id}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (data.success) {
+          await renderOptimizerTemplateDropdown();
+          await showAlert('Template deleted.');
+        } else {
+          await showAlert('Failed to delete template: ' + (data.error || 'Unknown error'));
+        }
+      } catch (e) { await showAlert('Error deleting template: ' + e.message); }
+    }
+
+    async function renderOptimizerSettingsDropdown() {
+      const sel = document.getElementById('opt-settings-select');
+      if (!sel) return;
+      const backtests = await getSavedBacktests();
+      const opts = backtests.map(bt => {
+        const d = bt.date ? new Date(bt.date).toLocaleDateString() : '';
+        return `<option value="${bt.id}">${bt.name}${d ? ' — ' + d : ''}</option>`;
+      }).join('');
+      sel.innerHTML = '<option value="">— select saved settings —</option>' + opts;
+    }
+
+    async function applySettingsToOptimizer() {
+      const sel = document.getElementById('opt-settings-select');
+      const id = sel?.value;
+      if (!id) { await showAlert('Select saved settings first.'); return; }
+      try {
+        const res = await fetch(`/api/saved-backtest/${id}`);
+        if (!res.ok) { await showAlert('Settings not found.'); return; }
+        const backtest = await res.json();
+        if (backtest.params) {
+          await syncOptimizerFromForm(backtest.params);
+          await showAlert(`Applied parameter values from "${backtest.name || id}".`);
+        } else {
+          await showAlert('No parameters found in saved settings.');
+        }
+      } catch (e) { await showAlert('Error loading settings: ' + e.message); }
+    }
+
+    async function checkGPUAvailability() {
+      const data = await fetchGpuInfoOnce();
+      updateOptimizerGpuStatus(data);
+    }
+
+    // ── Init ──
+    async function init() {
+      initDOMRefs();
+      
+      // Initialize optimizer UI
+      initOptimizerParams();
+      
+      // Load defaults for readForm (if #params-panel doesn't exist)
+      if (!document.getElementById('params-panel')) {
+        try {
+          defaults = await fetch('/api/defaults').then(r => r.json());
+        } catch (e) {
+          console.error('[OPTIMIZE] Failed to fetch defaults:', e);
+        }
+      }
+      
+      // Load GPU info and update status
+      await checkGPUAvailability();
+      
+      // Load optimizer templates
+      await renderOptimizerTemplateDropdown();
+      
+      // Load saved settings dropdown
+      await renderOptimizerSettingsDropdown();
+      
+      // Load data file list
+      requestAnimationFrame(async () => {
+        try {
+          const infoRes = await fetch('/api/info').then(r => r.json());
+          const dataFileSelect = document.getElementById('opt-data-file-select');
+          if (dataFileSelect && infoRes.file) {
+            dataFileSelect.innerHTML = `<option value="${infoRes.file}">${infoRes.file}</option>`;
+          }
+          
+          const dataFilesRes = await fetch('/api/data-files').then(r => r.json());
+          if (dataFileSelect && dataFilesRes.files && dataFilesRes.files.length > 0) {
+            const options = dataFilesRes.files.map(f => 
+              `<option value="${f.filename}" ${f.filename === infoRes.file ? 'selected' : ''}>${f.filename}</option>`
+            ).join('');
+            dataFileSelect.innerHTML = options;
+          }
+          
+          // Update data info
+          const infoEl = document.getElementById('data-info');
+          if (infoEl && infoRes.total_bars) {
+            infoEl.textContent = `${infoRes.total_bars.toLocaleString()} bars  |  ${infoRes.start_date} → ${infoRes.end_date}  |  ${infoRes.file}`;
+          }
+        } catch (e) {
+          console.error('[OPTIMIZE] Error loading data info:', e);
+        }
+      });
+      
+      // Load saved backtests for sidebar
+      renderSavedBacktestsList();
+      
+      // Wire up optimizer event handlers
+      document.getElementById('opt-run-btn')?.addEventListener('click', runOptimizer);
+      document.getElementById('opt-cancel-btn')?.addEventListener('click', () => {
+        fetch('/api/cancel-optimizer', { method: 'POST' }).catch(() => {});
+        if (_optProgressInterval) {
+          clearInterval(_optProgressInterval);
+          _optProgressInterval = null;
+        }
+        document.getElementById('opt-progress-section')?.classList.add('hidden');
+        document.getElementById('opt-run-btn').disabled = false;
+        document.getElementById('opt-run-btn').classList.remove('opacity-50');
+        document.getElementById('opt-cancel-btn').classList.add('hidden');
+      });
+      
+      document.getElementById('opt-method')?.addEventListener('change', (e) => {
+        const method = e.target.value;
+        const budgetSection = document.getElementById('opt-budget-section');
+        if (budgetSection) {
+          budgetSection.classList.toggle('hidden', method === 'grid');
+        }
+        updateSelectedCount();
+      });
+      
+      document.getElementById('opt-budget')?.addEventListener('input', () => {
+        updateSelectedCount();
+      });
+      
+      document.getElementById('opt-validation')?.addEventListener('change', (e) => {
+        const val = e.target.value;
+        document.getElementById('opt-wfa-params')?.classList.toggle('hidden', val !== 'wfa');
+        document.getElementById('opt-cpcv-params')?.classList.toggle('hidden', val !== 'cpcv');
+      });
+      
+      document.getElementById('opt-objective')?.addEventListener('change', (e) => {
+        const obj = e.target.value;
+        const dir = document.getElementById('opt-direction');
+        const customFormula = document.getElementById('opt-custom-formula-section');
+        if (dir && OBJECTIVE_DIRECTIONS[obj]) {
+          dir.value = OBJECTIVE_DIRECTIONS[obj];
+          dir.disabled = true;
+        } else if (dir) {
+          dir.disabled = false;
+        }
+        if (customFormula) {
+          customFormula.classList.toggle('hidden', obj !== 'custom');
+        }
+      });
+      
+      document.getElementById('opt-template-save-btn')?.addEventListener('click', saveOptimizerTemplate);
+      document.getElementById('opt-template-load-btn')?.addEventListener('click', loadOptimizerTemplate);
+      document.getElementById('opt-template-delete-btn')?.addEventListener('click', deleteOptimizerTemplate);
+      document.getElementById('opt-settings-load-btn')?.addEventListener('click', applySettingsToOptimizer);
+      
+      // Trigger initial UI updates
+      document.getElementById('opt-method')?.dispatchEvent(new Event('change'));
+      document.getElementById('opt-validation')?.dispatchEvent(new Event('change'));
+      document.getElementById('opt-objective')?.dispatchEvent(new Event('change'));
+      updateSelectedCount();
+    }
+
+    // ── Boot ──
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  </script>
+</body>
+</html>
