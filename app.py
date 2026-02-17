@@ -2041,9 +2041,30 @@ if static_dir.exists():
 
 
 # ═══════════════════════════════════════════════════════════
-# Run with: python app.py
+# Run: python app.py (development) | run_production.sh (production)
 # ═══════════════════════════════════════════════════════════
+
+def _get_run_config():
+    """Production vs development config from environment."""
+    env = os.environ.get("ENVIRONMENT", "development").lower()
+    is_production = env == "production"
+    return {
+        "host": os.environ.get("HOST", "0.0.0.0" if is_production else "127.0.0.1"),
+        "port": int(os.environ.get("PORT", "8000")),
+        "reload": os.environ.get("RELOAD", "false" if is_production else "true").lower() == "true",
+        "workers": int(os.environ.get("WORKERS", "1")),
+    }
+
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)
+    cfg = _get_run_config()
+    print(f"Starting {'production' if cfg['reload'] == False else 'development'} server on {cfg['host']}:{cfg['port']}")
+    workers = 1 if cfg["reload"] else max(1, cfg["workers"])
+    uvicorn.run(
+        "app:app",
+        host=cfg["host"],
+        port=cfg["port"],
+        reload=cfg["reload"],
+        workers=workers,
+    )
