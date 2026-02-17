@@ -247,6 +247,19 @@ async def downloads_page():
     return FileResponse(str(BASE_DIR / "static" / "downloads.html"))
 
 
+# Download links — change these URLs in the backend to point to your algo/data-loader files
+DOWNLOAD_LINKS = [
+    {"name": "Algorithm", "description": "Download the trading algorithm", "url": "#"},
+    {"name": "Data Loader", "description": "Download the data loader", "url": "#"},
+]
+
+
+@app.get("/api/download-links")
+async def get_download_links():
+    """Return download links for the algo and data loader. Configure URLs in DOWNLOAD_LINKS."""
+    return DOWNLOAD_LINKS
+
+
 @app.get("/settings")
 async def settings_page():
     return FileResponse(str(BASE_DIR / "static" / "settings.html"))

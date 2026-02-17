@@ -61,7 +61,10 @@
       <div class="max-w-6xl mx-auto p-8">
         <div class="bg-slate-900 border border-slate-800 p-6">
           <h2 class="text-xl font-semibold text-slate-100 mb-4">Downloads</h2>
-          <p class="text-slate-400">Downloads content will go here.</p>
+          <p class="text-slate-400 mb-6">Download the algorithm and data loader for BananaAlgo.</p>
+          <div id="download-links" class="space-y-4">
+            <!-- Fetched from /api/download-links -->
+          </div>
         </div>
       </div>
     </main>
@@ -78,6 +81,29 @@
         }
       } catch (e) {
         console.error('Error loading data info:', e);
+      }
+
+      // Load download links
+      try {
+        const linksRes = await fetch('/api/download-links');
+        const links = await linksRes.json();
+        const container = document.getElementById('download-links');
+        if (container) {
+          container.innerHTML = links.map(item => `
+            <a href="${item.url}" target="_blank" rel="noopener noreferrer"
+               class="block p-4 bg-slate-800/50 border border-slate-700 rounded-lg hover:bg-slate-800 hover:border-slate-600 transition-colors">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="font-medium text-slate-100">${item.name}</h3>
+                  <p class="text-sm text-slate-400 mt-0.5">${item.description}</p>
+                </div>
+                <span class="text-slate-400 text-sm">↓ Download</span>
+              </div>
+            </a>
+          `).join('');
+        }
+      } catch (e) {
+        console.error('Error loading download links:', e);
       }
     }
     if (document.readyState === 'loading') {
