@@ -1,0 +1,132 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""
+PyInstaller spec file for BananaAlgo
+"""
+
+import os
+from pathlib import Path
+
+block_cipher = None
+
+# Get base directory (where this spec file is located)
+# SPECPATH is provided by PyInstaller
+try:
+    base_dir = Path(SPECPATH).parent
+except NameError:
+    # Fallback if SPECPATH not available
+    import inspect
+    base_dir = Path(os.path.dirname(os.path.abspath(__file__)))
+
+# Collect all data files
+datas = [
+    (str(base_dir / 'static'), 'static'),
+    (str(base_dir / 'data'), 'data'),
+    (str(base_dir / 'app_icon.ico'), '.'),
+    (str(base_dir / 'set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png'), 'static'),
+    (str(base_dir / 'VERSION.txt'), '.'),
+]
+
+# Hidden imports (modules that PyInstaller might miss)
+hiddenimports = [
+    'uvicorn.lifespan.on',
+    'uvicorn.lifespan.off',
+    'uvicorn.protocols.http.auto',
+    'uvicorn.protocols.http.h11_impl',
+    'uvicorn.protocols.http.httptools_impl',
+    'uvicorn.protocols.websockets.auto',
+    'uvicorn.protocols.websockets.websockets_impl',
+    'uvicorn.loops.auto',
+    'uvicorn.loops.asyncio',
+    'uvicorn.logging',
+    'fastapi',
+    'fastapi.staticfiles',
+    'fastapi.responses',
+    'pydantic',
+    'pydantic.fields',
+    'pydantic.types',
+    'starlette',
+    'starlette.routing',
+    'starlette.responses',
+    'numba',
+    'numba.cuda',
+    'numba.cuda.cudadrv',
+    'numba.cuda.cudadrv.driver',
+    'numba.cuda.cudadrv.nvvm',
+    'numba.core',
+    'numba.core.types',
+    'numba.core.typing',
+    'numba.core.typing.templates',
+    'numba.np',
+    'numba.np.arraymath',
+    'numba.np.linalg',
+    'numpy',
+    'numpy.core',
+    'numpy.core._multiarray_umath',
+    'numpy.linalg',
+    'numpy.linalg.lapack_lite',
+    'numpy.linalg._umath_linalg',
+    'scipy',
+    'scipy.optimize',
+    'scipy.stats',
+    'sklearn',
+    'sklearn.ensemble',
+    'sklearn.gaussian_process',
+    'optuna',
+    'optuna.samplers',
+    'optuna.pruners',
+    'optuna.trial',
+    'cma',
+    'psutil',
+    'webview',
+    'webview.platforms',
+    'webview.platforms.winforms',
+    'webview.platforms.edgechromium',
+    'webview.platforms.cef',
+    'webview.platforms.gtk',
+    'webview.platforms.cocoa',
+    'webview.platforms.qt',
+]
+
+# Binaries (DLLs and shared libraries)
+binaries = []
+
+a = Analysis(
+    [str(base_dir / 'run_desktop_app.py')],
+    pathex=[str(base_dir)],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    [],
+    name='BananaAlgo',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=False,  # No console window
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=str(base_dir / 'app_icon.ico'),
+)

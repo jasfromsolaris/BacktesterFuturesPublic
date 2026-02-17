@@ -8,7 +8,8 @@
 // 3. Compile (F5)
 // 4. Apply to the SAME chart/instrument you backtested on (MNQ continuous)
 // 5. Run once — it writes all bars to the output file
-// 6. The file will be at: C:\Users\jazz0\Downloads\BacktesterFutures\NT_BarExport.txt
+// 6. The file will be saved to your Desktop as "NT_BarExport.txt"
+//    (You can move it to the BacktesterFutures/data/ folder)
 // ──────────────────────────────────────────────────────────
 
 #region Using declarations
@@ -23,7 +24,8 @@ namespace NinjaTrader.NinjaScript.Strategies
 {
     public class ExportBars : Strategy
     {
-        private string filePath = @"C:\Users\jazz0\Downloads\BacktesterFutures\NT_BarExport.txt";
+        // Use Desktop folder (works on any Windows machine)
+        private string filePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "NT_BarExport.txt");
         private StreamWriter writer;
 
         protected override void OnStateChange()

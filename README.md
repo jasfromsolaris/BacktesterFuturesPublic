@@ -1,4 +1,4 @@
-# BananaAlgo Backtester
+# BananaAlgo
 
 A high-performance futures trading strategy backtester with GPU acceleration support.
 

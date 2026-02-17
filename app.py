@@ -1,5 +1,5 @@
 """
-BananaAlgo Backtester — Web Application
+BananaAlgo — Web Application
 FastAPI backend serving backtest API + static dashboard.
 """
 import os
@@ -16,10 +16,12 @@ import asyncio
 import math
 import json
 import statistics as _stat
+import numpy as np
 from bisect import bisect_left
 from pathlib import Path
 from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+import threading
 from datetime import datetime
 
 from fastapi import FastAPI, Request
@@ -58,7 +60,7 @@ DATA_FILE = "NT_BarExport.txt"
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"  # Dedicated folder for data files
 
-app = FastAPI(title="BananaAlgo Backtester")
+app = FastAPI(title="BananaAlgo")
 
 # Thread pool for CPU-bound backtest work
 executor = ThreadPoolExecutor(max_workers=2)
@@ -67,6 +69,8 @@ executor = ThreadPoolExecutor(max_workers=2)
 bars = None
 bar_arrays = None   # Numba struct-of-arrays (converted once at startup)
 data_info = {}
+data_loading = False  # Track if data is still loading
+data_ready = False    # Track if data is ready
 
 # Last backtest state (for trade chart requests)
 last_indicators = None
@@ -98,64 +102,82 @@ optimizer_cancel_flag = False
 _optimizer_results_buffer = []  # Buffer to maintain top 20 during optimization
 
 
+def _load_data_background():
+    """Load data in background thread (non-blocking)."""
+    global bars, bar_arrays, data_info, data_loading, data_ready
+    
+    data_loading = True
+    data_ready = False
+    
+    try:
+        # Create data directory if it doesn't exist
+        DATA_DIR.mkdir(exist_ok=True)
+        
+        data_path = DATA_DIR / DATA_FILE
+        # Fallback to base directory for backward compatibility
+        if not data_path.exists():
+            data_path = BASE_DIR / DATA_FILE
+        print(f"Loading data from {data_path}...")
+        t0 = time.time()
+        bars = load_data(str(data_path))
+        elapsed = time.time() - t0
+        print(f"  Loaded {len(bars):,} bars in {elapsed:.1f}s")
+        if bars:
+            data_info = {
+                "total_bars": len(bars),
+                "start_date": bars[0].dt.strftime("%Y-%m-%d"),
+                "end_date": bars[-1].dt.strftime("%Y-%m-%d"),
+                "file": DATA_FILE,
+            }
+            # Convert to NumPy struct-of-arrays for Numba kernel
+            print("  Converting bar data to NumPy arrays...")
+            t1 = time.time()
+            bar_arrays = bars_to_arrays(bars)
+            print(f"  Converted in {time.time()-t1:.1f}s")
+            # Warmup Numba kernel (compiles on first call, cached after)
+            print("  Warming up Numba JIT kernel (first-time compile)...")
+            t2 = time.time()
+            warmup_kernel()
+            print(f"  Numba kernel ready in {time.time()-t2:.1f}s")
+            
+            # Warmup Monte Carlo Numba (JIT compile for MC objectives)
+            try:
+                from monte_carlo_numba import run_monte_carlo_fast
+                _ = run_monte_carlo_fast(
+                    {"2024-01-01": 100.0}, 100, 30, 365, 50000, 2500, 3000,
+                    52600, 50100, 1000, 1500, 0.4, 40, 150
+                )
+                print("  Monte Carlo Numba warmup done")
+            except Exception:
+                pass
+            
+            # Check GPU status
+            try:
+                gpu_info = get_gpu_info()
+                if gpu_info.get("available") and gpu_info.get("compatible"):
+                    mem_gb = gpu_info.get('total_memory_mb', 0) // 1024
+                    print(f"  GPU: {gpu_info.get('device_name')} ({mem_gb} GB VRAM)")
+                elif gpu_info.get("compatibility_reason"):
+                    print(f"  GPU: {gpu_info.get('compatibility_reason')}")
+            except:
+                pass  # GPU check failed, continue anyway
+        
+        print(f"  Range: {data_info.get('start_date')} -> {data_info.get('end_date')}")
+        print("  Ready.")
+        data_ready = True
+    except Exception as e:
+        print(f"  Error loading data: {e}")
+    finally:
+        data_loading = False
+
+
 @app.on_event("startup")
 async def startup():
-    global bars, bar_arrays, data_info
-    
-    # Create data directory if it doesn't exist
-    DATA_DIR.mkdir(exist_ok=True)
-    
-    data_path = DATA_DIR / DATA_FILE
-    # Fallback to base directory for backward compatibility
-    if not data_path.exists():
-        data_path = BASE_DIR / DATA_FILE
-    print(f"Loading data from {data_path}...")
-    t0 = time.time()
-    bars = load_data(str(data_path))
-    elapsed = time.time() - t0
-    print(f"  Loaded {len(bars):,} bars in {elapsed:.1f}s")
-    if bars:
-        data_info = {
-            "total_bars": len(bars),
-            "start_date": bars[0].dt.strftime("%Y-%m-%d"),
-            "end_date": bars[-1].dt.strftime("%Y-%m-%d"),
-            "file": DATA_FILE,
-        }
-        # Convert to NumPy struct-of-arrays for Numba kernel
-        print("  Converting bar data to NumPy arrays...")
-        t1 = time.time()
-        bar_arrays = bars_to_arrays(bars)
-        print(f"  Converted in {time.time()-t1:.1f}s")
-        # Warmup Numba kernel (compiles on first call, cached after)
-        print("  Warming up Numba JIT kernel (first-time compile)...")
-        t2 = time.time()
-        warmup_kernel()
-        print(f"  Numba kernel ready in {time.time()-t2:.1f}s")
-        
-        # Warmup Monte Carlo Numba (JIT compile for MC objectives)
-        try:
-            from monte_carlo_numba import run_monte_carlo_fast
-            _ = run_monte_carlo_fast(
-                {"2024-01-01": 100.0}, 100, 30, 365, 50000, 2500, 3000,
-                52600, 50100, 1000, 1500, 0.4, 40, 150
-            )
-            print("  Monte Carlo Numba warmup done")
-        except Exception:
-            pass
-        
-        # Check GPU status
-        try:
-            gpu_info = get_gpu_info()
-            if gpu_info.get("available") and gpu_info.get("compatible"):
-                mem_gb = gpu_info.get('total_memory_mb', 0) // 1024
-                print(f"  GPU: {gpu_info.get('device_name')} ({mem_gb} GB VRAM)")
-            elif gpu_info.get("compatibility_reason"):
-                print(f"  GPU: {gpu_info.get('compatibility_reason')}")
-        except:
-            pass  # GPU check failed, continue anyway
-    
-    print(f"  Range: {data_info.get('start_date')} -> {data_info.get('end_date')}")
-    print("  Ready.")
+    """Start server immediately, load data in background."""
+    # Start data loading in background thread (non-blocking)
+    loading_thread = threading.Thread(target=_load_data_background, daemon=True)
+    loading_thread.start()
+    print("Server started. Loading data in background...")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -232,8 +254,20 @@ async def settings_page():
 
 @app.get("/api/info")
 async def get_info():
-    """Return data file info."""
-    return data_info
+    """Return data file info, including loading status."""
+    info = dict(data_info) if data_info else {}
+    info["loading"] = data_loading
+    info["ready"] = data_ready
+    return info
+
+@app.get("/api/loading-status")
+async def get_loading_status():
+    """Return current loading status."""
+    return {
+        "loading": data_loading,
+        "ready": data_ready,
+        "has_data": bars is not None,
+    }
 
 
 @app.get("/api/defaults")
@@ -250,6 +284,18 @@ async def get_defaults():
 
 @app.post("/api/backtest")
 async def api_backtest(request: Request):
+    # Wait for data to be ready if still loading
+    if data_loading and not data_ready:
+        # Wait up to 60 seconds for data to load
+        for _ in range(600):
+            await asyncio.sleep(0.1)
+            if data_ready or not data_loading:
+                break
+        if not data_ready:
+            return JSONResponse(status_code=503, content={"error": "Data is still loading. Please wait..."})
+    
+    if bars is None:
+        return JSONResponse(status_code=503, content={"error": "Data not loaded yet. Please wait..."})
     """Run a backtest with the given parameters."""
     body = await request.json()
 
@@ -1790,6 +1836,54 @@ async def get_system_info():
 
 
 # ═══════════════════════════════════════════════════════════
+# Auto-update endpoints
+# ═══════════════════════════════════════════════════════════
+
+@app.get("/api/update-status")
+async def get_update_status():
+    """Check for available updates."""
+    try:
+        from updater import get_update_info
+        info = get_update_info()
+        return info
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e), "current_version": "unknown"})
+
+
+@app.post("/api/apply-update")
+async def apply_update():
+    """Apply available updates from GitHub."""
+    try:
+        from updater import check_for_updates, apply_updates
+        
+        # Check if update is available
+        has_update, local, remote, error = check_for_updates()
+        
+        if error:
+            return JSONResponse(status_code=500, content={"error": error, "success": False})
+        
+        if not has_update:
+            return {"success": True, "message": "Already up to date", "updated": False}
+        
+        # Apply updates
+        success, message, new_commit = apply_updates()
+        
+        if success:
+            return {
+                "success": True,
+                "message": message,
+                "updated": True,
+                "old_version": local,
+                "new_version": new_commit
+            }
+        else:
+            return JSONResponse(status_code=500, content={"error": message, "success": False})
+            
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e), "success": False})
+
+
+# ═══════════════════════════════════════════════════════════
 # Optimizer endpoint
 # ═══════════════════════════════════════════════════════════
 
@@ -1824,8 +1918,49 @@ async def api_optimize(request: Request):
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_indicator_cache, _opt_vwap_cache, _opt_result_cache
 
+    # ── Progress callback setup (early so we can log initialization) ──
+    t0 = time.time()
+    _optimizer_results_buffer.clear()
+
+    def add_log(message, level="info"):
+        """Add a log message to optimizer_progress."""
+        try:
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            log_entry = {
+                "time": timestamp,
+                "level": level,  # "info", "success", "warning", "error"
+                "message": message
+            }
+            # Ensure logs list exists
+            if "logs" not in optimizer_progress:
+                optimizer_progress["logs"] = []
+            optimizer_progress["logs"].append(log_entry)
+            # Keep only last 100 logs
+            if len(optimizer_progress["logs"]) > 100:
+                optimizer_progress["logs"] = optimizer_progress["logs"][-100:]
+            # Also print to console for debugging
+            print(f"[OPTIMIZER {level.upper()}] {timestamp} {message}")
+        except Exception as e:
+            # If logging fails, at least print to console
+            print(f"[OPTIMIZER LOG ERROR] {message}: {e}")
+
+    # Reset progress and set status early so frontend can start polling
+    optimizer_cancel_flag = False
+    optimizer_progress.update({
+        "status": "running", "method": "initializing",
+        "evals_done": 0, "evals_total": 0,
+        "best_score": None, "best_params": None,
+        "elapsed_sec": 0,
+        "top_results": [],
+        "logs": [],
+    })
+    
+    # Log immediately that we received the request
+    add_log("Optimization request received", "info")
+
     try:
         body = await request.json()
+        add_log("Request body parsed successfully", "info")
         method      = body.get("method", "grid")
         budget      = body.get("budget", 200)
         objective   = body.get("objective", "profit_factor")
@@ -1853,30 +1988,6 @@ async def api_optimize(request: Request):
         if not opt_params:
             return JSONResponse(status_code=400, content={"error": "No parameters to optimize."})
 
-        # ── Progress callback setup (early so we can log initialization) ──
-        t0 = time.time()
-        _optimizer_results_buffer.clear()
-
-        def add_log(message, level="info"):
-            """Add a log message to optimizer_progress."""
-            try:
-                timestamp = datetime.now().strftime("%H:%M:%S")
-                log_entry = {
-                    "time": timestamp,
-                    "level": level,  # "info", "success", "warning", "error"
-                    "message": message
-                }
-                # Ensure logs list exists
-                if "logs" not in optimizer_progress:
-                    optimizer_progress["logs"] = []
-                optimizer_progress["logs"].append(log_entry)
-                # Keep only last 100 logs
-                if len(optimizer_progress["logs"]) > 100:
-                    optimizer_progress["logs"] = optimizer_progress["logs"][-100:]
-            except Exception as e:
-                # If logging fails, at least print to console
-                print(f"[OPTIMIZER LOG ERROR] {message}: {e}")
-
         def on_progress(done, total):
             optimizer_progress["evals_done"]  = done
             optimizer_progress["evals_total"] = total if total > 0 else done  # For infinite mode
@@ -1902,19 +2013,15 @@ async def api_optimize(request: Request):
         def is_cancelled():
             return optimizer_cancel_flag
 
-        # Reset progress and set status early so frontend can start polling
-        optimizer_cancel_flag = False
-        optimizer_progress.update({
-            "status": "running", "method": method,
-            "evals_done": 0, "evals_total": budget,
-            "best_score": None, "best_params": None,
-            "elapsed_sec": 0,
-            "top_results": [],
-            "logs": [],
-        })
+        # Update method in progress now that we know it
+        optimizer_progress["method"] = method
+        optimizer_progress["evals_total"] = budget
         
         # ── Log initialization steps ──
-        add_log("Initializing optimization...", "info")
+        add_log("=" * 50, "info")
+        add_log("OPTIMIZATION INITIALIZATION STARTED", "info")
+        add_log("=" * 50, "info")
+        add_log(f"Received optimization request at {datetime.now().strftime('%H:%M:%S')}", "info")
         
         # Objective label lookup
         objective_labels = {
@@ -1930,13 +2037,25 @@ async def api_optimize(request: Request):
             "mc_cost_efficiency": "Cost to First Payout", "custom": "Custom Formula",
         }
         
-        add_log(f"Method: {method.upper()}, Objective: {objective_labels.get(objective, objective)}, Direction: {direction}", "info")
+        add_log(f"Configuration: Method={method.upper()}, Objective={objective_labels.get(objective, objective)}, Direction={direction}", "info")
+        add_log(f"Budget: {budget:,} evaluations", "info")
         add_log(f"Parameters to optimize: {len(opt_params)}", "info")
+        for i, param in enumerate(opt_params, 1):
+            param_type = param.get('type', 'unknown')
+            param_min = param.get('min', 'N/A')
+            param_max = param.get('max', 'N/A')
+            param_step = param.get('step', 'N/A')
+            add_log(f"  [{i}] {param.get('name', 'unknown')}: {param_type} range [{param_min}, {param_max}] step {param_step}", "info")
 
         # Build ParamSpace
-        add_log("Building parameter space...", "info")
-        space = ParamSpace(opt_params)
-        param_names = space.names
+        add_log("Building parameter space from definitions...", "info")
+        try:
+            space = ParamSpace(opt_params)
+            param_names = space.names
+            add_log(f"Parameter space built successfully: {len(param_names)} dimensions", "success")
+        except Exception as e:
+            add_log(f"ERROR building parameter space: {e}", "error")
+            raise
 
         # For grid search, cap total combos
         if method == "grid":
@@ -1960,26 +2079,41 @@ async def api_optimize(request: Request):
             add_log(f"Monte Carlo simulation enabled: {mc_sims:,} simulations per evaluation", "info")
 
         # ── Load data file if specified, otherwise use global bars ──
+        add_log("Preparing data for optimization...", "info")
         opt_bars = bars
         opt_bar_arrays_local = bar_arrays
         if data_file:
-            add_log(f"Loading custom data file: {data_file}...", "info")
+            add_log(f"Custom data file requested: {data_file}", "info")
             # Try data directory first, then fallback to base directory
             data_path = DATA_DIR / data_file
             if not data_path.exists():
+                add_log(f"  Not found in data/ directory, trying base directory...", "info")
                 data_path = BASE_DIR / data_file
             if not data_path.exists():
+                add_log(f"ERROR: Data file not found: {data_file}", "error")
                 return JSONResponse(status_code=400, content={"error": f"Data file not found: {data_file}"})
+            add_log(f"  Found at: {data_path}", "info")
+            add_log(f"  Loading data file...", "info")
             opt_bars = load_data(str(data_path))
             if not opt_bars:
+                add_log(f"ERROR: Failed to load data from {data_file}", "error")
                 return JSONResponse(status_code=400, content={"error": f"Failed to load data from {data_file}"})
-            add_log(f"Loaded {len(opt_bars):,} bars from {data_file}", "success")
-            # Convert to arrays for optimizer
+            add_log(f"  Loaded {len(opt_bars):,} bars from {data_file}", "success")
+            add_log(f"  Converting to arrays for optimizer...", "info")
             opt_bar_arrays_local = bars_to_arrays(opt_bars)
+            add_log(f"  Data arrays prepared", "success")
         else:
+            if opt_bars is None:
+                add_log("ERROR: No data loaded and no data file specified", "error")
+                return JSONResponse(status_code=400, content={"error": "No data available. Please load data first."})
             add_log(f"Using default data: {len(opt_bars):,} bars", "info")
+            if opt_bar_arrays_local is None:
+                add_log("  Converting to arrays...", "info")
+                opt_bar_arrays_local = bars_to_arrays(opt_bars)
+                add_log("  Data arrays prepared", "success")
 
         # ── Set module-level optimizer state (used by top-level evaluate_combo) ──
+        add_log("Setting up optimizer state variables...", "info")
         _opt_bar_arrays = opt_bar_arrays_local
         _opt_bars = opt_bars
         _opt_base_params = base_params
@@ -1995,23 +2129,31 @@ async def api_optimize(request: Request):
         _opt_cpcv_test = cpcv_test
         _opt_cpcv_purge = cpcv_purge
         _opt_cpcv_embargo = cpcv_embargo
+        add_log("  State variables initialized", "success")
 
         # Reset caches for fresh optimization run
-        add_log("Clearing caches for fresh run...", "info")
+        add_log("Clearing caches for fresh optimization run...", "info")
+        cache_size_before = len(_opt_indicator_cache)
+        result_cache_size_before = len(_opt_result_cache)
         _opt_indicator_cache.clear()
         _opt_result_cache.clear()
+        add_log(f"  Cleared {cache_size_before} indicator cache entries, {result_cache_size_before} result cache entries", "info")
         
         # Pre-warm indicator cache with base params (aggressive caching)
+        add_log("Pre-warming indicator cache with base parameters...", "info")
         try:
             base_ind_key = _get_indicator_key(base_params)
             if base_ind_key not in _opt_indicator_cache:
+                add_log("  Computing indicators for base parameters...", "info")
                 sp = StrategyParams(**base_params)
                 ind = compute_indicators(opt_bars, sp)
                 ind_arrays = indicators_to_arrays(ind)
                 _opt_indicator_cache[base_ind_key] = (ind, ind_arrays)
-                add_log("Pre-warmed indicator cache for base params", "info")
-        except Exception:
-            pass
+                add_log("  Base parameters cached successfully", "success")
+            else:
+                add_log("  Base parameters already in cache", "info")
+        except Exception as e:
+            add_log(f"  WARNING: Failed to pre-warm cache: {e}", "warning")
         
         # Validation setup
         if validation != "none":
@@ -2028,31 +2170,46 @@ async def api_optimize(request: Request):
         
         # GPU mode: use GPU batch processing if available
         if gpu_mode:
-            add_log("Checking GPU availability...", "info")
+            add_log("GPU mode requested - checking GPU availability...", "info")
             try:
+                gpu_info = get_gpu_info()
+                add_log(f"  GPU Info: {gpu_info.get('name', 'Unknown')}", "info")
                 use_gpu = is_gpu_available()
                 if use_gpu:
-                    add_log("GPU detected and available", "success")
+                    total_mb = gpu_info.get("total_memory_mb", 0)
+                    add_log(f"  GPU detected: {gpu_info.get('name', 'Unknown')} ({total_mb} MB VRAM)", "success")
                 else:
-                    add_log("GPU not available, falling back to CPU", "info")
+                    add_log("  GPU not available, falling back to CPU", "info")
+                    use_gpu = False
             except Exception as e:
-                add_log(f"GPU check failed: {e}", "warning")
+                add_log(f"  GPU check failed: {e}", "warning")
                 use_gpu = False
+        else:
+            add_log("GPU mode not requested - using CPU", "info")
+            use_gpu = False
         
-        add_log(f"Starting {method} optimization with budget of {budget:,} evaluations", "info")
+        add_log(f"Preparing to start {method.upper()} optimization with budget of {budget:,} evaluations", "info")
         if use_gpu:
             # For GPU mode, use a single worker (GPU handles parallelism)
             n_opt_workers = 1
             add_log("GPU acceleration enabled - using batch processing", "success")
             # Create GPU batch evaluator wrapper
-            add_log("Setting up GPU batch evaluator...", "info")
-            eval_fn = create_gpu_batch_evaluator(space, on_progress, is_cancelled)
-            add_log("GPU batch evaluator ready", "success")
+            add_log("Setting up GPU batch evaluator wrapper...", "info")
+            try:
+                eval_fn = create_gpu_batch_evaluator(space, on_progress, is_cancelled)
+                add_log("GPU batch evaluator wrapper created successfully", "success")
+            except Exception as e:
+                add_log(f"ERROR creating GPU batch evaluator: {e}", "error")
+                add_log("Falling back to CPU evaluation", "warning")
+                use_gpu = False
+                n_cpu = os.cpu_count() or 1
+                n_opt_workers = max(1, n_cpu - 1)
+                eval_fn = evaluate_combo
         else:
             # CPU mode: use all available CPU cores (leave 1 for the main thread)
             n_cpu = os.cpu_count() or 1
             n_opt_workers = max(1, n_cpu - 1)
-            add_log(f"CPU mode with {n_opt_workers} worker(s)", "info")
+            add_log(f"CPU mode: {n_cpu} CPU cores detected, using {n_opt_workers} worker thread(s)", "info")
             eval_fn = evaluate_combo
 
         # Capture use_gpu in closure for _run function
@@ -2060,13 +2217,17 @@ async def api_optimize(request: Request):
         eval_fn_ref = eval_fn
 
         def _run():
-            add_log("Optimization loop started", "info")
+            add_log("=" * 50, "info")
+            add_log("OPTIMIZATION LOOP STARTED", "info")
+            add_log("=" * 50, "info")
+            add_log(f"Background thread started at {datetime.now().strftime('%H:%M:%S')}", "info")
             executor = None
             use_processes = (
                 not use_gpu_flag
                 and n_opt_workers > 1
                 and os.environ.get("USE_PROCESS_POOL", "").lower() in ("1", "true", "yes")
             )
+            add_log(f"Execution mode: {'ProcessPool' if use_processes else 'ThreadPool' if n_opt_workers > 1 else 'Single-threaded'}", "info")
             if use_processes:
                 try:
                     init_data = {
@@ -2086,19 +2247,27 @@ async def api_optimize(request: Request):
                         "cpcv_purge": cpcv_purge,
                         "cpcv_embargo": cpcv_embargo,
                     }
-                    add_log("Using ProcessPoolExecutor (bypass GIL)", "info")
-                    with ProcessPoolExecutor(
-                        max_workers=n_opt_workers,
-                        initializer=_optimizer_process_pool_init,
-                        initargs=(init_data,),
-                    ) as pool:
-                        results = run_optimization(
-                            method, space, eval_fn_ref,
-                            budget=budget, maximize=maximize,
-                            progress_cb=on_progress, cancel_fn=is_cancelled,
-                            n_workers=n_opt_workers,
-                            executor=pool,
-                        )
+                    add_log(f"Initializing ProcessPoolExecutor with {n_opt_workers} worker processes...", "info")
+                    add_log("  This may take a few seconds to spawn processes...", "info")
+                    try:
+                        with ProcessPoolExecutor(
+                            max_workers=n_opt_workers,
+                            initializer=_optimizer_process_pool_init,
+                            initargs=(init_data,),
+                        ) as pool:
+                            add_log("  ProcessPoolExecutor initialized successfully", "success")
+                            add_log(f"  Calling run_optimization({method}, budget={budget})...", "info")
+                            results = run_optimization(
+                                method, space, eval_fn_ref,
+                                budget=budget, maximize=maximize,
+                                progress_cb=on_progress, cancel_fn=is_cancelled,
+                                n_workers=n_opt_workers,
+                                executor=pool,
+                            )
+                            add_log(f"  run_optimization completed, returned {len(results) if results else 0} results", "success")
+                    except Exception as e:
+                        add_log(f"  ERROR in ProcessPoolExecutor: {e}", "error")
+                        raise
                     # Flush any remaining GPU batch if using GPU mode
                     if use_gpu_flag and hasattr(eval_fn_ref, 'flush'):
                         add_log("Flushing remaining GPU batch...", "info")
@@ -2115,12 +2284,19 @@ async def api_optimize(request: Request):
                     )
                     return results
             else:
-                results = run_optimization(
-                    method, space, eval_fn_ref,
-                    budget=budget, maximize=maximize,
-                    progress_cb=on_progress, cancel_fn=is_cancelled,
-                    n_workers=n_opt_workers,
-                )
+                add_log(f"Using ThreadPoolExecutor with {n_opt_workers} worker thread(s)", "info")
+                add_log(f"  Calling run_optimization({method}, budget={budget})...", "info")
+                try:
+                    results = run_optimization(
+                        method, space, eval_fn_ref,
+                        budget=budget, maximize=maximize,
+                        progress_cb=on_progress, cancel_fn=is_cancelled,
+                        n_workers=n_opt_workers,
+                    )
+                    add_log(f"  run_optimization completed, returned {len(results) if results else 0} results", "success")
+                except Exception as e:
+                    add_log(f"  ERROR in run_optimization: {e}", "error")
+                    raise
             # Flush any remaining GPU batch if using GPU mode
             if use_gpu_flag and hasattr(eval_fn_ref, 'flush'):
                 add_log("Flushing remaining GPU batch...", "info")
@@ -2128,9 +2304,21 @@ async def api_optimize(request: Request):
                 add_log("GPU batch flushed", "success")
             return results
 
-        add_log("Launching optimization in background thread...", "info")
-        loop = asyncio.get_event_loop()
-        results = await loop.run_in_executor(None, _run)
+        add_log("=" * 50, "info")
+        add_log("LAUNCHING OPTIMIZATION IN BACKGROUND THREAD", "info")
+        add_log("=" * 50, "info")
+        add_log("Submitting optimization task to thread pool executor...", "info")
+        try:
+            loop = asyncio.get_event_loop()
+            add_log("  Event loop obtained, submitting _run() function...", "info")
+            results = await loop.run_in_executor(None, _run)
+            add_log("  Background thread completed successfully", "success")
+        except Exception as e:
+            add_log(f"  ERROR in background thread: {e}", "error")
+            add_log(f"  Exception type: {type(e).__name__}", "error")
+            import traceback
+            add_log(f"  Traceback: {traceback.format_exc()}", "error")
+            raise
 
         # Update progress to done
         optimizer_progress["status"] = "cancelled" if optimizer_cancel_flag else "done"

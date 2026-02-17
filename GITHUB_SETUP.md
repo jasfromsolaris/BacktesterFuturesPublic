@@ -10,7 +10,7 @@
 Run these commands (replace YOUR_USERNAME and YOUR_REPO_NAME):
 
 ```bash
-cd C:\Users\jazz0\Downloads\BacktesterFutures
+cd /path/to/BacktesterFutures
 
 # Add remote (replace with your actual repo URL)
 git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git

@@ -5,3 +5,4 @@ psutil==5.9.8
 pywebview==5.1
 numpy>=1.20
 numba>=0.56
+pyinstaller>=6.0

@@ -5,7 +5,7 @@
   <link rel="stylesheet" href="/static/theme.css">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Settings - BananaAlgo Backtester</title>
+  <title>Settings - BananaAlgo</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="/static/theme.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -37,8 +37,8 @@
   <!-- ═══ Header ═══ -->
   <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
     <div class="flex items-center gap-3">
-      <span class="text-xl">&#127820;</span>
-      <h1 class="text-lg font-semibold tracking-tight">BananaAlgo Backtester</h1>
+      <img src="/static/set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png" alt="BananaAlgo" class="h-6 w-6 object-contain">
+      <h1 class="text-lg font-semibold tracking-tight">BananaAlgo</h1>
     </div>
     <div id="data-info" class="text-xs text-slate-500"></div>
   </header>
@@ -173,6 +173,39 @@
             <h3 class="text-sm font-semibold text-slate-300 mb-3">GPU</h3>
             <div id="gpu-info" class="text-sm">
               <div class="text-slate-400">Loading GPU information...</div>
+            </div>
+          </div>
+        </div>
+        
+        <!-- Auto-Update Section -->
+        <div class="bg-slate-900 border border-slate-800 p-6">
+          <h2 class="text-xl font-semibold text-slate-100 mb-4">Auto-Update</h2>
+          
+          <div class="space-y-4">
+            <!-- Version Info -->
+            <div>
+              <h3 class="text-sm font-semibold text-slate-300 mb-2">Current Version</h3>
+              <div class="flex items-center gap-3">
+                <div id="current-version" class="text-slate-200 font-mono text-sm">Loading...</div>
+                <button id="check-update-btn" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm rounded transition-colors">
+                  Check for Updates
+                </button>
+              </div>
+            </div>
+            
+            <!-- Update Status -->
+            <div id="update-status" class="hidden">
+              <div class="p-4 rounded border" id="update-status-content">
+                <!-- Status will be populated here -->
+              </div>
+            </div>
+            
+            <!-- Update Info -->
+            <div class="text-xs text-slate-500 space-y-1">
+              <p>• Updates are checked automatically on startup</p>
+              <p>• Updates are applied automatically when available</p>
+              <p>• Restart the app after updates to use the new version</p>
+              <p class="text-yellow-500 mt-2">• Private repo: Ensure git credentials are configured (see SETUP_GIT_AUTH.md)</p>
             </div>
           </div>
         </div>
@@ -401,6 +434,179 @@
       });
     }
 
+    // ── Update Management ──
+    async function loadUpdateStatus() {
+      try {
+        const res = await fetch('/api/update-status');
+        const data = await res.json();
+        
+        const versionEl = document.getElementById('current-version');
+        if (versionEl) {
+          versionEl.textContent = data.current_version || 'unknown';
+        }
+        
+        return data;
+      } catch (e) {
+        console.error('Error loading update status:', e);
+        const versionEl = document.getElementById('current-version');
+        if (versionEl) {
+          versionEl.textContent = 'Error loading version';
+        }
+        return null;
+      }
+    }
+
+    async function checkForUpdates() {
+      const btn = document.getElementById('check-update-btn');
+      const statusEl = document.getElementById('update-status');
+      const statusContent = document.getElementById('update-status-content');
+      
+      if (!btn || !statusEl || !statusContent) return;
+      
+      // Disable button and show loading
+      btn.disabled = true;
+      btn.textContent = 'Checking...';
+      statusEl.classList.remove('hidden');
+      statusContent.innerHTML = '<div class="text-slate-400">Checking for updates...</div>';
+      
+      try {
+        const data = await loadUpdateStatus();
+        
+        if (!data) {
+          statusContent.innerHTML = `
+            <div class="text-red-400">Error checking for updates. Please try again later.</div>
+          `;
+          btn.disabled = false;
+          btn.textContent = 'Check for Updates';
+          return;
+        }
+        
+        if (data.has_update) {
+          statusContent.innerHTML = `
+            <div class="space-y-3">
+              <div class="flex items-center gap-2">
+                <span class="text-green-400 font-semibold">Update Available!</span>
+              </div>
+              <div class="text-sm text-slate-300 space-y-1">
+                <div>Current: <span class="font-mono text-slate-400">${data.current_version}</span></div>
+                <div>Latest: <span class="font-mono text-green-400">${data.remote_commit}</span></div>
+              </div>
+              <button id="apply-update-btn" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm rounded transition-colors">
+                Apply Update Now
+              </button>
+            </div>
+          `;
+          statusEl.classList.add('border-green-800', 'bg-green-900/10');
+          
+          // Add apply update handler
+          const applyBtn = document.getElementById('apply-update-btn');
+          if (applyBtn) {
+            applyBtn.addEventListener('click', applyUpdate);
+          }
+        } else {
+          statusContent.innerHTML = `
+            <div class="space-y-2">
+              <div class="text-green-400 font-semibold">✓ Up to date</div>
+              <div class="text-sm text-slate-400">You're running the latest version (${data.current_version})</div>
+            </div>
+          `;
+          statusEl.classList.add('border-green-800', 'bg-green-900/10');
+        }
+        
+        if (data.error) {
+          const isAuthError = data.error.toLowerCase().includes('authentication') || 
+                             data.error.toLowerCase().includes('permission') ||
+                             data.error.toLowerCase().includes('not accessible');
+          
+          statusContent.innerHTML = `
+            <div class="space-y-2">
+              <div class="text-yellow-400 font-semibold">⚠ ${isAuthError ? 'Authentication Required' : 'Warning'}</div>
+              <div class="text-sm text-slate-300">${data.error}</div>
+              ${isAuthError ? `
+                <div class="text-xs text-slate-400 mt-2 p-2 bg-slate-800 rounded">
+                  <strong>Private repo detected.</strong> Configure git credentials:
+                  <ul class="list-disc list-inside mt-1 space-y-1">
+                    <li>Use a GitHub Personal Access Token (not password)</li>
+                    <li>See SETUP_GIT_AUTH.md for instructions</li>
+                    <li>Run <code class="bg-slate-900 px-1 rounded">git fetch origin</code> manually to set up credentials</li>
+                  </ul>
+                </div>
+              ` : ''}
+            </div>
+          `;
+          statusEl.classList.add('border-yellow-800', 'bg-yellow-900/10');
+        }
+        
+      } catch (e) {
+        statusContent.innerHTML = `
+          <div class="text-red-400">Error: ${e.message}</div>
+        `;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Check for Updates';
+      }
+    }
+
+    async function applyUpdate() {
+      const applyBtn = document.getElementById('apply-update-btn');
+      const statusContent = document.getElementById('update-status-content');
+      
+      if (!applyBtn || !statusContent) return;
+      
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Applying...';
+      
+      try {
+        const res = await fetch('/api/apply-update', {
+          method: 'POST',
+        });
+        
+        const data = await res.json();
+        
+        if (data.success && data.updated) {
+          statusContent.innerHTML = `
+            <div class="space-y-3">
+              <div class="text-green-400 font-semibold">✓ Update Applied Successfully!</div>
+              <div class="text-sm text-slate-300 space-y-1">
+                <div>Old version: <span class="font-mono text-slate-400">${data.old_version}</span></div>
+                <div>New version: <span class="font-mono text-green-400">${data.new_version}</span></div>
+              </div>
+              <div class="text-sm text-yellow-400 bg-yellow-900/20 border border-yellow-800 p-3 rounded">
+                ⚠ Please restart the application to use the new version.
+              </div>
+            </div>
+          `;
+        } else if (data.success && !data.updated) {
+          statusContent.innerHTML = `
+            <div class="text-green-400">${data.message}</div>
+          `;
+        } else {
+          statusContent.innerHTML = `
+            <div class="text-red-400">Error: ${data.error || 'Failed to apply update'}</div>
+          `;
+          applyBtn.disabled = false;
+          applyBtn.textContent = 'Apply Update Now';
+        }
+      } catch (e) {
+        statusContent.innerHTML = `
+          <div class="text-red-400">Error: ${e.message}</div>
+        `;
+        applyBtn.disabled = false;
+        applyBtn.textContent = 'Apply Update Now';
+      }
+    }
+
+    function initUpdateSection() {
+      // Load initial version
+      loadUpdateStatus();
+      
+      // Add check button handler
+      const checkBtn = document.getElementById('check-update-btn');
+      if (checkBtn) {
+        checkBtn.addEventListener('click', checkForUpdates);
+      }
+    }
+
     // ── Initialize ──
     async function init() {
       // Load data info in header (non-blocking)
@@ -428,6 +634,7 @@
       });
 
       initThemeSelector();
+      initUpdateSection();
     }
 
     // ── Saved Backtests Management ──

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""
+Build script to create a standalone executable for BananaAlgo.
+"""
+import os
+import sys
+import shutil
+import subprocess
+from pathlib import Path
+
+BASE_DIR = Path(__file__).parent
+BUILD_DIR = BASE_DIR / "build"
+DIST_DIR = BASE_DIR / "dist"
+SPEC_FILE = BASE_DIR / "backtester.spec"
+
+def clean_build():
+    """Clean previous build artifacts."""
+    print("Cleaning previous build...")
+    for dir_path in [BUILD_DIR, DIST_DIR]:
+        if dir_path.exists():
+            shutil.rmtree(dir_path)
+            print(f"  Removed {dir_path}")
+    
+    if SPEC_FILE.exists():
+        # Keep spec file, just clean build artifacts
+        pass
+
+def build_executable():
+    """Build the executable using PyInstaller."""
+    print("\nBuilding executable...")
+    print("This may take several minutes...")
+    
+    # Run PyInstaller
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--clean",
+        "--noconfirm",
+        str(SPEC_FILE)
+    ]
+    
+    result = subprocess.run(cmd, cwd=BASE_DIR)
+    
+    if result.returncode != 0:
+        print("ERROR: Build failed!")
+        return False
+    
+    print("\n✓ Build completed successfully!")
+    return True
+
+def verify_build():
+    """Verify the build output."""
+    exe_name = "BananaAlgo.exe" if sys.platform == 'win32' else "BananaAlgo"
+    exe_path = DIST_DIR / exe_name
+    
+    if not exe_path.exists():
+        print(f"ERROR: Executable not found at {exe_path}")
+        return False
+    
+    print(f"\n✓ Executable created: {exe_path}")
+    print(f"  Size: {exe_path.stat().st_size / (1024*1024):.1f} MB")
+    return True
+
+def main():
+    print("=" * 60)
+    print("BananaAlgo - Build Script")
+    print("=" * 60)
+    
+    # Check if PyInstaller is installed
+    try:
+        import PyInstaller
+    except ImportError:
+        print("ERROR: PyInstaller not installed!")
+        print("Install it with: pip install pyinstaller")
+        sys.exit(1)
+    
+    # Clean previous builds
+    clean_build()
+    
+    # Build executable
+    if not build_executable():
+        sys.exit(1)
+    
+    # Verify build
+    if not verify_build():
+        sys.exit(1)
+    
+    print("\n" + "=" * 60)
+    print("Build complete! Executable is in the 'dist' folder.")
+    print("=" * 60)
+
+if __name__ == "__main__":
+    main()
