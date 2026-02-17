@@ -35,7 +35,15 @@ pip install -r requirements.txt
 
 4. Run the application:
 
-**Development (localhost only, auto-reload):**
+**Desktop App (standalone window, no browser):**
+```bash
+python run_desktop_app.py
+```
+Opens a native window with the app. No browser tabs or address bar.
+
+*On Linux, you may need:* `sudo apt install python3-gi gir1.2-webkit2-4.1` (or `webkit2gtk`)
+
+**Development (localhost in browser, auto-reload):**
 ```bash
 python app.py
 ```
