@@ -52,6 +52,12 @@ from backtester_numba import (
     is_gpu_available, get_gpu_info, run_gpu_batch_backtest,
 )
 
+# ── Import VIX data for optimizer VIX-adaptation ──
+from vix_data import (
+    load_vix_for_date_range,
+    compute_vix_stratified_metrics,
+)
+
 # ═══════════════════════════════════════════════════════════
 # App setup
 # ═══════════════════════════════════════════════════════════
@@ -1074,6 +1080,7 @@ def _run_prop_sim_from_trades_json(
 # Shared optimizer state (set before each optimization run)
 _opt_bar_arrays = None       # NumPy bar arrays (shared read-only)
 _opt_bars = None             # Original Bar objects (for fallback)
+_opt_vix_by_date = {}        # date_int -> VIX value (for VIX filter + analysis)
 _opt_base_params = {}        # Base parameter dict
 _opt_direction = "maximize"
 _opt_objective = ""
@@ -1111,7 +1118,7 @@ def _get_combo_key(combo_dict):
 
 def _optimizer_process_pool_init(init_data):
     """Initialize worker process with optimizer state (for ProcessPoolExecutor)."""
-    global _opt_bar_arrays, _opt_bars, _opt_base_params
+    global _opt_bar_arrays, _opt_bars, _opt_vix_by_date, _opt_base_params
     global _opt_direction, _opt_objective, _opt_custom_formula
     global _opt_mc_sims, _opt_needs_mc, _opt_validation
     global _opt_wfa_splits, _opt_wfa_anchored
@@ -1119,6 +1126,7 @@ def _optimizer_process_pool_init(init_data):
     global _opt_indicator_cache, _opt_result_cache
     _opt_bar_arrays = init_data.get("bar_arrays")
     _opt_bars = init_data.get("bars")
+    _opt_vix_by_date = init_data.get("vix_by_date", {})
     _opt_base_params = init_data.get("base_params", {})
     _opt_direction = init_data.get("direction", "maximize")
     _opt_objective = init_data.get("objective", "")
@@ -1468,7 +1476,7 @@ def evaluate_combo(combo_dict):
     This is a top-level function (not a closure) so it can be pickled
     for ProcessPoolExecutor.
     """
-    global _opt_result_cache, _opt_indicator_cache
+    global _opt_result_cache, _opt_indicator_cache, _opt_vix_by_date
 
     # Fast path: exact duplicate detection
     combo_key = _get_combo_key(combo_dict)
@@ -1499,10 +1507,22 @@ def evaluate_combo(combo_dict):
                      sp.ADXSmoothPeriod, 5]
         min_bars = max(lookbacks) + 10
 
+        # ── Build bar_vix for VIX filter (when UseVIXFilter) ──
+        bar_vix = None
+        if sp.UseVIXFilter and _opt_vix_by_date:
+            date_ints = _opt_bar_arrays["date_int"]
+            bar_vix = np.array(
+                [_opt_vix_by_date.get(int(d), np.nan) for d in date_ints],
+                dtype=np.float64,
+            )
+        elif sp.UseVIXFilter:
+            bar_vix = np.full(len(_opt_bar_arrays["open"]), np.nan, dtype=np.float64)
+
         # ── Run Numba kernel (VWAP computed inline) ──
         result = run_fast_backtest(
             _opt_bar_arrays, ind_arrays,
             int_p, float_p, bool_p, min_bars,
+            bar_vix=bar_vix,
         )
     except Exception:
         # Fallback to Python backtester
@@ -2112,10 +2132,24 @@ async def api_optimize(request: Request):
                 opt_bar_arrays_local = bars_to_arrays(opt_bars)
                 add_log("  Data arrays prepared", "success")
 
+        # ── Load VIX data for date range (used for VIX analysis + optional VIX filter in backtest) ──
+        vix_by_date = {}
+        try:
+            date_ints = opt_bar_arrays_local["date_int"]
+            start_d, end_d = int(np.min(date_ints)), int(np.max(date_ints))
+            vix_by_date = load_vix_for_date_range(start_d, end_d, auto_fetch=True)
+            if vix_by_date:
+                add_log(f"  VIX data loaded: {len(vix_by_date)} days", "success")
+            else:
+                add_log("  No VIX data available (add data/VIX.csv or ensure network for auto-fetch)", "info")
+        except Exception as e:
+            add_log(f"  VIX load skipped: {e}", "info")
+
         # ── Set module-level optimizer state (used by top-level evaluate_combo) ──
         add_log("Setting up optimizer state variables...", "info")
         _opt_bar_arrays = opt_bar_arrays_local
         _opt_bars = opt_bars
+        _opt_vix_by_date = vix_by_date
         _opt_base_params = base_params
         _opt_direction = direction
         _opt_objective = objective
@@ -2233,6 +2267,7 @@ async def api_optimize(request: Request):
                     init_data = {
                         "bar_arrays": _opt_bar_arrays,
                         "bars": _opt_bars,
+                        "vix_by_date": _opt_vix_by_date,
                         "base_params": _opt_base_params,
                         "direction": direction,
                         "objective": objective,
@@ -2340,12 +2375,42 @@ async def api_optimize(request: Request):
         elapsed_total = round(time.time() - t0, 1)
         ind_cache_size = len(_opt_indicator_cache)
 
+        # ── VIX analysis: discover relationships between VIX and performance ──
+        vix_analysis = None
+        if results and opt_bars and opt_bar_arrays_local is not None:
+            try:
+                date_ints = opt_bar_arrays_local["date_int"]
+                start_d, end_d = int(np.min(date_ints)), int(np.max(date_ints))
+                vix_by_date = load_vix_for_date_range(start_d, end_d, auto_fetch=True)
+                if vix_by_date:
+                    best_params = dict(base_params)
+                    best_params.update(results[0].get("params", {}))
+                    sp_best = StrategyParams(**best_params)
+                    ind_best = compute_indicators(opt_bars, sp_best)
+                    ind_arrays_best = indicators_to_arrays(ind_best)
+                    lookbacks = [sp_best.FastEMAPeriod, sp_best.SlowEMAPeriod, sp_best.ATRPeriod,
+                                 sp_best.ATRSmoothPeriod, sp_best.RangeEMAPeriod, sp_best.ADXPeriod,
+                                 sp_best.ADXSmoothPeriod, 5]
+                    min_bars = max(lookbacks) + 10
+                    int_p, float_p, bool_p = params_to_arrays(sp_best)
+                    bt_result = run_fast_backtest(
+                        opt_bar_arrays_local, ind_arrays_best,
+                        int_p, float_p, bool_p, min_bars,
+                    )
+                    trades = bt_result.get("trades", [])
+                    if trades:
+                        vix_analysis = compute_vix_stratified_metrics(trades, vix_by_date)
+                        vix_analysis["vix_days_loaded"] = len(vix_by_date)
+            except Exception as e:
+                vix_analysis = {"error": str(e)}
+
         return {
             "results": results,
             "param_names": param_names,
             "objective_label": objective_labels.get(objective, objective),
             "validation": validation,
             "validation_desc": val_desc,
+            "vix_analysis": vix_analysis,
             "performance": {
                 "elapsed_sec": elapsed_total,
                 "evaluations": len(results),

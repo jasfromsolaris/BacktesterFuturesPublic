@@ -469,6 +469,14 @@
               </div>
             </div>
 
+            <!-- VIX Analysis (relationship discovery) -->
+            <div id="opt-vix-analysis" class="hidden bg-slate-900 border border-slate-800 p-4">
+              <h3 class="text-sm font-semibold text-amber-400 mb-2">VIX Relationship Analysis</h3>
+              <p class="text-xs text-slate-500 mb-3">Performance of best params stratified by VIX level — use insights to adapt algo (e.g. filter or scale by VIX)</p>
+              <div id="opt-vix-table-wrap" class="overflow-x-auto"></div>
+              <p id="opt-vix-note" class="text-[10px] text-slate-600 mt-2"></p>
+            </div>
+
             <!-- Best result summary -->
             <div id="opt-best-result" class="hidden bg-slate-900 border border-slate-800 p-4">
               <h3 class="text-sm font-semibold text-emerald-400 mb-3">Best Parameters Found</h3>
@@ -868,6 +876,9 @@
       { name: 'UseRSIFilter',               label: 'RSI Filter',                  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
       { name: 'EnableConsecutiveLossStop',   label: 'Consecutive Loss Stop',       group: 'Filters (on/off)', type: 'bool', default: true,  min: 0, max: 1, step: 1 },
       { name: 'ReverseOnOppositeSignal',     label: 'Reverse On Opposite Signal',  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'UseVIXFilter',               label: 'VIX Filter',                  group: 'VIX Adaptation', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'VIXMin',                     label: 'VIX Min (trade only when VIX >=)', group: 'VIX Adaptation', type: 'float', default: 0,   min: 0,  max: 50, step: 1 },
+      { name: 'VIXMax',                     label: 'VIX Max (trade only when VIX <=)', group: 'VIX Adaptation', type: 'float', default: 999, min: 10, max: 999, step: 1 },
     ];
 
     // Objectives that auto-set direction
@@ -1135,6 +1146,40 @@
       }
 
       document.getElementById('opt-best-result').classList.remove('hidden');
+
+      // VIX analysis section
+      const vixSection = document.getElementById('opt-vix-analysis');
+      const vixWrap = document.getElementById('opt-vix-table-wrap');
+      const vixNote = document.getElementById('opt-vix-note');
+      if (data.vix_analysis && data.vix_analysis.buckets && !data.vix_analysis.error) {
+        vixSection.classList.remove('hidden');
+        const buckets = data.vix_analysis.buckets;
+        const labels = Object.keys(buckets);
+        vixWrap.innerHTML = '<table class="w-full text-xs"><thead class="text-slate-500"><tr>' +
+          '<th class="text-left py-1.5 px-2 border-b border-slate-700">VIX Bucket</th>' +
+          '<th class="text-right py-1.5 px-2 border-b border-slate-700">Trades</th>' +
+          '<th class="text-right py-1.5 px-2 border-slate-700">PnL</th>' +
+          '<th class="text-right py-1.5 px-2 border-slate-700">Win%</th>' +
+          '<th class="text-right py-1.5 px-2 border-slate-700">Sharpe</th>' +
+          '<th class="text-right py-1.5 px-2 border-slate-700">Avg VIX</th>' +
+          '</tr></thead><tbody>' +
+          labels.map(l => {
+            const b = buckets[l];
+            const pnlClass = b.pnl >= 0 ? 'text-emerald-400' : 'text-red-400';
+            return '<tr class="border-t border-slate-800/50"><td class="py-1.5 px-2">' + l + '</td>' +
+              '<td class="text-right py-1.5 px-2">' + b.trades + '</td>' +
+              '<td class="text-right py-1.5 px-2 font-mono ' + pnlClass + '">$' + b.pnl.toLocaleString() + '</td>' +
+              '<td class="text-right py-1.5 px-2">' + b.win_rate + '%</td>' +
+              '<td class="text-right py-1.5 px-2 font-mono">' + b.sharpe.toFixed(2) + '</td>' +
+              '<td class="text-right py-1.5 px-2 text-slate-500">' + b.avg_vix + '</td></tr>';
+          }).join('') +
+          '</tbody></table>';
+        const noVix = data.vix_analysis.trades_without_vix || 0;
+        vixNote.textContent = (data.vix_analysis.vix_days_loaded ? data.vix_analysis.vix_days_loaded + ' VIX days loaded. ' : '') +
+          (noVix > 0 ? noVix + ' trades had no VIX data (outside date range).' : '');
+      } else {
+        vixSection.classList.add('hidden');
+      }
 
       // Apply best params button - redirect to backtest page
       document.getElementById('opt-apply-best-btn').onclick = () => {
