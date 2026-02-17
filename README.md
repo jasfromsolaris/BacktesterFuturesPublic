@@ -34,11 +34,37 @@ pip install -r requirements.txt
 ```
 
 4. Run the application:
+
+**Desktop App (standalone window, no browser):**
+```bash
+python run_desktop_app.py
+```
+Opens a native window with the app. No browser tabs or address bar.
+
+*On Linux, you may need:* `sudo apt install python3-gi gir1.2-webkit2-4.1` (or `webkit2gtk`)
+
+**Development (localhost in browser, auto-reload):**
 ```bash
 python app.py
 ```
+Open browser to `http://127.0.0.1:8000`
 
-4. Open browser to `http://127.0.0.1:8000`
+**Production (network-accessible, no reload):**
+```bash
+./run_production.sh
+```
+Or with env overrides:
+```bash
+ENVIRONMENT=production HOST=0.0.0.0 PORT=8000 ./run_production.sh
+```
+Access from other machines at `http://<your-ip>:8000`
+
+| Env Variable | Development | Production |
+|-------------|-------------|------------|
+| `ENVIRONMENT` | development | production |
+| `HOST` | 127.0.0.1 | 0.0.0.0 |
+| `PORT` | 8000 | 8000 |
+| `RELOAD` | true | false |
 
 ## GPU Support
 

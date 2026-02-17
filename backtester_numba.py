@@ -3270,7 +3270,7 @@ def backtest_kernel_cuda(
 
 def run_gpu_batch_backtest(bar_arrays, ind_arrays, 
                            int_params_batch, float_params_batch, bool_params_batch,
-                           min_bars):
+                           min_bars, d_bar_arrays=None, d_ind_arrays=None):
     """
     Run multiple backtests in parallel on GPU using CUDA kernel.
     
@@ -3281,6 +3281,8 @@ def run_gpu_batch_backtest(bar_arrays, ind_arrays,
         float_params_batch: 2D array [n_evals, N_FLOAT_PARAMS]
         bool_params_batch: 2D array [n_evals, N_BOOL_PARAMS]
         min_bars: int
+        d_bar_arrays: optional pre-allocated device dict for bar arrays (skip copy)
+        d_ind_arrays: optional pre-allocated device dict for ind arrays (skip copy)
     
     Returns:
         List of result dicts (same format as run_fast_backtest)
@@ -3292,27 +3294,36 @@ def run_gpu_batch_backtest(bar_arrays, ind_arrays,
     n_bars = len(bar_arrays['open'])
     max_trades_per_eval = 50000  # Reasonable upper bound
     
-    # Convert inputs to device arrays
-    d_bar_open = cuda.to_device(bar_arrays['open'])
-    d_bar_high = cuda.to_device(bar_arrays['high'])
-    d_bar_low = cuda.to_device(bar_arrays['low'])
-    d_bar_close = cuda.to_device(bar_arrays['close'])
-    d_bar_volume = cuda.to_device(bar_arrays['volume'])
-    d_bar_hour = cuda.to_device(bar_arrays['hour'])
-    d_bar_minute = cuda.to_device(bar_arrays['minute'])
-    d_bar_second = cuda.to_device(bar_arrays['second'])
-    d_bar_date_int = cuda.to_device(bar_arrays['date_int'])
-    d_session_id = cuda.to_device(bar_arrays['session_id'])
-    d_bar_epoch = cuda.to_device(bar_arrays['epoch'])
+    # Use resident device arrays if provided, else copy from host
+    if d_bar_arrays is not None:
+        d_bar_open, d_bar_high, d_bar_low, d_bar_close, d_bar_volume = d_bar_arrays['open'], d_bar_arrays['high'], d_bar_arrays['low'], d_bar_arrays['close'], d_bar_arrays['volume']
+        d_bar_hour, d_bar_minute, d_bar_second = d_bar_arrays['hour'], d_bar_arrays['minute'], d_bar_arrays['second']
+        d_bar_date_int, d_session_id, d_bar_epoch = d_bar_arrays['date_int'], d_bar_arrays['session_id'], d_bar_arrays['epoch']
+    else:
+        d_bar_open = cuda.to_device(bar_arrays['open'])
+        d_bar_high = cuda.to_device(bar_arrays['high'])
+        d_bar_low = cuda.to_device(bar_arrays['low'])
+        d_bar_close = cuda.to_device(bar_arrays['close'])
+        d_bar_volume = cuda.to_device(bar_arrays['volume'])
+        d_bar_hour = cuda.to_device(bar_arrays['hour'])
+        d_bar_minute = cuda.to_device(bar_arrays['minute'])
+        d_bar_second = cuda.to_device(bar_arrays['second'])
+        d_bar_date_int = cuda.to_device(bar_arrays['date_int'])
+        d_session_id = cuda.to_device(bar_arrays['session_id'])
+        d_bar_epoch = cuda.to_device(bar_arrays['epoch'])
     
-    d_ind_fast_ema = cuda.to_device(ind_arrays['fast_ema'])
-    d_ind_slow_ema = cuda.to_device(ind_arrays['slow_ema'])
-    d_ind_range_ema = cuda.to_device(ind_arrays['range_ema'])
-    d_ind_atr = cuda.to_device(ind_arrays['atr'])
-    d_ind_atr_smooth = cuda.to_device(ind_arrays['atr_smooth'])
-    d_ind_adx = cuda.to_device(ind_arrays['adx'])
-    d_ind_adx_smooth = cuda.to_device(ind_arrays['adx_smooth'])
-    d_ind_rsi = cuda.to_device(ind_arrays['rsi'])
+    if d_ind_arrays is not None:
+        d_ind_fast_ema, d_ind_slow_ema, d_ind_range_ema = d_ind_arrays['fast_ema'], d_ind_arrays['slow_ema'], d_ind_arrays['range_ema']
+        d_ind_atr, d_ind_atr_smooth, d_ind_adx, d_ind_adx_smooth, d_ind_rsi = d_ind_arrays['atr'], d_ind_arrays['atr_smooth'], d_ind_arrays['adx'], d_ind_arrays['adx_smooth'], d_ind_arrays['rsi']
+    else:
+        d_ind_fast_ema = cuda.to_device(ind_arrays['fast_ema'])
+        d_ind_slow_ema = cuda.to_device(ind_arrays['slow_ema'])
+        d_ind_range_ema = cuda.to_device(ind_arrays['range_ema'])
+        d_ind_atr = cuda.to_device(ind_arrays['atr'])
+        d_ind_atr_smooth = cuda.to_device(ind_arrays['atr_smooth'])
+        d_ind_adx = cuda.to_device(ind_arrays['adx'])
+        d_ind_adx_smooth = cuda.to_device(ind_arrays['adx_smooth'])
+        d_ind_rsi = cuda.to_device(ind_arrays['rsi'])
     
     d_int_params = cuda.to_device(int_params_batch)
     d_float_params = cuda.to_device(float_params_batch)

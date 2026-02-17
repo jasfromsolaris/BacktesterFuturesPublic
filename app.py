@@ -132,6 +132,17 @@ async def startup():
         warmup_kernel()
         print(f"  Numba kernel ready in {time.time()-t2:.1f}s")
         
+        # Warmup Monte Carlo Numba (JIT compile for MC objectives)
+        try:
+            from monte_carlo_numba import run_monte_carlo_fast
+            _ = run_monte_carlo_fast(
+                {"2024-01-01": 100.0}, 100, 30, 365, 50000, 2500, 3000,
+                52600, 50100, 1000, 1500, 0.4, 40, 150
+            )
+            print("  Monte Carlo Numba warmup done")
+        except Exception:
+            pass
+        
         # Check GPU status
         try:
             gpu_info = get_gpu_info()
@@ -1052,6 +1063,33 @@ def _get_combo_key(combo_dict):
     return tuple(sorted(combo_dict.items()))
 
 
+def _optimizer_process_pool_init(init_data):
+    """Initialize worker process with optimizer state (for ProcessPoolExecutor)."""
+    global _opt_bar_arrays, _opt_bars, _opt_base_params
+    global _opt_direction, _opt_objective, _opt_custom_formula
+    global _opt_mc_sims, _opt_needs_mc, _opt_validation
+    global _opt_wfa_splits, _opt_wfa_anchored
+    global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
+    global _opt_indicator_cache, _opt_result_cache
+    _opt_bar_arrays = init_data.get("bar_arrays")
+    _opt_bars = init_data.get("bars")
+    _opt_base_params = init_data.get("base_params", {})
+    _opt_direction = init_data.get("direction", "maximize")
+    _opt_objective = init_data.get("objective", "")
+    _opt_custom_formula = init_data.get("custom_formula")
+    _opt_mc_sims = init_data.get("mc_sims", 2000)
+    _opt_needs_mc = init_data.get("needs_mc", False)
+    _opt_validation = init_data.get("validation", "none")
+    _opt_wfa_splits = init_data.get("wfa_splits", 5)
+    _opt_wfa_anchored = init_data.get("wfa_anchored", True)
+    _opt_cpcv_groups = init_data.get("cpcv_groups", 6)
+    _opt_cpcv_test = init_data.get("cpcv_test", 2)
+    _opt_cpcv_purge = init_data.get("cpcv_purge", 0.01)
+    _opt_cpcv_embargo = init_data.get("cpcv_embargo", 0.01)
+    _opt_indicator_cache.clear()
+    _opt_result_cache.clear()
+
+
 def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
     """
     Create a GPU batch evaluator that batches multiple parameter combinations
@@ -1060,9 +1098,23 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
     This wrapper intercepts individual evaluate_combo calls, batches them,
     and processes them on GPU when the batch is full.
     """
+    from numba import cuda
     batch = []
     batch_results = {}
-    BATCH_SIZE = 512  # Process in batches of 512 evaluations
+    # Auto-size batch from VRAM: 2GB->2048, 4GB->4096, 8GB+->8192
+    try:
+        gpu_info = get_gpu_info()
+        total_mb = gpu_info.get("total_memory_mb") or 0
+        if total_mb >= 8192:
+            BATCH_SIZE = 8192
+        elif total_mb >= 4096:
+            BATCH_SIZE = 4096
+        elif total_mb >= 2048:
+            BATCH_SIZE = 2048
+        else:
+            BATCH_SIZE = 1024
+    except Exception:
+        BATCH_SIZE = 2048
     
     def gpu_batch_eval(combo_dict):
         nonlocal batch, batch_results
@@ -1089,6 +1141,10 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
         # (In full implementation, we'd wait for batch to fill or timeout)
         return evaluate_combo(combo_dict)
     
+    # Cache device arrays (bar + ind) to avoid re-copying each batch
+    gpu_bar_device = [None]  # mutable for closure
+    gpu_ind_device_cache = {}
+
     def _process_batch_on_gpu(combos, results_dict, progress_cb, cancel_fn):
         """Process a batch of parameter combinations on GPU."""
         if not combos or (cancel_fn and cancel_fn()):
@@ -1116,6 +1172,27 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
                 ind = compute_indicators(_opt_bars, sp)
                 ind_arrays = indicators_to_arrays(ind)
                 _opt_indicator_cache[ind_key] = (ind, ind_arrays)
+            
+            # Keep bar/ind resident on GPU (copy once, reuse)
+            if gpu_bar_device[0] is None:
+                bar_arr = _opt_bar_arrays
+                gpu_bar_device[0] = {
+                    'open': cuda.to_device(bar_arr['open']), 'high': cuda.to_device(bar_arr['high']),
+                    'low': cuda.to_device(bar_arr['low']), 'close': cuda.to_device(bar_arr['close']),
+                    'volume': cuda.to_device(bar_arr['volume']), 'hour': cuda.to_device(bar_arr['hour']),
+                    'minute': cuda.to_device(bar_arr['minute']), 'second': cuda.to_device(bar_arr['second']),
+                    'date_int': cuda.to_device(bar_arr['date_int']), 'session_id': cuda.to_device(bar_arr['session_id']),
+                    'epoch': cuda.to_device(bar_arr['epoch']),
+                }
+            if ind_key not in gpu_ind_device_cache:
+                gpu_ind_device_cache[ind_key] = {
+                    'fast_ema': cuda.to_device(ind_arrays['fast_ema']), 'slow_ema': cuda.to_device(ind_arrays['slow_ema']),
+                    'range_ema': cuda.to_device(ind_arrays['range_ema']), 'atr': cuda.to_device(ind_arrays['atr']),
+                    'atr_smooth': cuda.to_device(ind_arrays['atr_smooth']), 'adx': cuda.to_device(ind_arrays['adx']),
+                    'adx_smooth': cuda.to_device(ind_arrays['adx_smooth']), 'rsi': cuda.to_device(ind_arrays['rsi']),
+                }
+            d_bar = gpu_bar_device[0]
+            d_ind = gpu_ind_device_cache[ind_key]
             
             # Convert combos to parameter arrays
             int_params_list = []
@@ -1146,12 +1223,12 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
             bool_batch_arr = np.array(bool_params_list)
             min_bars_val = max(min_bars_list)
             
-            # Run GPU batch backtest
+            # Run GPU batch backtest (bar/ind already on device)
             try:
                 gpu_results = run_gpu_batch_backtest(
                     _opt_bar_arrays, ind_arrays,
                     int_batch_arr, float_batch_arr, bool_batch_arr,
-                    min_bars_val
+                    min_bars_val, d_bar_arrays=d_bar, d_ind_arrays=d_ind
                 )
                 
                 # Convert GPU results to evaluate_combo format
@@ -1220,24 +1297,27 @@ def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
     else:
         metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
     
-    # MC simulation (if needed) - reuse logic from evaluate_combo
+    # MC simulation (if needed) - use fast Numba path when available
     if _opt_needs_mc and bt_trades > 0:
         daily_pnl = _aggregate_trades_json_to_daily_pnl(gpu_result.get("trades", []))
         if daily_pnl:
-            mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            q = mc_r.qualification; p = mc_r.payouts; m = mc_r.master_survival
+            from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
+            mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+            if mc_r is None:
+                mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+            q, p, m = mc_r.qualification, mc_r.payouts, mc_r.master_survival
             metrics.update({
-                "mc_pass_rate": q.pass_rate,
-                "mc_avg_days_to_pass": q.avg_days_to_pass,
-                "mc_pct_getting_payout": p.pct_accounts_with_1_payouts,
-                "mc_avg_first_payout": p.avg_first_payout_amount,
-                "mc_total_avg_gross": p.total_avg_gross_payouts,
-                "mc_total_avg_net": p.total_avg_net_to_trader,
-                "mc_survival_rate": m.survival_rate,
-                "mc_drawdown_lock_rate": m.drawdown_lock_rate,
-                "mc_blow_rate_inv": 100.0 - m.blow_rate_without_payout,
-                "mc_roi": p.first_payout_roi,
-                "mc_cost_efficiency": p.cost_to_first_payout,
+                "mc_pass_rate": q.get("pass_rate", 0),
+                "mc_avg_days_to_pass": q.get("avg_days_to_pass", 0),
+                "mc_pct_getting_payout": p.get("pct_accounts_with_1_payouts", 0),
+                "mc_avg_first_payout": p.get("avg_amount_1_payout", 0),
+                "mc_total_avg_gross": p.get("total_avg_gross_payouts", 0),
+                "mc_total_avg_net": p.get("total_avg_net_to_trader", 0),
+                "mc_survival_rate": m.get("survival_rate", 0),
+                "mc_drawdown_lock_rate": m.get("drawdown_lock_rate", 0),
+                "mc_blow_rate_inv": 100.0 - m.get("blow_rate_without_payout", 0),
+                "mc_roi": p.get("first_payout_roi", 0),
+                "mc_cost_efficiency": p.get("cost_to_first_payout", 9999),
             })
     
     # Compute score (reuse logic from evaluate_combo)
@@ -1426,12 +1506,17 @@ def evaluate_combo(combo_dict):
     else:
         metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
 
-    # MC simulation (if needed)
+    # MC simulation (if needed) - use fast Numba path when available
     if _opt_needs_mc and bt_trades > 0:
         daily_pnl = _aggregate_trades_json_to_daily_pnl(result.get("trades", []))
         if daily_pnl:
-            mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            q = mc_r.qualification; p = mc_r.payouts; m = mc_r.master_survival
+            from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
+            mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+            if mc_r is None:
+                mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+            q = mc_r.qualification
+            p = mc_r.payouts
+            m = mc_r.master_survival
             metrics["mc_pass_rate"]         = q.get("pass_rate", 0)
             metrics["mc_avg_days_to_pass"]  = q.get("avg_days_to_pass", 0)
             metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
@@ -1441,12 +1526,8 @@ def evaluate_combo(combo_dict):
             metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
             metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
             metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
-            ec = 40; pf_val = 150
-            pr = metrics["mc_pass_rate"] / 100 if metrics["mc_pass_rate"] > 0 else 0.001
-            ctf = ec / pr + pf_val
-            pp = metrics["mc_pct_getting_payout"] / 100 if metrics["mc_pct_getting_payout"] > 0 else 0.001
-            metrics["mc_roi"]             = metrics["mc_avg_first_payout"] / ctf if ctf > 0 else 0
-            metrics["mc_cost_efficiency"] = ctf / pp if pp > 0 else 9999
+            metrics["mc_roi"]               = p.get("first_payout_roi", 0)
+            metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
 
     # ── Score with validation ──
     objective = _opt_objective
@@ -1920,6 +2001,18 @@ async def api_optimize(request: Request):
         _opt_indicator_cache.clear()
         _opt_result_cache.clear()
         
+        # Pre-warm indicator cache with base params (aggressive caching)
+        try:
+            base_ind_key = _get_indicator_key(base_params)
+            if base_ind_key not in _opt_indicator_cache:
+                sp = StrategyParams(**base_params)
+                ind = compute_indicators(opt_bars, sp)
+                ind_arrays = indicators_to_arrays(ind)
+                _opt_indicator_cache[base_ind_key] = (ind, ind_arrays)
+                add_log("Pre-warmed indicator cache for base params", "info")
+        except Exception:
+            pass
+        
         # Validation setup
         if validation != "none":
             if validation == "wfa":
@@ -1968,12 +2061,66 @@ async def api_optimize(request: Request):
 
         def _run():
             add_log("Optimization loop started", "info")
-            results = run_optimization(
-                method, space, eval_fn_ref,
-                budget=budget, maximize=maximize,
-                progress_cb=on_progress, cancel_fn=is_cancelled,
-                n_workers=n_opt_workers,
+            executor = None
+            use_processes = (
+                not use_gpu_flag
+                and n_opt_workers > 1
+                and os.environ.get("USE_PROCESS_POOL", "").lower() in ("1", "true", "yes")
             )
+            if use_processes:
+                try:
+                    init_data = {
+                        "bar_arrays": _opt_bar_arrays,
+                        "bars": _opt_bars,
+                        "base_params": _opt_base_params,
+                        "direction": direction,
+                        "objective": objective,
+                        "custom_formula": custom_formula,
+                        "mc_sims": mc_sims,
+                        "needs_mc": needs_mc,
+                        "validation": validation,
+                        "wfa_splits": wfa_splits,
+                        "wfa_anchored": wfa_anchored,
+                        "cpcv_groups": cpcv_groups,
+                        "cpcv_test": cpcv_test,
+                        "cpcv_purge": cpcv_purge,
+                        "cpcv_embargo": cpcv_embargo,
+                    }
+                    add_log("Using ProcessPoolExecutor (bypass GIL)", "info")
+                    with ProcessPoolExecutor(
+                        max_workers=n_opt_workers,
+                        initializer=_optimizer_process_pool_init,
+                        initargs=(init_data,),
+                    ) as pool:
+                        results = run_optimization(
+                            method, space, eval_fn_ref,
+                            budget=budget, maximize=maximize,
+                            progress_cb=on_progress, cancel_fn=is_cancelled,
+                            n_workers=n_opt_workers,
+                            executor=pool,
+                        )
+                    # Flush any remaining GPU batch if using GPU mode
+                    if use_gpu_flag and hasattr(eval_fn_ref, 'flush'):
+                        add_log("Flushing remaining GPU batch...", "info")
+                        eval_fn_ref.flush()
+                        add_log("GPU batch flushed", "success")
+                    return results
+                except Exception as e:
+                    add_log(f"ProcessPool failed ({e}), falling back to threads", "warning")
+                    results = run_optimization(
+                        method, space, eval_fn_ref,
+                        budget=budget, maximize=maximize,
+                        progress_cb=on_progress, cancel_fn=is_cancelled,
+                        n_workers=n_opt_workers,
+                    )
+                    return results
+            else:
+                results = run_optimization(
+                    method, space, eval_fn_ref,
+                    budget=budget, maximize=maximize,
+                    progress_cb=on_progress, cancel_fn=is_cancelled,
+                    n_workers=n_opt_workers,
+                )
             # Flush any remaining GPU batch if using GPU mode
             if use_gpu_flag and hasattr(eval_fn_ref, 'flush'):
                 add_log("Flushing remaining GPU batch...", "info")
@@ -2041,9 +2188,30 @@ if static_dir.exists():
 
 
 # ═══════════════════════════════════════════════════════════
-# Run with: python app.py
+# Run: python app.py (development) | run_production.sh (production)
 # ═══════════════════════════════════════════════════════════
+
+def _get_run_config():
+    """Production vs development config from environment."""
+    env = os.environ.get("ENVIRONMENT", "development").lower()
+    is_production = env == "production"
+    return {
+        "host": os.environ.get("HOST", "0.0.0.0" if is_production else "127.0.0.1"),
+        "port": int(os.environ.get("PORT", "8000")),
+        "reload": os.environ.get("RELOAD", "false" if is_production else "true").lower() == "true",
+        "workers": int(os.environ.get("WORKERS", "1")),
+    }
+
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)
+    cfg = _get_run_config()
+    print(f"Starting {'production' if cfg['reload'] == False else 'development'} server on {cfg['host']}:{cfg['port']}")
+    workers = 1 if cfg["reload"] else max(1, cfg["workers"])
+    uvicorn.run(
+        "app:app",
+        host=cfg["host"],
+        port=cfg["port"],
+        reload=cfg["reload"],
+        workers=workers,
+    )
