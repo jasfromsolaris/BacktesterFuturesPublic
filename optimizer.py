@@ -14,6 +14,7 @@ Supported methods:
 import numpy as np
 import math
 import itertools
+import threading
 from typing import List, Dict, Callable, Optional, Any
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -284,7 +285,7 @@ def _expected_improvement(mu, sigma, best_y, xi=0.01):
 
 
 def bayesian_search(space, eval_fn, budget=100, n_initial=None,
-                    progress_cb=None, cancel_fn=None):
+                    progress_cb=None, cancel_fn=None, n_workers=1):
     """Bayesian optimisation with GP-EI."""
     if n_initial is None:
         n_initial = max(10, 2 * space.dim)
@@ -294,19 +295,42 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
     X_obs, y_obs = [], []
     gp = _GaussianProcess()
 
-    # Phase 1: random warm-up
-    for i in range(n_initial):
-        if cancel_fn and cancel_fn():
-            return results
-        pt = space.random_point()
-        combo = space.to_dict(pt)
-        r = eval_fn(combo)
-        r['params'] = combo
-        results.append(r)
-        X_obs.append(space.normalize(pt))
-        y_obs.append(r.get('score', 0))
-        if progress_cb:
-            progress_cb(i + 1, budget)
+    # Phase 1: random warm-up (parallel when n_workers > 1)
+    phase1_pts = [space.random_point() for _ in range(n_initial)]
+    if n_workers > 1:
+        done = [0]
+        lock = threading.Lock()
+        def _eval_one(pt):
+            if cancel_fn and cancel_fn():
+                return None
+            combo = space.to_dict(pt)
+            r = eval_fn(combo)
+            r['params'] = combo
+            with lock:
+                done[0] += 1
+                if progress_cb:
+                    progress_cb(done[0], budget)
+            return (pt, r)
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            for out in pool.map(_eval_one, phase1_pts):
+                if out is not None:
+                    pt, r = out
+                    results.append(r)
+                    X_obs.append(space.normalize(pt))
+                    y_obs.append(r.get('score', 0))
+    else:
+        for i in range(n_initial):
+            if cancel_fn and cancel_fn():
+                return results
+            pt = phase1_pts[i]
+            combo = space.to_dict(pt)
+            r = eval_fn(combo)
+            r['params'] = combo
+            results.append(r)
+            X_obs.append(space.normalize(pt))
+            y_obs.append(r.get('score', 0))
+            if progress_cb:
+                progress_cb(i + 1, budget)
 
     # Phase 2: GP-guided
     for i in range(n_initial, budget):
@@ -374,7 +398,7 @@ class _KDE1D:
 
 
 def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
-               progress_cb=None, cancel_fn=None):
+               progress_cb=None, cancel_fn=None, n_workers=1):
     """Tree-Parzen Estimator optimization."""
     if n_initial is None:
         n_initial = max(20, 3 * space.dim)
@@ -383,19 +407,42 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
     results = []
     X_obs, y_obs = [], []
 
-    # Phase 1: random
-    for i in range(n_initial):
-        if cancel_fn and cancel_fn():
-            return results
-        pt = space.random_point()
-        combo = space.to_dict(pt)
-        r = eval_fn(combo)
-        r['params'] = combo
-        results.append(r)
-        X_obs.append(space.normalize(pt))
-        y_obs.append(r.get('score', 0))
-        if progress_cb:
-            progress_cb(i + 1, budget)
+    # Phase 1: random (parallel when n_workers > 1)
+    phase1_pts = [space.random_point() for _ in range(n_initial)]
+    if n_workers > 1:
+        done = [0]
+        lock = threading.Lock()
+        def _eval_one(pt):
+            if cancel_fn and cancel_fn():
+                return None
+            combo = space.to_dict(pt)
+            r = eval_fn(combo)
+            r['params'] = combo
+            with lock:
+                done[0] += 1
+                if progress_cb:
+                    progress_cb(done[0], budget)
+            return (pt, r)
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            for out in pool.map(_eval_one, phase1_pts):
+                if out is not None:
+                    pt, r = out
+                    results.append(r)
+                    X_obs.append(space.normalize(pt))
+                    y_obs.append(r.get('score', 0))
+    else:
+        for i in range(n_initial):
+            if cancel_fn and cancel_fn():
+                return results
+            pt = phase1_pts[i]
+            combo = space.to_dict(pt)
+            r = eval_fn(combo)
+            r['params'] = combo
+            results.append(r)
+            X_obs.append(space.normalize(pt))
+            y_obs.append(r.get('score', 0))
+            if progress_cb:
+                progress_cb(i + 1, budget)
 
     # Phase 2: TPE-guided
     for i in range(n_initial, budget):
@@ -451,7 +498,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
 # ════════════════════════════════════════════════════════════
 
 def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
-                 progress_cb=None, cancel_fn=None):
+                 progress_cb=None, cancel_fn=None, n_workers=1):
     """Standard (μ/μ_w, λ)-CMA-ES in normalised [0,1]^d space."""
     dim = space.dim
 
@@ -504,28 +551,59 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
         arx = mean + sigma * (arz @ sqrt_C.T)
         arx = np.clip(arx, 0, 1)
 
-        # Evaluate
-        scores = []
-        actual_lam = 0
-        for j in range(lam):
+        # Evaluate (parallel when n_workers > 1)
+        n_to_eval = min(lam, budget - evals)
+        if cancel_fn and cancel_fn():
+            break
+        if n_to_eval <= 0:
+            break
+
+        gen_results = [None] * n_to_eval
+        gen_scores = [0.0] * n_to_eval
+
+        def _eval_pop_item(args):
+            j, arx_j = args
             if evals >= budget or (cancel_fn and cancel_fn()):
-                break
-            pt = space.snap(space.denormalize(arx[j]))
+                return (j, None, 0.0)
+            pt = space.snap(space.denormalize(arx_j))
             combo = space.to_dict(pt)
             r = eval_fn(combo)
             r['params'] = combo
-            results.append(r)
-            scores.append(r.get('score', 0))
-            evals += 1
-            actual_lam += 1
-            if progress_cb:
-                progress_cb(evals, budget)
+            sc = r.get('score', 0)
+            return (j, r, sc)
 
-        if actual_lam < mu:
+        if n_workers > 1:
+            eval_args = [(j, arx[j]) for j in range(n_to_eval)]
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                for j, r, sc in pool.map(_eval_pop_item, eval_args):
+                    if r is not None:
+                        gen_results[j] = r
+                        gen_scores[j] = sc
+                        evals += 1
+                        if progress_cb:
+                            progress_cb(evals, budget)
+        else:
+            for j in range(n_to_eval):
+                if evals >= budget or (cancel_fn and cancel_fn()):
+                    break
+                _, r, sc = _eval_pop_item((j, arx[j]))
+                if r is not None:
+                    gen_results[j] = r
+                    gen_scores[j] = sc
+                    evals += 1
+                    if progress_cb:
+                        progress_cb(evals, budget)
+
+        # Filter out None (cancelled)
+        valid = [(j, gen_results[j], gen_scores[j]) for j in range(n_to_eval) if gen_results[j] is not None]
+        if len(valid) < mu:
             break
+        scores_arr = np.array([v[2] for v in valid])
+        arx_gen = np.array([arx[v[0]] for v in valid])
+        for _, r, _ in valid:
+            results.append(r)
 
-        scores_arr = np.array(scores[:actual_lam])
-        arx_gen = arx[:actual_lam]
+        actual_lam = len(valid)
 
         # Sort descending (maximize)
         ranked = np.argsort(scores_arr)[::-1]
@@ -695,7 +773,7 @@ def _nelder_mead(eval_fn_norm, x0, max_iter=50, tol=1e-6):
 
 
 def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
-                       n_local_starts=5, progress_cb=None, cancel_fn=None):
+                       n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1):
     """Sobol quasi-random exploration → Nelder-Mead local refinement."""
     if n_sobol is None:
         n_sobol = max(budget * 2 // 3, 10)
@@ -704,49 +782,83 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
     results = []
     evals = [0]
     X_exp, y_exp = [], []
+    lock = threading.Lock()
 
-    # Phase 1: Sobol exploration
+    # Phase 1: Sobol exploration (parallel when n_workers > 1)
     sobol_pts = _generate_sobol(n_sobol, space.dim, skip=1)
-    for i in range(n_sobol):
-        if evals[0] >= budget or (cancel_fn and cancel_fn()):
-            break
-        pt = space.snap(space.denormalize(sobol_pts[i]))
-        combo = space.to_dict(pt)
-        r = eval_fn(combo)
-        r['params'] = combo
-        results.append(r)
-        X_exp.append(sobol_pts[i])
-        y_exp.append(r.get('score', 0))
-        evals[0] += 1
-        if progress_cb:
-            progress_cb(evals[0], budget)
+    if n_workers > 1:
+        def _eval_sobol(i):
+            if evals[0] >= budget or (cancel_fn and cancel_fn()):
+                return None
+            pt = space.snap(space.denormalize(sobol_pts[i]))
+            combo = space.to_dict(pt)
+            r = eval_fn(combo)
+            r['params'] = combo
+            with lock:
+                evals[0] += 1
+                if progress_cb:
+                    progress_cb(evals[0], budget)
+            return (i, pt, r, r.get('score', 0))
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            for out in pool.map(_eval_sobol, range(n_sobol)):
+                if out is not None:
+                    i, _, r, sc = out
+                    results.append(r)
+                    X_exp.append(sobol_pts[i])
+                    y_exp.append(sc)
+                if evals[0] >= budget:
+                    break
+    else:
+        for i in range(n_sobol):
+            if evals[0] >= budget or (cancel_fn and cancel_fn()):
+                break
+            pt = space.snap(space.denormalize(sobol_pts[i]))
+            combo = space.to_dict(pt)
+            r = eval_fn(combo)
+            r['params'] = combo
+            results.append(r)
+            X_exp.append(sobol_pts[i])
+            y_exp.append(r.get('score', 0))
+            evals[0] += 1
+            if progress_cb:
+                progress_cb(evals[0], budget)
 
     if evals[0] >= budget or (cancel_fn and cancel_fn()):
         return results
 
-    # Phase 2: local search around best points
+    # Phase 2: local search around best points (parallel when n_workers > 1)
     y_arr = np.array(y_exp)
     top_idx = np.argsort(y_arr)[::-1][:n_local_starts]
 
     local_iters = max(3, (budget - evals[0]) // max(n_local_starts * (space.dim + 2), 1))
 
     def _eval_norm(x_norm):
-        if evals[0] >= budget or (cancel_fn and cancel_fn()):
-            return float('-inf')
+        with lock:
+            if evals[0] >= budget or (cancel_fn and cancel_fn()):
+                return float('-inf')
         pt = space.snap(space.denormalize(x_norm))
         combo = space.to_dict(pt)
         r = eval_fn(combo)
         r['params'] = combo
-        results.append(r)
-        evals[0] += 1
-        if progress_cb:
-            progress_cb(evals[0], budget)
+        with lock:
+            results.append(r)
+            evals[0] += 1
+            if progress_cb:
+                progress_cb(evals[0], budget)
         return r.get('score', 0)
 
-    for ti in top_idx:
-        if evals[0] >= budget or (cancel_fn and cancel_fn()):
-            break
-        _nelder_mead(_eval_norm, np.array(X_exp[ti]), max_iter=local_iters)
+    if n_workers > 1 and n_local_starts > 1:
+        def _run_local(start_idx):
+            if evals[0] >= budget or (cancel_fn and cancel_fn()):
+                return
+            _nelder_mead(_eval_norm, np.array(X_exp[start_idx]), max_iter=local_iters)
+        with ThreadPoolExecutor(max_workers=min(n_workers, n_local_starts)) as pool:
+            list(pool.map(_run_local, top_idx))
+    else:
+        for ti in top_idx:
+            if evals[0] >= budget or (cancel_fn and cancel_fn()):
+                break
+            _nelder_mead(_eval_norm, np.array(X_exp[ti]), max_iter=local_iters)
 
     return results
 
@@ -1047,19 +1159,19 @@ def run_optimization(method, space, eval_fn, *,
         out = random_search(space, eval_fn, budget, progress_cb, cancel_fn, n_workers)
     elif method == 'bayesian':
         out = bayesian_search(space, eval_fn, budget,
-                              kwargs.get('n_initial'), progress_cb, cancel_fn)
+                              kwargs.get('n_initial'), progress_cb, cancel_fn, n_workers)
     elif method == 'tpe':
         out = tpe_search(space, eval_fn, budget,
                          kwargs.get('n_initial'), kwargs.get('gamma', 0.25),
-                         progress_cb, cancel_fn)
+                         progress_cb, cancel_fn, n_workers)
     elif method == 'cmaes':
         out = cmaes_search(space, eval_fn, budget,
                            kwargs.get('population_size'), kwargs.get('sigma0', 0.3),
-                           progress_cb, cancel_fn)
+                           progress_cb, cancel_fn, n_workers)
     elif method == 'sobol':
         out = sobol_local_search(space, eval_fn, budget,
                                  kwargs.get('n_sobol'), kwargs.get('n_local_starts', 5),
-                                 progress_cb, cancel_fn)
+                                 progress_cb, cancel_fn, n_workers)
     else:
         raise ValueError(f"Unknown method: {method}")
 

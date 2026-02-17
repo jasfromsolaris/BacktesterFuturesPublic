@@ -1062,7 +1062,7 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
     """
     batch = []
     batch_results = {}
-    BATCH_SIZE = 512  # Process in batches of 512 evaluations
+    BATCH_SIZE = 2048  # Process in batches of 2048 evaluations (better GPU utilization)
     
     def gpu_batch_eval(combo_dict):
         nonlocal batch, batch_results
