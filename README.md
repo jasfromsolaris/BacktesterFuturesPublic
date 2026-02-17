@@ -13,14 +13,27 @@ A high-performance futures trading strategy backtester with GPU acceleration sup
 
 ## Setup
 
-1. Install dependencies:
+1. Install Git LFS (required for data file):
+```bash
+# Windows (via Chocolatey)
+choco install git-lfs
+
+# Or download from: https://git-lfs.github.com/
+```
+
+2. Clone the repository and pull LFS files:
+```bash
+git clone https://github.com/jasfromsolaris/BacktesterFutures.git
+cd BacktesterFutures
+git lfs pull
+```
+
+3. Install dependencies:
 ```bash
 pip install -r requirements.txt
 ```
 
-2. Place your historical data file (`NT_BarExport.txt`) in the project root
-
-3. Run the application:
+4. Run the application:
 ```bash
 python app.py
 ```
