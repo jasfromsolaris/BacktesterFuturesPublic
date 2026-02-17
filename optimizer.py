@@ -16,7 +16,7 @@ import math
 import itertools
 import threading
 from typing import List, Dict, Callable, Optional, Any
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed
 
 
 # ════════════════════════════════════════════════════════════
@@ -123,7 +123,7 @@ def _norm_pdf(x):
 # 1. Grid Search
 # ════════════════════════════════════════════════════════════
 
-def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1):
+def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
     """Exhaustive grid search over all parameter combinations."""
     points = space.grid_points()
     total = len(points)
@@ -136,8 +136,10 @@ def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1):
         r['params'] = combo
         return r
 
-    if n_workers > 1:
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+    if n_workers > 1 or executor is not None:
+        pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
+        own_pool = executor is None
+        try:
             futures = {}
             for pt in points:
                 if cancel_fn and cancel_fn():
@@ -151,6 +153,9 @@ def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1):
                 done[0] += 1
                 if progress_cb:
                     progress_cb(done[0], total)
+        finally:
+            if own_pool:
+                pool.shutdown(wait=True)
     else:
         for pt in points:
             if cancel_fn and cancel_fn():
@@ -167,7 +172,7 @@ def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1):
 # 2. Random Search
 # ════════════════════════════════════════════════════════════
 
-def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, n_workers=1):
+def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
     """Uniform random sampling from the parameter grid."""
     # Deduplicate
     seen = set()
@@ -191,8 +196,10 @@ def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, 
         r['params'] = combo
         return r
 
-    if n_workers > 1:
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+    if n_workers > 1 or executor is not None:
+        pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
+        own_pool = executor is None
+        try:
             futures = {}
             for pt in unique:
                 if cancel_fn and cancel_fn():
@@ -205,6 +212,9 @@ def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, 
                 done[0] += 1
                 if progress_cb:
                     progress_cb(done[0], total)
+        finally:
+            if own_pool:
+                pool.shutdown(wait=True)
     else:
         for pt in unique:
             if cancel_fn and cancel_fn():
@@ -285,7 +295,7 @@ def _expected_improvement(mu, sigma, best_y, xi=0.01):
 
 
 def bayesian_search(space, eval_fn, budget=100, n_initial=None,
-                    progress_cb=None, cancel_fn=None, n_workers=1):
+                    progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
     """Bayesian optimisation with GP-EI."""
     if n_initial is None:
         n_initial = max(10, 2 * space.dim)
@@ -295,9 +305,9 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
     X_obs, y_obs = [], []
     gp = _GaussianProcess()
 
-    # Phase 1: random warm-up (parallel when n_workers > 1)
+    # Phase 1: random warm-up (parallel when n_workers > 1 or executor)
     phase1_pts = [space.random_point() for _ in range(n_initial)]
-    if n_workers > 1:
+    if n_workers > 1 or executor is not None:
         done = [0]
         lock = threading.Lock()
         def _eval_one(pt):
@@ -311,13 +321,18 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
                 if progress_cb:
                     progress_cb(done[0], budget)
             return (pt, r)
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
+        own_pool = executor is None
+        try:
             for out in pool.map(_eval_one, phase1_pts):
                 if out is not None:
                     pt, r = out
                     results.append(r)
                     X_obs.append(space.normalize(pt))
                     y_obs.append(r.get('score', 0))
+        finally:
+            if own_pool:
+                pool.shutdown(wait=True)
     else:
         for i in range(n_initial):
             if cancel_fn and cancel_fn():
@@ -398,7 +413,7 @@ class _KDE1D:
 
 
 def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
-               progress_cb=None, cancel_fn=None, n_workers=1):
+               progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
     """Tree-Parzen Estimator optimization."""
     if n_initial is None:
         n_initial = max(20, 3 * space.dim)
@@ -407,9 +422,9 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
     results = []
     X_obs, y_obs = [], []
 
-    # Phase 1: random (parallel when n_workers > 1)
+    # Phase 1: random (parallel when n_workers > 1 or executor)
     phase1_pts = [space.random_point() for _ in range(n_initial)]
-    if n_workers > 1:
+    if n_workers > 1 or executor is not None:
         done = [0]
         lock = threading.Lock()
         def _eval_one(pt):
@@ -423,13 +438,18 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
                 if progress_cb:
                     progress_cb(done[0], budget)
             return (pt, r)
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
+        own_pool = executor is None
+        try:
             for out in pool.map(_eval_one, phase1_pts):
                 if out is not None:
                     pt, r = out
                     results.append(r)
                     X_obs.append(space.normalize(pt))
                     y_obs.append(r.get('score', 0))
+        finally:
+            if own_pool:
+                pool.shutdown(wait=True)
     else:
         for i in range(n_initial):
             if cancel_fn and cancel_fn():
@@ -498,7 +518,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
 # ════════════════════════════════════════════════════════════
 
 def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
-                 progress_cb=None, cancel_fn=None, n_workers=1):
+                 progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
     """Standard (μ/μ_w, λ)-CMA-ES in normalised [0,1]^d space."""
     dim = space.dim
 
@@ -572,9 +592,11 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
             sc = r.get('score', 0)
             return (j, r, sc)
 
-        if n_workers > 1:
+        if n_workers > 1 or executor is not None:
             eval_args = [(j, arx[j]) for j in range(n_to_eval)]
-            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
+            own_pool = executor is None
+            try:
                 for j, r, sc in pool.map(_eval_pop_item, eval_args):
                     if r is not None:
                         gen_results[j] = r
@@ -582,6 +604,9 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
                         evals += 1
                         if progress_cb:
                             progress_cb(evals, budget)
+            finally:
+                if own_pool:
+                    pool.shutdown(wait=True)
         else:
             for j in range(n_to_eval):
                 if evals >= budget or (cancel_fn and cancel_fn()):
@@ -773,7 +798,7 @@ def _nelder_mead(eval_fn_norm, x0, max_iter=50, tol=1e-6):
 
 
 def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
-                       n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1):
+                       n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
     """Sobol quasi-random exploration → Nelder-Mead local refinement."""
     if n_sobol is None:
         n_sobol = max(budget * 2 // 3, 10)
@@ -784,9 +809,9 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
     X_exp, y_exp = [], []
     lock = threading.Lock()
 
-    # Phase 1: Sobol exploration (parallel when n_workers > 1)
+    # Phase 1: Sobol exploration (parallel when n_workers > 1 or executor)
     sobol_pts = _generate_sobol(n_sobol, space.dim, skip=1)
-    if n_workers > 1:
+    if n_workers > 1 or executor is not None:
         def _eval_sobol(i):
             if evals[0] >= budget or (cancel_fn and cancel_fn()):
                 return None
@@ -799,7 +824,9 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
                 if progress_cb:
                     progress_cb(evals[0], budget)
             return (i, pt, r, r.get('score', 0))
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
+        own_pool = executor is None
+        try:
             for out in pool.map(_eval_sobol, range(n_sobol)):
                 if out is not None:
                     i, _, r, sc = out
@@ -808,6 +835,9 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
                     y_exp.append(sc)
                 if evals[0] >= budget:
                     break
+        finally:
+            if own_pool:
+                pool.shutdown(wait=True)
     else:
         for i in range(n_sobol):
             if evals[0] >= budget or (cancel_fn and cancel_fn()):
@@ -847,13 +877,18 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
                 progress_cb(evals[0], budget)
         return r.get('score', 0)
 
-    if n_workers > 1 and n_local_starts > 1:
+    if (n_workers > 1 or executor is not None) and n_local_starts > 1:
         def _run_local(start_idx):
             if evals[0] >= budget or (cancel_fn and cancel_fn()):
                 return
             _nelder_mead(_eval_norm, np.array(X_exp[start_idx]), max_iter=local_iters)
-        with ThreadPoolExecutor(max_workers=min(n_workers, n_local_starts)) as pool:
+        pool = executor if executor is not None else ThreadPoolExecutor(max_workers=min(n_workers, n_local_starts))
+        own_pool = executor is None
+        try:
             list(pool.map(_run_local, top_idx))
+        finally:
+            if own_pool:
+                pool.shutdown(wait=True)
     else:
         for ti in top_idx:
             if evals[0] >= budget or (cancel_fn and cancel_fn()):
@@ -1139,11 +1174,12 @@ def cpcv_score(
 def run_optimization(method, space, eval_fn, *,
                      budget=100, maximize=True,
                      progress_cb=None, cancel_fn=None,
-                     n_workers=1, **kwargs):
+                     n_workers=1, executor=None, **kwargs):
     """
     Run the chosen optimisation method.
 
     Returns list of result dicts sorted by score.
+    executor: optional ProcessPoolExecutor or ThreadPoolExecutor for parallel eval.
     """
     # For minimisation, negate scores internally then flip back
     if not maximize:
@@ -1154,24 +1190,24 @@ def run_optimization(method, space, eval_fn, *,
             return r
 
     if method == 'grid':
-        out = grid_search(space, eval_fn, progress_cb, cancel_fn, n_workers)
+        out = grid_search(space, eval_fn, progress_cb, cancel_fn, n_workers, executor)
     elif method == 'random':
-        out = random_search(space, eval_fn, budget, progress_cb, cancel_fn, n_workers)
+        out = random_search(space, eval_fn, budget, progress_cb, cancel_fn, n_workers, executor)
     elif method == 'bayesian':
         out = bayesian_search(space, eval_fn, budget,
-                              kwargs.get('n_initial'), progress_cb, cancel_fn, n_workers)
+                              kwargs.get('n_initial'), progress_cb, cancel_fn, n_workers, executor)
     elif method == 'tpe':
         out = tpe_search(space, eval_fn, budget,
                          kwargs.get('n_initial'), kwargs.get('gamma', 0.25),
-                         progress_cb, cancel_fn, n_workers)
+                         progress_cb, cancel_fn, n_workers, executor)
     elif method == 'cmaes':
         out = cmaes_search(space, eval_fn, budget,
                            kwargs.get('population_size'), kwargs.get('sigma0', 0.3),
-                           progress_cb, cancel_fn, n_workers)
+                           progress_cb, cancel_fn, n_workers, executor)
     elif method == 'sobol':
         out = sobol_local_search(space, eval_fn, budget,
                                  kwargs.get('n_sobol'), kwargs.get('n_local_starts', 5),
-                                 progress_cb, cancel_fn, n_workers)
+                                 progress_cb, cancel_fn, n_workers, executor)
     else:
         raise ValueError(f"Unknown method: {method}")
 

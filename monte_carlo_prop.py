@@ -337,6 +337,34 @@ def run_monte_carlo(
     return run_monte_carlo_from_daily_pnl(daily_pnl, params)
 
 
+def run_monte_carlo_from_daily_pnl_fast(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    funded_daily_pnl: Optional[Dict[str, float]] = None
+) -> Optional[SimulationResults]:
+    """
+    Fast Numba path for optimizer (metrics only, no curves).
+    Returns SimulationResults-like object or None if Numba unavailable.
+    """
+    try:
+        from monte_carlo_numba import run_monte_carlo_fast
+        fast = run_monte_carlo_fast(
+            daily_pnl, params.num_simulations, params.max_qualification_days,
+            params.master_account_sim_length_days or 365, params.starting_balance,
+            params.trailing_drawdown, params.profit_target, params.payout_threshold,
+            params.locked_trailing_stop, params.min_payout, params.max_payout_first_3,
+            params.consistency_rule_pct, params.eval_cost, params.pass_fee,
+            funded_daily_pnl,
+        )
+        out = SimulationResults()
+        out.qualification = fast["qualification"]
+        out.payouts = fast["payouts"]
+        out.master_survival = fast["master_survival"]
+        return out
+    except (ImportError, Exception):
+        return None
+
+
 def run_monte_carlo_from_daily_pnl(
     daily_pnl: Dict[str, float],
     params: PropFirmParams,
