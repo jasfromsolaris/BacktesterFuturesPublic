@@ -22,6 +22,7 @@
   <style>
     * { box-sizing: border-box; }
     body { font-family: 'Inter', sans-serif; }
+    html { scroll-behavior: smooth; }
     ::-webkit-scrollbar { width: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
@@ -59,9 +60,226 @@
 
     <main class="flex-1 overflow-y-auto bg-slate-950">
       <div class="max-w-6xl mx-auto p-8">
-        <div class="bg-slate-900 border border-slate-800 p-6">
-          <h2 class="text-xl font-semibold text-slate-100 mb-4">Guide</h2>
-          <p class="text-slate-400">Guide content will go here.</p>
+        <!-- Guide: Optimizer -->
+        <div class="bg-slate-900 border border-slate-800 p-6 mb-6">
+          <h1 class="text-2xl font-bold text-slate-100 mb-2">Optimizer Guide</h1>
+          <p class="text-slate-400 text-sm mb-6">A complete guide to optimizing trading algorithms in BananaAlgo. Assume you know nothing about optimization—we'll cover everything from the basics to advanced validation methods.</p>
+
+          <!-- Table of Contents -->
+          <nav class="border border-slate-700 rounded-lg p-4 mb-8 bg-slate-800/30">
+            <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider mb-3">Table of Contents</h3>
+            <ul class="space-y-1.5 text-sm text-slate-400">
+              <li><a href="#intro" class="hover:text-blue-400 transition-colors">1. What is Algorithm Optimization?</a></li>
+              <li><a href="#how-it-works" class="hover:text-blue-400 transition-colors">2. How the Optimizer Works</a></li>
+              <li><a href="#optimization-models" class="hover:text-blue-400 transition-colors">3. Optimization Models (Search Algorithms)</a></li>
+              <li><a href="#validation" class="hover:text-blue-400 transition-colors">4. In-Sample vs Walk-Forward vs CPCV</a></li>
+              <li><a href="#why-worse-robust" class="hover:text-blue-400 transition-colors">5. Why WFA/CPCV Results May Be Worse (But More Reliable)</a></li>
+              <li><a href="#cpu-gpu" class="hover:text-blue-400 transition-colors">6. CPU vs GPU: When to Use GPU</a></li>
+            </ul>
+          </nav>
+
+          <!-- Section 1: What is Optimization -->
+          <section id="intro" class="mb-10">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">1. What is Algorithm Optimization?</h2>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              A trading algorithm has <strong class="text-slate-200">parameters</strong>—things like entry thresholds, stop-loss distances, take-profit levels, or indicator periods. These parameters directly affect performance. <strong class="text-slate-200">Optimization</strong> is the process of finding the best combination of these parameters for your strategy.
+            </p>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              Instead of manually trying hundreds of combinations, the optimizer automates this search. You define <em>ranges</em> (e.g., RSI period from 10 to 30) and a <em>goal</em> (e.g., maximize profit factor), and the optimizer tests many combinations and returns the best ones.
+            </p>
+            <div class="bg-slate-800/50 border border-slate-700 rounded-lg p-4 mb-4">
+              <h4 class="text-sm font-semibold text-amber-400 mb-2">Key Concept</h4>
+              <p class="text-slate-400 text-sm">Optimization is not magic. It finds parameter values that perform well on your historical data. The quality of results depends heavily on how you validate them—more on that in sections 4 and 5.</p>
+            </div>
+          </section>
+
+          <!-- Section 2: How the Optimizer Works -->
+          <section id="how-it-works" class="mb-10">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">2. How the Optimizer Works</h2>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              The optimizer follows a simple loop:
+            </p>
+            <ol class="list-decimal list-inside space-y-2 text-slate-300 mb-4 ml-2">
+              <li><strong>You choose parameters to optimize</strong> — For each parameter (e.g., RSI period, stop loss), you set a <em>min</em>, <em>max</em>, and <em>step</em>. Parameters where min ≠ max are included in the search.</li>
+              <li><strong>You select an objective</strong> — What do you want to maximize or minimize? Profit factor, Sharpe ratio, Monte Carlo pass rate, etc.</li>
+              <li><strong>You pick a search method</strong> — How should the optimizer explore the parameter space? Grid (try everything), Random, Bayesian, TPE, CMA-ES, or Sobol.</li>
+              <li><strong>You choose a validation method</strong> — How should each combination be scored? In-sample (all data), Walk-Forward, or CPCV.</li>
+              <li><strong>The optimizer runs</strong> — For each evaluation, it runs a full backtest with the given parameters, optionally runs Monte Carlo simulations (for funded-account objectives), and computes a score. The best combinations are ranked and returned.</li>
+            </ol>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              Each evaluation involves: loading your historical data, running the strategy logic, computing metrics, and (optionally) running thousands of Monte Carlo simulations for funded-account metrics. The optimizer caches indicators and reuses them when parameters overlap to speed things up.
+            </p>
+          </section>
+
+          <!-- Section 3: Optimization Models -->
+          <section id="optimization-models" class="mb-10">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">3. Optimization Models (Search Algorithms)</h2>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              BananaAlgo implements six search algorithms. Each has trade-offs between speed, coverage, and how well it finds global optima.
+            </p>
+
+            <div class="space-y-6">
+              <!-- Grid -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-blue-400 mb-2">Grid Search (Exhaustive)</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> Tests every single combination in your parameter grid. If you have 5 values for A and 10 for B, it runs 50 evaluations—no shortcuts.</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Pros:</strong> Guaranteed to find the best combination within your grid. Deterministic—same input always gives same output. Easy to understand.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> When the total number of combinations is reasonable (under ~10,000). BananaAlgo caps at 50,000. Use larger step sizes to keep the grid manageable.</p>
+              </div>
+
+              <!-- Random -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-blue-400 mb-2">Random Search</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> Uniformly samples random points from your parameter space, up to a fixed budget (e.g., 200 evaluations).</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Pros:</strong> Fast coverage of large spaces. Doesn't require many evaluations. Often finds good solutions when the grid is huge.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> When grid search would have too many combinations (e.g., 100,000+). Use with a budget of 200–500 to get a reasonable sample.</p>
+              </div>
+
+              <!-- Bayesian -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-blue-400 mb-2">Bayesian (Gaussian Process + Expected Improvement)</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> Starts with random samples to build a model of the objective function. A Gaussian Process predicts where the objective might be high; Expected Improvement picks the next most promising point to evaluate. Repeats until budget is exhausted.</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Pros:</strong> Smart exploration—focuses on promising regions. Usually needs fewer evaluations than random search for similar quality.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> Medium-sized parameter spaces, smooth-ish objectives. Good when each evaluation is expensive (e.g., many MC sims, WFA/CPCV). Budget: 100–300 often sufficient.</p>
+              </div>
+
+              <!-- TPE -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-blue-400 mb-2">Tree-Parzen Estimators (TPE)</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> Splits past results into "good" and "bad" sets. Fits separate probability distributions to each. Samples new candidates from the "good" distribution, penalized by the "bad" one (higher density where good results cluster, lower where bad ones do).</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Pros:</strong> Handles discrete/categorical structure well. Often works better than Bayesian on noisy or non-smooth objectives. Industry standard (similar to Optuna's default).</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> General-purpose choice for most optimizations. Works well with Walk-Forward or CPCV validation. Budget: 150–500 recommended.</p>
+              </div>
+
+              <!-- CMA-ES -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-blue-400 mb-2">CMA-ES (Covariance Matrix Adaptation Evolution Strategy)</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> An evolutionary algorithm. Maintains a population of candidates and a covariance matrix. Each generation, samples new candidates from a multivariate normal distribution, evaluates them, and updates the mean and covariance toward better regions. Adapts step size and search shape automatically.</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Pros:</strong> No gradient needed. Robust to noisy objectives. Good for continuous parameters.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> When you have mostly continuous parameters and want an evolution-based search. Budget: 200+ for decent convergence.</p>
+              </div>
+
+              <!-- Sobol -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-blue-400 mb-2">Sobol Sequences + Nelder-Mead Local Search</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> Phase 1: Uses Sobol quasi-random sequences to cover the parameter space evenly (better than plain random). Phase 2: Takes the best points and runs Nelder-Mead local search (simplex method) around them to refine.</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Pros:</strong> Excellent space-filling in phase 1. Local search can polish good candidates. Good balance of exploration and exploitation.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> When you want both broad coverage and local refinement. Budget: 150–400.</p>
+              </div>
+            </div>
+
+            <div class="mt-4 bg-slate-800/50 border border-slate-700 rounded-lg p-4">
+              <h4 class="text-sm font-semibold text-slate-200 mb-2">Quick Selection Guide</h4>
+              <ul class="text-slate-400 text-sm space-y-1">
+                <li>• <strong class="text-slate-300">Small grid (&lt;5,000 combos)</strong> → Grid Search</li>
+                <li>• <strong class="text-slate-300">Large space, quick run</strong> → Random or TPE</li>
+                <li>• <strong class="text-slate-300">Best quality with limited budget</strong> → TPE or Bayesian</li>
+                <li>• <strong class="text-slate-300">Evolution-style search</strong> → CMA-ES</li>
+                <li>• <strong class="text-slate-300">Exploration + local refinement</strong> → Sobol</li>
+              </ul>
+            </div>
+          </section>
+
+          <!-- Section 4: Validation -->
+          <section id="validation" class="mb-10">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">4. In-Sample vs Walk-Forward vs CPCV</h2>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              How you <em>score</em> each parameter combination matters as much as how you search. The optimizer can score results in three ways:
+            </p>
+
+            <div class="space-y-6">
+              <!-- In-Sample -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-amber-400 mb-2">None (In-Sample)</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> The backtest runs on all your data. The score (e.g., profit factor, Sharpe) is computed on the entire result—every trade is used for the metric.</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Problem:</strong> You are optimizing parameters to fit the exact historical path. This is <strong class="text-amber-400">overfitting</strong>. The strategy "memorizes" the data. When you trade live or on new data, performance often collapses because the future is different from the past.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> Only for quick prototyping or when you fully understand the overfitting risk. For serious strategy development, prefer WFA or CPCV.</p>
+              </div>
+
+              <!-- WFA -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-emerald-400 mb-2">Walk-Forward Analysis (WFA)</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> Your trades are sorted by time and split into <em>n</em> chronological folds (e.g., 5). For each out-of-sample (OOS) fold, the optimizer uses only the <em>preceding</em> folds as "in-sample" and scores on the OOS fold. The final score is the average OOS score across folds.</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Modes:</strong> <em>Anchored</em> — in-sample grows from the start (fold 1, then 1+2, then 1+2+3, etc.). <em>Rolling</em> — in-sample is a fixed-length window (e.g., last 3 folds before the test fold).</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Why it helps:</strong> Each OOS fold is "unseen" when scoring. Parameters that perform well across multiple OOS periods are more likely to generalize to the future.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> Default choice for most optimizations. Balances robustness and computational cost. Use 5–10 splits; anchored is typical for growing history.</p>
+              </div>
+
+              <!-- CPCV -->
+              <div class="border border-slate-700 rounded-lg p-4 bg-slate-800/30">
+                <h3 class="text-lg font-semibold text-purple-400 mb-2">Combinatorial Purged Cross-Validation (CPCV)</h3>
+                <p class="text-slate-300 text-sm mb-2"><strong>How it works:</strong> From Marcos López de Prado's <em>Advances in Financial Machine Learning</em>. Splits trades into <em>n</em> chronological groups. Generates <strong>all</strong> C(n, k) train/test combinations (e.g., 6 groups, 2 test → 15 paths). For each split, <em>purges</em> trades near train/test boundaries and applies an <em>embargo</em> after each test period to prevent temporal leakage. The final score is the average OOS score across all paths.</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Purge & Embargo:</strong> Purge removes observations just before each test segment (info from the future could leak). Embargo removes observations just after each test segment (avoids overlap with the next train chunk).</p>
+                <p class="text-slate-300 text-sm mb-2"><strong>Why it's robust:</strong> Many more train/test configurations than WFA. Temporal purging reduces leakage. Produces a more stable, defensible estimate of out-of-sample performance.</p>
+                <p class="text-slate-300 text-sm"><strong>When to use:</strong> When you want the most robust validation and can afford the extra compute (each eval runs many paths). Use 6 groups, 2 test groups as a starting point.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Section 5: Why Worse But Robust -->
+          <section id="why-worse-robust" class="mb-10">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">5. Why WFA/CPCV Results May Be Worse (But More Reliable)</h2>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              It's common to see <strong class="text-slate-200">lower scores</strong> when using Walk-Forward or CPCV compared to in-sample. This is expected and actually a good sign.
+            </p>
+            <div class="space-y-4">
+              <h3 class="text-slate-200 font-semibold">In-Sample (Overfitting)</h3>
+              <p class="text-slate-300 text-sm leading-relaxed">
+                With in-sample scoring, the optimizer finds parameters that fit the <em>entire</em> history perfectly. That history includes noise, one-off events, and regime changes. The "best" parameters are often tailored to those quirks. The result looks great on paper but fails on new data.
+              </p>
+              <h3 class="text-slate-200 font-semibold">Walk-Forward / CPCV (Honest Estimate)</h3>
+              <p class="text-slate-300 text-sm leading-relaxed">
+                With WFA or CPCV, each combination is scored on data it was <em>not</em> trained on. The optimizer can't overfit to that OOS data. The score you get is an honest estimate of how the strategy would perform on unseen periods. It's usually lower because you're not "cheating" by fitting to the test set.
+              </p>
+              <div class="bg-emerald-900/20 border border-emerald-800/50 rounded-lg p-4">
+                <h4 class="text-sm font-semibold text-emerald-400 mb-2">Takeaway</h4>
+                <p class="text-slate-300 text-sm">
+                  <strong>Lower WFA/CPCV scores = more realistic.</strong> A strategy that scores 1.8 in-sample but 1.4 in WFA is likely more reliable than one that scores 2.5 in-sample. The 2.5 is probably overfitted. Always prefer parameters selected by WFA or CPCV when deploying to live or new data.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Section 6: CPU vs GPU -->
+          <section id="cpu-gpu" class="mb-10">
+            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">6. CPU vs GPU: When to Use GPU</h2>
+            <p class="text-slate-300 mb-4 leading-relaxed">
+              BananaAlgo supports both <strong class="text-slate-200">CPU</strong> and <strong class="text-slate-200">GPU</strong> execution for the optimizer. GPU acceleration can speed things up, but it's not always better—and it requires compatible hardware.
+            </p>
+
+            <h3 class="text-slate-200 font-semibold mb-3">What Runs on GPU</h3>
+            <p class="text-slate-300 text-sm mb-4 leading-relaxed">
+              When GPU mode is enabled, the <strong>backtest kernel</strong> and <strong>Monte Carlo simulations</strong> can run on an NVIDIA GPU (via Numba CUDA). The GPU excels at running many similar computations in parallel—e.g., hundreds of backtests or thousands of MC paths at once.
+            </p>
+
+            <h3 class="text-slate-200 font-semibold mb-3">When to Use GPU</h3>
+            <ul class="list-disc list-inside space-y-2 text-slate-300 text-sm mb-4 ml-2">
+              <li><strong>Grid Search</strong> — GPU benefits most here. Grid search evaluates many combinations; GPU batch processing can run many backtests in parallel. Expect roughly 5× speedup for MC-heavy objectives.</li>
+              <li><strong>Large Monte Carlo workloads</strong> — If you're optimizing for funded-account metrics (pass rate, payout %, etc.) with 2000+ MC sims per eval, GPU significantly reduces MC time (often ~5× faster).</li>
+              <li><strong>Many parameters / large budget</strong> — The more evaluations you run, the more you benefit from GPU throughput.</li>
+            </ul>
+
+            <h3 class="text-slate-200 font-semibold mb-3">When CPU Is Fine (or Better)</h3>
+            <ul class="list-disc list-inside space-y-2 text-slate-300 text-sm mb-4 ml-2">
+              <li><strong>TPE, Bayesian, CMA-ES, Sobol</strong> — These methods evaluate one (or a few) combinations at a time. GPU batch benefits are smaller. You still get ~1.7× speedup from GPU for MC, but the gain is less dramatic than with grid.</li>
+              <li><strong>No Monte Carlo</strong> — If you're only optimizing backtest metrics (profit factor, Sharpe, etc.), each eval is quick. GPU helps less; CPU is often sufficient.</li>
+              <li><strong>Walk-Forward or CPCV</strong> — Validation (splitting trades, purging, scoring folds) runs on CPU. The backtest/MC part can use GPU, but the validation overhead is unchanged. GPU still helps, but the overall speedup is less than for plain in-sample grid.</li>
+              <li><strong>No NVIDIA GPU</strong> — GPU mode requires an NVIDIA GPU with CUDA support (compute capability ≥ 3.5). On Mac (no NVIDIA), or if CUDA drivers aren't installed, GPU mode is disabled; the app falls back to CPU.</li>
+            </ul>
+
+            <div class="bg-slate-800/50 border border-slate-700 rounded-lg p-4">
+              <h4 class="text-sm font-semibold text-slate-200 mb-2">Summary</h4>
+              <p class="text-slate-400 text-sm">
+                <strong class="text-slate-300">Use GPU when:</strong> You have an NVIDIA GPU, you're running Grid Search or large budgets, and/or you're using Monte Carlo (funded objectives). You'll see the biggest gains.<br><br>
+                <strong class="text-slate-300">Stick with CPU when:</strong> No GPU available, small runs, or backtest-only objectives. The optimizer works fine on CPU; GPU is an optional speedup.
+              </p>
+            </div>
+          </section>
+
+          <!-- Footer -->
+          <div class="border-t border-slate-700 pt-6 mt-8">
+            <p class="text-slate-500 text-xs">For more details, explore the Optimize page and experiment with different methods and validation settings.</p>
+          </div>
         </div>
       </div>
     </main>
