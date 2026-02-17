@@ -59,9 +59,319 @@
 
     <main class="flex-1 overflow-y-auto bg-slate-950">
       <div class="max-w-6xl mx-auto p-8">
-        <div class="bg-slate-900 border border-slate-800 p-6">
-          <h2 class="text-xl font-semibold text-slate-100 mb-4">Guide</h2>
-          <p class="text-slate-400">Guide content will go here.</p>
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mb-6">
+          <h2 class="text-2xl font-semibold text-slate-100 mb-2">Algorithm Variables Guide</h2>
+          <p class="text-slate-400 mb-6">This guide explains every variable in the BananaAlgo trading algorithm and how changing each one affects backtest behavior. Use it to tune your strategy manually or to understand what the Optimizer is searching.</p>
+
+          <!-- Table of Contents -->
+          <nav class="mb-8 p-4 bg-slate-800/50 rounded-lg border border-slate-700">
+            <h3 class="text-sm font-semibold text-slate-300 mb-3 uppercase tracking-wider">Quick Navigation</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+              <a href="#ema-atr" class="text-blue-400 hover:text-blue-300">EMA & ATR</a>
+              <a href="#tp-sl" class="text-blue-400 hover:text-blue-300">TP / SL (Take Profit & Stop Loss)</a>
+              <a href="#position" class="text-blue-400 hover:text-blue-300">Position Sizing</a>
+              <a href="#session" class="text-blue-400 hover:text-blue-300">Session Times</a>
+              <a href="#trailing" class="text-blue-400 hover:text-blue-300">Trailing Stop</a>
+              <a href="#risk" class="text-blue-400 hover:text-blue-300">Risk Management</a>
+              <a href="#adx" class="text-blue-400 hover:text-blue-300">ADX Filter</a>
+              <a href="#rsi" class="text-blue-400 hover:text-blue-300">RSI Filter</a>
+              <a href="#filters" class="text-blue-400 hover:text-blue-300">Filters (on/off)</a>
+              <a href="#vix" class="text-blue-400 hover:text-blue-300">VIX Adaptation</a>
+              <a href="#instrument" class="text-blue-400 hover:text-blue-300">Instrument & Costs</a>
+            </div>
+          </nav>
+
+          <!-- EMA & ATR -->
+          <section id="ema-atr" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">EMA & ATR</h3>
+            <p class="text-slate-400 mb-4">These parameters control the core technical indicators used for signal generation and position sizing.</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Fast EMA Period <span class="text-slate-500 font-normal">(default: 9)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Period for the fast Exponential Moving Average on the close price. The strategy uses the crossover of Fast EMA and Slow EMA (MACD-style) to gauge trend direction.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of increasing:</strong> Slower reaction to price; fewer but potentially smoother signals. <strong>Decreasing:</strong> More sensitive, more signals but may catch more noise.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Slow EMA Period <span class="text-slate-500 font-normal">(default: 24)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Period for the slow EMA. Fast minus Slow = MACD histogram. Long signals require Fast &gt; Slow with positive slope; short signals require Fast &lt; Slow with negative slope.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of increasing:</strong> Broader trend filter, fewer crossovers. <strong>Decreasing:</strong> More responsive, more signals.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">ATR Period <span class="text-slate-500 font-normal">(default: 14)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Period for the Average True Range (Wilder smoothing). ATR measures volatility and is used to set stop-loss and take-profit distances in ATR multiples.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of increasing:</strong> Smoother ATR, wider stops/targets in volatile periods. <strong>Decreasing:</strong> Tighter stops, more sensitive to recent volatility.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">ATR Smooth Period <span class="text-slate-500 font-normal">(default: 5)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">EMA period applied to smooth the raw ATR. The smoothed ATR is used for trailing stop calculations.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Smoother ATR reduces choppy trailing stops; larger values = more lag.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Range EMA Period <span class="text-slate-500 font-normal">(default: 5)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">EMA used for Opening Range Breakout (ORB) detection. When Require ORB is on, the range EMA must cross above the range high (long) or below the range low (short) to trigger a breakout.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Shorter = faster breakout confirmation; longer = fewer false breakouts but delayed entries.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">EMA Slope Threshold <span class="text-slate-500 font-normal">(default: 1.0)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Minimum slope (in ticks) required for both Fast and Slow EMA to confirm a trend. Slope = (current EMA − previous EMA). Long requires positive slope above threshold; short requires negative slope below −threshold.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of increasing:</strong> Stricter trend filter, fewer entries. <strong>Decreasing:</strong> More entries, including weaker trends.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- TP / SL -->
+          <section id="tp-sl" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">TP / SL (Take Profit & Stop Loss)</h3>
+            <p class="text-slate-400 mb-4">These set exit levels as multiples of ATR at entry. Contracts are split across multiple TP levels.</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">TP1–TP5 (ATR x) <span class="text-slate-500 font-normal">(defaults: 1.5, 2.0, 3.0, 4.0, 6.0)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Take-profit distances as ATR multiples. TP1 is closest, TP5 furthest. Contracts are divided evenly across active levels (see # TP Levels). Each level exits when price reaches that distance from entry.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Tighter TPs (lower multipliers) = smaller targets, more hits, lower average win. Wider TPs = larger targets, fewer hits, potentially larger wins. Balance with ATR period and market volatility.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">SL (ATR x) <span class="text-slate-500 font-normal">(default: 1.0)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Initial stop-loss distance as an ATR multiple. Applies to the full position until break-even or trailing logic overrides.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of increasing:</strong> Wider stops, fewer stopped-out trades, larger potential losses. <strong>Decreasing:</strong> Tighter risk per trade, more stop-outs.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">BE Cushion (ticks) <span class="text-slate-500 font-normal">(default: 15)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When Enable Break-Even SL is on, after the first TP level hits, the stop is moved to entry + this cushion (long) or entry − cushion (short). Provides a small buffer above/below entry before locking in break-even.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Larger cushion = more room for price to breathe but less protection. Smaller = tighter protection but may get stopped before reaching BE.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2"># TP Levels <span class="text-slate-500 font-normal">(default: 5)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Number of take-profit levels used (1–5). Contracts = Contracts ÷ NumTPLevels per level. Fewer levels = fewer exits, larger average position per level.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> 1 level = all-or-nothing at one target. 5 levels = scaled exits from TP1 to TP5.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Position -->
+          <section id="position" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Position Sizing</h3>
+            <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+              <h4 class="font-medium text-slate-200 mb-2">Contracts <span class="text-slate-500 font-normal">(default: 5)</span></h4>
+              <p class="text-slate-400 text-sm mb-2">Total number of contracts per trade. Divided evenly across TP levels. Must be ≥ NumTPLevels; typically a multiple of NumTPLevels for even distribution.</p>
+              <p class="text-slate-500 text-xs"><strong>Effect:</strong> Direct impact on PnL magnitude and risk. More contracts = higher dollar swings.</p>
+            </div>
+          </section>
+
+          <!-- Session -->
+          <section id="session" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Session Times</h3>
+            <p class="text-slate-400 mb-4">All times are in EST (US Eastern). The backtester converts to CT for bar data if needed.</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Start Hour / Start Minute <span class="text-slate-500 font-normal">(default: 9:30)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Session start time. With Require ORB, this is when the opening range begins building.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Range Minutes <span class="text-slate-500 font-normal">(default: 15)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Duration of the opening range in minutes. Range is locked at Start + RangeMinutes. After that, breakouts are valid. E.g. 9:30 + 15 min = range until 9:45.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Shorter = quicker breakout window, more volatile range. Longer = more established range, potentially cleaner breakouts.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">End Hour / End Minute <span class="text-slate-500 font-normal">(default: 16:00)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Session end. No new entries after this; open positions are closed at session boundary (TimeExit).</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Last Entry Hour / Last Entry Minute <span class="text-slate-500 font-normal">(default: 11:00)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Cutoff for new entries. No new trades initiated after this time. Existing positions can still run to TP/SL or End time.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of moving earlier:</strong> Fewer trades, avoids late-session chop. <strong>Moving later:</strong> More opportunities, but may include lower-quality afternoon setups.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Allow Reversal Trades <span class="text-slate-500 font-normal">(default: false)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When enabled with Reverse On Opposite Signal, allows entering a short immediately after closing a long (and vice versa) on opposite signal. When disabled, shorts require price below VWAP even after a long exit.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Trailing Stop -->
+          <section id="trailing" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Trailing Stop</h3>
+            <p class="text-slate-400 mb-4">Optional trailing stop that locks in profits after price moves favorably.</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Enable Trailing SL <span class="text-slate-500 font-normal">(default: false)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Master switch. When on, the stop trails price by Trail ATR Mult × ATR (smoothed).</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Trail At TP Level <span class="text-slate-500 font-normal">(default: 2)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">TP level at which trailing begins. 0 = trail from entry. 1 = after TP1 hits. 2 = after TP2, etc. Delays trailing until some profit is secured.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Higher = more room for runners but later protection. 0 = immediate trailing, may exit early on normal pullbacks.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Trail ATR Mult <span class="text-slate-500 font-normal">(default: 1.0)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Distance of trailing stop from current price, in ATR multiples. Long: stop = close − (ATR × mult). Short: stop = close + (ATR × mult). Only tightens; never loosens.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of increasing:</strong> Looser trail, more room for pullbacks. <strong>Decreasing:</strong> Tighter trail, may exit on normal volatility.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Risk -->
+          <section id="risk" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Risk Management</h3>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Max Daily DD ($) <span class="text-slate-500 font-normal">(default: 500)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Maximum allowable drawdown from session start. If realized + unrealized loss exceeds this, trading stops for the rest of the day.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Lower = stricter daily loss cap. Higher = more room but larger potential daily loss.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Profit Target ($) <span class="text-slate-500 font-normal">(default: 0)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Optional daily profit target. When realized PnL reaches this, no new trades for the day. 0 = disabled.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Use to lock in gains and avoid giving back profits (e.g. prop firm style).</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Max Consec Losses <span class="text-slate-500 font-normal">(default: 3)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When Enable Consecutive Loss Stop is on, after this many losses in a row, trading stops for the session. Resets at session start.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Lower = stricter stop after a bad streak. Higher = more room to recover.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Delay After Loss (min) <span class="text-slate-500 font-normal">(default: 0)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Cool-down period after a loss before the next trade can be taken. 0 = no delay.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Reduces revenge trading; gives market time to reset after a stop-out.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- ADX -->
+          <section id="adx" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">ADX Filter</h3>
+            <p class="text-slate-400 mb-4">ADX measures trend strength. When Use ADX Filter is on, entries require ADX above the minimum.</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">ADX Period <span class="text-slate-500 font-normal">(default: 14)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Period for ADX calculation (Directional Index + Wilder smoothing).</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">ADX Smooth <span class="text-slate-500 font-normal">(default: 3)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">EMA period to smooth ADX before filtering.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">ADX Minimum <span class="text-slate-500 font-normal">(default: 25)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Minimum smoothed ADX for trade entry. &lt; 25 = ranging; ≥ 25 = trending. Higher = fewer but stronger-trend entries.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect of increasing:</strong> Stricter, fewer trades in chop. <strong>Decreasing:</strong> More entries, including weak trends.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- RSI -->
+          <section id="rsi" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">RSI Filter</h3>
+            <p class="text-slate-400 mb-4">When Use RSI Filter is on, longs require RSI ≥ Long Min RSI; shorts require RSI ≤ Short Max RSI. RSI is computed on 60-minute bars.</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">RSI Period <span class="text-slate-500 font-normal">(default: 24)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Lookback period for RSI on the 60-min series.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Long Min RSI <span class="text-slate-500 font-normal">(default: 40)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Longs only when RSI ≥ this. Avoids buying oversold bounces on the higher timeframe.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Short Max RSI <span class="text-slate-500 font-normal">(default: 56)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Shorts only when RSI ≤ this. Avoids shorting oversold dips.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Filters -->
+          <section id="filters" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Filters (on/off)</h3>
+            <p class="text-slate-400 mb-4">Boolean toggles that add or remove conditions from the strategy.</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Require ORB <span class="text-slate-500 font-normal">(default: true)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When on, trades only after an Opening Range Breakout. The range is built from Start to Start+RangeMinutes. Entry requires range EMA to cross above range high (long) or below range low (short), plus other filters.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Core of the strategy. Off = any EMA/VWAP/ADX setup can trigger (more signals, potentially noisier).</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Trade In Range After Break <span class="text-slate-500 font-normal">(default: false)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When Require ORB is on: if false, you can only enter when price has broken out (above range high or below range low). If true, once a breakout has occurred, you can also take reverse setups while price is back in range.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> More flexible; allows re-entries and reversals inside the range after an initial break.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">VWAP StdDev Filter <span class="text-slate-500 font-normal">(default: true)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Entry price must be within VWAP ± 2 standard deviations. Prevents chasing extreme moves far from mean.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Off = entries allowed even when price is far from VWAP (more aggressive).</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">VWAP Early Exit <span class="text-slate-500 font-normal">(default: false)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When on, if price crosses back through VWAP against the position before hitting TP/SL, the stop is moved to VWAP and the trade exits at VWAP (early exit on mean reversion).</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> Cuts losers faster when price fails; may exit before full TP on strong trends.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Enable Break-Even SL <span class="text-slate-500 font-normal">(default: false)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">After first TP level hits, move stop to entry ± BE Cushion. Locks in no-loss outcome for remaining contracts.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Consecutive Loss Stop <span class="text-slate-500 font-normal">(default: true)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Stops new trades for the session after Max Consecutive Losses.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Reverse On Opposite Signal <span class="text-slate-500 font-normal">(default: false)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When in a position and TP1 has been hit, if an opposite signal (e.g. short when in long) appears, close the current trade and enter the opposite direction. Requires all filters (ADX, VWAP, RSI, etc.) to pass for the reverse.</p>
+                <p class="text-slate-500 text-xs"><strong>Effect:</strong> More active; can capture trend reversals. Off = ride position to TP/SL only.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIX -->
+          <section id="vix" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">VIX Adaptation</h3>
+            <p class="text-slate-400 mb-4">Filter trades by the CBOE Volatility Index. Requires VIX data (data/VIX.csv or auto-fetch from Yahoo).</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Use VIX Filter <span class="text-slate-500 font-normal">(default: false)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">When on, only trade when VIX (on the bar's date) is within [VIX Min, VIX Max]. No VIX data = filter passes (no blocking).</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">VIX Min / VIX Max <span class="text-slate-500 font-normal">(defaults: 0, 999)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Range in which VIX must fall to allow trading. 0 = no minimum; 999 = no maximum. Use Optimizer's VIX Analysis to find regimes where your strategy performs best, then set these accordingly.</p>
+                <p class="text-slate-500 text-xs"><strong>Example:</strong> VIX 15–25 = moderate volatility; avoid extreme fear (&gt;30) or complacency (&lt;12).</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Instrument -->
+          <section id="instrument" class="mb-10 scroll-mt-6">
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Instrument & Costs</h3>
+            <p class="text-slate-400 mb-4">These affect PnL calculation and fills. Defaults are for MNQ (Micro E-mini Nasdaq).</p>
+
+            <div class="space-y-4">
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Tick Size <span class="text-slate-500 font-normal">(default: 0.25)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Minimum price increment. Used for rounding SL/TP and slippage. MNQ = 0.25.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Point Value <span class="text-slate-500 font-normal">(default: 2.0)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Dollar value per full point move. MNQ = $2 per point. Used for PnL: (exit − entry) × PointValue × Contracts.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Slippage Ticks <span class="text-slate-500 font-normal">(default: 1)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Ticks assumed against you per fill (entry and forced exits). More conservative = higher value.</p>
+              </div>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <h4 class="font-medium text-slate-200 mb-2">Commission Per Contract <span class="text-slate-500 font-normal">(default: 0.65)</span></h4>
+                <p class="text-slate-400 text-sm mb-2">Per side ($). Round-trip = 2 × this. Applied to each contract on entry and exit.</p>
+              </div>
+            </div>
+          </section>
+
+          <div class="mt-8 pt-6 border-t border-slate-700">
+            <p class="text-slate-500 text-sm">For optimization, use the <a href="/optimize" class="text-blue-400 hover:text-blue-300">Optimize</a> tab to search over parameter ranges. The optimizer can use Walk-Forward Analysis or CPCV to reduce overfitting.</p>
+          </div>
         </div>
       </div>
     </main>
