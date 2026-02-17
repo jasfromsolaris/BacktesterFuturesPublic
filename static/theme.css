@@ -1,0 +1,50 @@
+/**
+ * Application Color Themes
+ * Default: Slate Dark (Tailwind slate palette)
+ * Jet Black: True black backgrounds, neutral grays
+ */
+
+/**
+ * Jet Black theme: true black (#000) backgrounds, neutral grays.
+ * Slate Dark (default): no overrides, uses Tailwind slate palette.
+ */
+
+/* Jet Black: override Tailwind slate backgrounds */
+html.theme-jet-black .bg-slate-950 { background-color: #000000 !important; }
+html.theme-jet-black .bg-slate-900 { background-color: #0a0a0a !important; }
+html.theme-jet-black .bg-slate-800 { background-color: #111111 !important; }
+html.theme-jet-black .bg-slate-800\/30 { background-color: rgba(17, 17, 17, 0.3) !important; }
+html.theme-jet-black .bg-slate-800\/50 { background-color: rgba(17, 17, 17, 0.5) !important; }
+html.theme-jet-black .bg-slate-700 { background-color: #1a1a1a !important; }
+html.theme-jet-black .bg-slate-600 { background-color: #262626 !important; }
+
+/* Jet Black: borders */
+html.theme-jet-black .border-slate-800 { border-color: #1a1a1a !important; }
+html.theme-jet-black .border-slate-700 { border-color: #262626 !important; }
+html.theme-jet-black .hover\:border-slate-700:hover { border-color: #262626 !important; }
+
+/* Jet Black: text */
+html.theme-jet-black .text-slate-100 { color: #fafafa !important; }
+html.theme-jet-black .text-slate-200 { color: #d4d4d4 !important; }
+html.theme-jet-black .text-slate-300 { color: #a3a3a3 !important; }
+html.theme-jet-black .text-slate-400 { color: #737373 !important; }
+html.theme-jet-black .text-slate-500 { color: #525252 !important; }
+html.theme-jet-black .hover\:text-slate-200:hover { color: #d4d4d4 !important; }
+html.theme-jet-black .hover\:text-slate-300:hover { color: #a3a3a3 !important; }
+
+/* Jet Black: modal & tooltip */
+html.theme-jet-black .modal-content { background: #000000 !important; border-color: #1a1a1a !important; }
+html.theme-jet-black .stat-tooltip .tooltip-text { background: #111111 !important; color: #e5e5e5 !important; border-color: #262626 !important; }
+html.theme-jet-black .stat-tooltip .tooltip-text strong { color: #60a5fa !important; }
+html.theme-jet-black .stat-tooltip .tooltip-text::after { border-color: transparent transparent transparent #111111 !important; }
+
+/* Jet Black: scrollbar */
+html.theme-jet-black ::-webkit-scrollbar-thumb { background: #404040 !important; }
+html.theme-jet-black ::-webkit-scrollbar-thumb:hover { background: #525252 !important; }
+
+/* Jet Black: loading bar */
+html.theme-jet-black .loading-bar { background: #1a1a1a !important; }
+
+/* Jet Black: additional variants */
+html.theme-jet-black .bg-slate-900\/60 { background-color: rgba(10, 10, 10, 0.6) !important; }
+html.theme-jet-black .text-slate-600 { color: #525252 !important; }

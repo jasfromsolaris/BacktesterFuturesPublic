@@ -1,10 +1,13 @@
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
+  <script>(function(){var t;try{t=localStorage.getItem('bananaalgo-ui-theme')||'slate-dark';}catch(e){t='slate-dark';}document.documentElement.classList.add(t==='jet-black'?'theme-jet-black':'theme-slate-dark');})();</script>
+  <link rel="stylesheet" href="/static/theme.css">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Settings - BananaAlgo Backtester</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/static/theme.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <script>
@@ -90,6 +93,26 @@
     <!-- ═══ Content Area ═══ -->
     <main class="flex-1 overflow-y-auto bg-slate-950">
       <div class="max-w-6xl mx-auto p-8 space-y-6">
+        
+        <!-- UI Theme Section -->
+        <div class="bg-slate-900 border border-slate-800 p-6">
+          <h2 class="text-xl font-semibold text-slate-100 mb-4">Appearance</h2>
+          <div class="space-y-3">
+            <h3 class="text-sm font-semibold text-slate-300">UI Theme</h3>
+            <div class="flex flex-wrap gap-3">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="ui-theme" value="slate-dark" class="w-4 h-4 text-blue-600 bg-slate-800 border-slate-600 focus:ring-blue-500">
+                <span class="text-slate-200">Slate Dark</span>
+                <span class="text-slate-500 text-xs">(default)</span>
+              </label>
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="ui-theme" value="jet-black" class="w-4 h-4 text-blue-600 bg-slate-800 border-slate-600 focus:ring-blue-500">
+                <span class="text-slate-200">Jet Black</span>
+                <span class="text-slate-500 text-xs">(true black)</span>
+              </label>
+            </div>
+          </div>
+        </div>
         
         <!-- System Information Section -->
         <div class="bg-slate-900 border border-slate-800 p-6">
@@ -364,6 +387,20 @@
     }
     
 
+    // ── Theme selector ──
+    function initThemeSelector() {
+      const radios = document.querySelectorAll('input[name="ui-theme"]');
+      const current = (typeof window.getUITheme === 'function' ? window.getUITheme() : 'slate-dark');
+      radios.forEach(r => {
+        r.checked = r.value === current;
+        r.addEventListener('change', () => {
+          if (r.checked && typeof window.setUITheme === 'function') {
+            window.setUITheme(r.value);
+          }
+        });
+      });
+    }
+
     // ── Initialize ──
     async function init() {
       // Load data info in header (non-blocking)
@@ -389,6 +426,8 @@
       requestAnimationFrame(() => {
         renderSavedBacktestsList();
       });
+
+      initThemeSelector();
     }
 
     // ── Saved Backtests Management ──
