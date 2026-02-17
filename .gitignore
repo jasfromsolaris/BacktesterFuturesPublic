@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data files - exclude individual contract files (keep continuous and main export)
+MNQ *.Last.txt
+MNQ_Continuous*.txt
+
+# User data
+saved_backtests/
+optimizer_templates/
+
+# Logs
+*.log
+
+# Temporary files
+*.csv
+*.md
+!README.md

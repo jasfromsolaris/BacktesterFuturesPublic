@@ -1,0 +1,1688 @@
+"""
+BananaAlgo Backtester — Web Application
+FastAPI backend serving backtest API + static dashboard.
+"""
+import os
+import sys
+
+# ── Auto-disable CUDA simulator mode if enabled (must be before numba imports) ──
+if os.environ.get('NUMBA_ENABLE_CUDASIM') == '1':
+    print("WARNING: NUMBA_ENABLE_CUDASIM=1 detected. Disabling simulator mode to use real GPU...")
+    os.environ.pop('NUMBA_ENABLE_CUDASIM', None)
+    print("  Simulator mode disabled. Real GPU will be used.")
+
+import time
+import asyncio
+import math
+import json
+import statistics as _stat
+from bisect import bisect_left
+from pathlib import Path
+from dataclasses import asdict
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from datetime import datetime
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+# ── Import backtester engine ──
+from backtester import (
+    StrategyParams, Bar, Indicators, load_data, compute_indicators,
+    BananaBacktester,
+)
+
+# ── Import Monte Carlo simulation ──
+from monte_carlo_prop import (
+    PropFirmParams, run_monte_carlo_from_daily_pnl, SimulationResults,
+)
+
+# ── Import optimizer engine ──
+from optimizer import (
+    ParamSpace, run_optimization,
+    walk_forward_score, cpcv_score, compute_fold_metrics,
+)
+
+# ── Import Numba-compiled fast backtest kernel ──
+from backtester_numba import (
+    bars_to_arrays, indicators_to_arrays,
+    params_to_arrays, run_fast_backtest, warmup_kernel,
+    is_gpu_available, get_gpu_info, run_gpu_batch_backtest,
+)
+
+# ═══════════════════════════════════════════════════════════
+# App setup
+# ═══════════════════════════════════════════════════════════
+
+DATA_FILE = "NT_BarExport.txt"
+BASE_DIR = Path(__file__).parent
+
+app = FastAPI(title="BananaAlgo Backtester")
+
+# Thread pool for CPU-bound backtest work
+executor = ThreadPoolExecutor(max_workers=2)
+
+# Global bar data (loaded once at startup)
+bars = None
+bar_arrays = None   # Numba struct-of-arrays (converted once at startup)
+data_info = {}
+
+# Last backtest state (for trade chart requests)
+last_indicators = None
+last_completed_trades = None
+
+# Progress tracking (updated by backtest thread, read by polling endpoint)
+backtest_progress = {
+    "phase": "idle",    # "idle" | "indicators" | "backtest" | "done"
+    "percent": 0,
+    "bars_done": 0,
+    "total_bars": 0,
+    "trades": 0,
+    "pnl": 0.0,
+}
+
+# Optimizer progress tracking
+optimizer_progress = {
+    "status": "idle",        # "idle" | "running" | "done" | "cancelled"
+    "method": "",
+    "evals_done": 0,
+    "evals_total": 0,
+    "best_score": None,
+    "best_params": None,
+    "elapsed_sec": 0,
+}
+optimizer_cancel_flag = False
+
+
+@app.on_event("startup")
+async def startup():
+    global bars, bar_arrays, data_info
+    
+    data_path = BASE_DIR / DATA_FILE
+    print(f"Loading data from {data_path}...")
+    t0 = time.time()
+    bars = load_data(str(data_path))
+    elapsed = time.time() - t0
+    print(f"  Loaded {len(bars):,} bars in {elapsed:.1f}s")
+    if bars:
+        data_info = {
+            "total_bars": len(bars),
+            "start_date": bars[0].dt.strftime("%Y-%m-%d"),
+            "end_date": bars[-1].dt.strftime("%Y-%m-%d"),
+            "file": DATA_FILE,
+        }
+        # Convert to NumPy struct-of-arrays for Numba kernel
+        print("  Converting bar data to NumPy arrays...")
+        t1 = time.time()
+        bar_arrays = bars_to_arrays(bars)
+        print(f"  Converted in {time.time()-t1:.1f}s")
+        # Warmup Numba kernel (compiles on first call, cached after)
+        print("  Warming up Numba JIT kernel (first-time compile)...")
+        t2 = time.time()
+        warmup_kernel()
+        print(f"  Numba kernel ready in {time.time()-t2:.1f}s")
+        
+        # Check GPU status
+        try:
+            gpu_info = get_gpu_info()
+            if gpu_info.get("available") and gpu_info.get("compatible"):
+                mem_gb = gpu_info.get('total_memory_mb', 0) // 1024
+                print(f"  GPU: {gpu_info.get('device_name')} ({mem_gb} GB VRAM)")
+            elif gpu_info.get("compatibility_reason"):
+                print(f"  GPU: {gpu_info.get('compatibility_reason')}")
+        except:
+            pass  # GPU check failed, continue anyway
+    
+    print(f"  Range: {data_info.get('start_date')} -> {data_info.get('end_date')}")
+    print("  Ready.")
+
+
+# ═══════════════════════════════════════════════════════════
+# Helpers
+# ═══════════════════════════════════════════════════════════
+
+def _find_bar_index(target_dt):
+    """Binary search for bar index closest to target datetime."""
+    lo, hi = 0, len(bars) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if bars[mid].dt < target_dt:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+# ═══════════════════════════════════════════════════════════
+# Routes
+# ═══════════════════════════════════════════════════════════
+
+@app.get("/")
+async def root():
+    return FileResponse(str(BASE_DIR / "static" / "index.html"))
+
+
+@app.get("/api/info")
+async def get_info():
+    """Return data file info."""
+    return data_info
+
+
+@app.get("/api/defaults")
+async def get_defaults():
+    """Return default strategy parameters."""
+    d = asdict(StrategyParams())
+    return d
+
+
+@app.post("/api/backtest")
+async def api_backtest(request: Request):
+    """Run a backtest with the given parameters."""
+    body = await request.json()
+
+    # Filter to valid StrategyParams keys
+    valid_keys = set(asdict(StrategyParams()).keys())
+    params_dict = {}
+    for k, v in body.items():
+        if k in valid_keys:
+            params_dict[k] = v
+
+    loop = asyncio.get_event_loop()
+    try:
+        result = await loop.run_in_executor(executor, _run_backtest_sync, params_dict)
+        return result
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/api/progress")
+async def get_progress():
+    """Return current backtest progress (polled by frontend)."""
+    return backtest_progress
+
+
+@app.get("/api/optimizer-progress")
+async def get_optimizer_progress():
+    """Return current optimizer progress (polled by frontend)."""
+    return optimizer_progress
+
+
+@app.post("/api/optimizer-cancel")
+async def cancel_optimizer():
+    """Cancel a running optimization."""
+    global optimizer_cancel_flag
+    optimizer_cancel_flag = True
+    return {"status": "cancel_requested"}
+
+
+@app.get("/api/trade-chart/{trade_idx}")
+async def get_trade_chart(trade_idx: int):
+    """Return candlestick data + overlays for a specific trade."""
+    if last_completed_trades is None or last_indicators is None:
+        return JSONResponse(status_code=400, content={"error": "No backtest results available"})
+
+    if trade_idx < 0 or trade_idx >= len(last_completed_trades):
+        return JSONResponse(status_code=404, content={"error": "Trade index out of range"})
+
+    t = last_completed_trades[trade_idx]
+    if t.entry_time is None or t.exit_time is None:
+        return JSONResponse(status_code=400, content={"error": "Trade has no entry/exit time"})
+
+    # Find bar window: 60 bars before entry, trade duration, 30 bars after exit
+    BARS_BEFORE = 60
+    BARS_AFTER = 30
+
+    entry_idx = _find_bar_index(t.entry_time)
+    exit_idx = _find_bar_index(t.exit_time)
+
+    start_idx = max(0, entry_idx - BARS_BEFORE)
+    end_idx = min(len(bars) - 1, exit_idx + BARS_AFTER)
+
+    # Build candle data
+    candles = []
+    fast_ema = []
+    slow_ema = []
+    for i in range(start_idx, end_idx + 1):
+        b = bars[i]
+        ts = b.dt.strftime("%Y-%m-%d %H:%M:%S")
+        candles.append([ts, b.open, b.high, b.low, b.close, b.volume])
+
+        fe = last_indicators.fast_ema[i] if i < len(last_indicators.fast_ema) else None
+        se = last_indicators.slow_ema[i] if i < len(last_indicators.slow_ema) else None
+        fast_ema.append(round(fe, 4) if fe and not math.isnan(fe) else None)
+        slow_ema.append(round(se, 4) if se and not math.isnan(se) else None)
+
+    # Build trade info
+    dur_min = round((t.exit_time - t.entry_time).total_seconds() / 60, 1) if t.entry_time and t.exit_time else 0
+    trade_info = {
+        "id": trade_idx + 1,
+        "direction": "Long" if t.is_long else "Short",
+        "entry_time": t.entry_time.strftime("%Y-%m-%d %H:%M:%S"),
+        "exit_time": t.exit_time.strftime("%Y-%m-%d %H:%M:%S"),
+        "entry_price": round(t.avg_entry, 2),
+        "pnl": round(t.total_pnl, 2),
+        "contracts": t.total_contracts,
+        "duration_min": dur_min,
+        "wins": t.wins,
+        "losses": t.losses,
+    }
+
+    # Build fill markers
+    fill_markers = []
+    for f in t.fills:
+        if f.time:
+            fill_markers.append({
+                "time": f.time.strftime("%Y-%m-%d %H:%M:%S"),
+                "price": round(f.price, 2),
+                "reason": f.reason,
+                "pnl": round(f.pnl, 2),
+                "tp_level": f.tp_level,
+            })
+
+    # TP/SL levels
+    levels = []
+    levels.append({"price": round(t.sl_price, 2), "label": "SL", "type": "sl"})
+    for i, tp in enumerate(t.tp_prices):
+        levels.append({"price": round(tp, 2), "label": f"TP{i+1}", "type": "tp"})
+
+    # ORB range
+    orb = None
+    if t.orb_high is not None and t.orb_low is not None:
+        orb = {"high": round(t.orb_high, 2), "low": round(t.orb_low, 2)}
+
+    return {
+        "trade": trade_info,
+        "candles": candles,
+        "fast_ema": fast_ema,
+        "slow_ema": slow_ema,
+        "fill_markers": fill_markers,
+        "levels": levels,
+        "orb": orb,
+        "total_trades": len(last_completed_trades),
+    }
+
+
+@app.get("/api/saved-backtests")
+async def get_saved_backtests():
+    """List all saved backtest files."""
+    saved_dir = BASE_DIR / "saved_backtests"
+    saved_dir.mkdir(exist_ok=True)
+    
+    backtests = []
+    for file in saved_dir.glob("*.json"):
+        try:
+            with open(file, 'r') as f:
+                data = json.load(f)
+                backtests.append({
+                    "id": file.stem,
+                    "name": data.get("name", file.stem),
+                    "date": data.get("date", ""),
+                    "filename": file.name,
+                })
+        except Exception as e:
+            print(f"Error reading {file}: {e}")
+    
+    # Sort by date (newest first)
+    backtests.sort(key=lambda x: x.get("date", ""), reverse=True)
+    return {"backtests": backtests}
+
+
+@app.get("/api/saved-backtest/{backtest_id}")
+async def get_saved_backtest(backtest_id: str):
+    """Load a saved backtest by ID."""
+    saved_dir = BASE_DIR / "saved_backtests"
+    file_path = saved_dir / f"{backtest_id}.json"
+    
+    if not file_path.exists():
+        return JSONResponse(status_code=404, content={"error": "Backtest not found"})
+    
+    try:
+        with open(file_path, 'r') as f:
+            data = json.load(f)
+        return data
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/api/save-backtest")
+async def save_backtest(request: Request):
+    """Save strategy settings/parameters to a file (no result data)."""
+    body = await request.json()
+    
+    name = body.get("name", f"Settings {datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    params = body.get("params", {})
+    
+    # Create filename from name (sanitize)
+    safe_name = "".join(c if c.isalnum() or c in (' ', '-', '_') else '_' for c in name)
+    safe_name = safe_name.replace(' ', '_')[:50]  # Limit length
+    
+    saved_dir = BASE_DIR / "saved_backtests"
+    saved_dir.mkdir(exist_ok=True)
+    
+    # Use timestamp for unique ID
+    backtest_id = f"{int(time.time())}_{safe_name}"
+    file_path = saved_dir / f"{backtest_id}.json"
+    
+    settings_data = {
+        "id": backtest_id,
+        "name": name,
+        "date": datetime.now().isoformat(),
+        "params": params,
+    }
+    
+    try:
+        with open(file_path, 'w') as f:
+            json.dump(settings_data, f, indent=2)
+        return {"success": True, "id": backtest_id, "filename": file_path.name}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.delete("/api/saved-backtest/{backtest_id}")
+async def delete_saved_backtest(backtest_id: str):
+    """Delete a saved backtest file."""
+    saved_dir = BASE_DIR / "saved_backtests"
+    file_path = saved_dir / f"{backtest_id}.json"
+    
+    if not file_path.exists():
+        return JSONResponse(status_code=404, content={"error": "Backtest not found"})
+    
+    try:
+        file_path.unlink()
+        return {"success": True}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+# ── Optimizer Templates ──────────────────────────────────────────────────────
+
+@app.get("/api/optimizer-templates")
+async def get_optimizer_templates():
+    """List all saved optimizer templates."""
+    tpl_dir = BASE_DIR / "optimizer_templates"
+    tpl_dir.mkdir(exist_ok=True)
+
+    templates = []
+    for file in tpl_dir.glob("*.json"):
+        try:
+            with open(file, "r") as f:
+                data = json.load(f)
+                templates.append({
+                    "id": file.stem,
+                    "name": data.get("name", file.stem),
+                    "date": data.get("date", ""),
+                })
+        except Exception as e:
+            print(f"Error reading template {file}: {e}")
+
+    # Newest first
+    templates.sort(key=lambda t: t.get("date", ""), reverse=True)
+    return {"templates": templates}
+
+
+@app.get("/api/optimizer-template/{template_id}")
+async def get_optimizer_template(template_id: str):
+    """Load a single saved optimizer template by ID."""
+    tpl_dir = BASE_DIR / "optimizer_templates"
+    file_path = tpl_dir / f"{template_id}.json"
+
+    if not file_path.exists():
+        return JSONResponse(status_code=404, content={"error": "Template not found"})
+
+    try:
+        with open(file_path, "r") as f:
+            data = json.load(f)
+        return data
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/api/save-optimizer-template")
+async def save_optimizer_template(request: Request):
+    """Save the current optimizer configuration as a reusable template."""
+    body = await request.json()
+
+    name = body.get("name", f"Optimizer {datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    config = body.get("config", {})
+
+    safe_name = "".join(c if c.isalnum() or c in (" ", "-", "_") else "_" for c in name)
+    safe_name = safe_name.replace(" ", "_")[:50]
+
+    tpl_dir = BASE_DIR / "optimizer_templates"
+    tpl_dir.mkdir(exist_ok=True)
+
+    template_id = f"{int(time.time())}_{safe_name}"
+    file_path = tpl_dir / f"{template_id}.json"
+
+    template_data = {
+        "id": template_id,
+        "name": name,
+        "date": datetime.now().isoformat(),
+        "config": config,
+    }
+
+    try:
+        with open(file_path, "w") as f:
+            json.dump(template_data, f, indent=2)
+        return {"success": True, "id": template_id, "filename": file_path.name}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.delete("/api/optimizer-template/{template_id}")
+async def delete_optimizer_template(template_id: str):
+    """Delete a saved optimizer template."""
+    tpl_dir = BASE_DIR / "optimizer_templates"
+    file_path = tpl_dir / f"{template_id}.json"
+
+    if not file_path.exists():
+        return JSONResponse(status_code=404, content={"error": "Template not found"})
+
+    try:
+        file_path.unlink()
+        return {"success": True}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/api/prop-sim")
+async def api_prop_sim(request: Request):
+    """Run Monte Carlo simulation for prop firm account.
+    
+    Accepts separate trade lists for eval and funded phases so users can
+    mix and match backtests. Falls back to last_completed_trades if no 
+    trades are provided.
+    
+    Body params:
+      eval_trades: JSON trade list for qualification phase
+      funded_trades: JSON trade list for funded/master phase (optional, defaults to eval_trades)
+      ... plus all PropFirmParams fields
+    """
+    body = await request.json()
+    
+    # Get eval trades (for qualification phase)
+    # Also accept "trades" as fallback for backward compatibility
+    eval_trades = body.get("eval_trades", None) or body.get("trades", None)
+    # Get funded trades (for master account phase) — optional, defaults to eval trades
+    funded_trades = body.get("funded_trades", None)
+    
+    if (eval_trades is None or len(eval_trades) == 0):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "No eval trade data provided. Run a backtest first or load a saved one."}
+        )
+    
+    # Extract parameters with defaults
+    params_dict = {
+        "num_simulations": body.get("num_simulations", 10000),
+        "max_qualification_days": body.get("max_qualification_days", 30),
+        "master_account_sim_length_days": body.get("master_account_sim_length_days", 365),
+        "eval_cost": body.get("eval_cost", 40.0),
+        "pass_fee": body.get("pass_fee", 150.0),
+        "starting_balance": body.get("starting_balance", 50000.0),
+        "trailing_drawdown": body.get("trailing_drawdown", 2500.0),
+        "profit_target": body.get("profit_target", 3000.0),
+        "payout_threshold": body.get("payout_threshold", 52600.0),
+        "locked_trailing_stop": body.get("locked_trailing_stop", 50100.0),
+        "min_payout": body.get("min_payout", 1000.0),
+        "max_payout_first_3": body.get("max_payout_first_3", 1500.0),
+        "consistency_rule_pct": body.get("consistency_rule_pct", 0.40),
+        "max_simulation_days": body.get("max_simulation_days"),
+    }
+    
+    params = PropFirmParams(**params_dict)
+    
+    # Run simulation in thread pool (CPU-intensive)
+    loop = asyncio.get_event_loop()
+    try:
+        result = await loop.run_in_executor(
+            executor,
+            _run_prop_sim_from_trades_json,
+            eval_trades,
+            funded_trades,
+            params
+        )
+        return result
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+# ═══════════════════════════════════════════════════════════
+# Backtest runner (runs in thread pool)
+# ═══════════════════════════════════════════════════════════
+
+def _run_backtest_sync(params_dict: dict) -> dict:
+    """Synchronous backtest execution."""
+    global last_indicators, last_completed_trades, backtest_progress
+
+    backtest_progress = {
+        "phase": "indicators", "percent": 0,
+        "bars_done": 0, "total_bars": len(bars),
+        "trades": 0, "pnl": 0.0,
+    }
+
+    t0 = time.time()
+
+    p = StrategyParams(**params_dict)
+    ind = compute_indicators(bars, p)
+    t_ind = time.time() - t0
+
+    backtest_progress["phase"] = "backtest"
+
+    bt = BananaBacktester(bars, ind, p)
+
+    # Wire up progress callback
+    def on_progress(bars_done, total, trade_count, pnl):
+        backtest_progress.update({
+            "percent": round(bars_done / total * 100),
+            "bars_done": bars_done,
+            "total_bars": total,
+            "trades": trade_count,
+            "pnl": round(pnl, 2),
+        })
+
+    bt.progress_callback = on_progress
+    trades = bt.run()
+    t_total = time.time() - t0
+
+    # Store for trade chart requests
+    last_indicators = ind
+    last_completed_trades = bt.completed_trades
+
+    backtest_progress.update({"phase": "done", "percent": 100})
+
+    result = _build_results(bt)
+    result["timing"] = {
+        "indicators_sec": round(t_ind, 1),
+        "total_sec": round(t_total, 1),
+    }
+    return result
+
+
+def _build_results(bt: BananaBacktester) -> dict:
+    """Build JSON-serializable results from a completed backtest."""
+    trades = bt.completed_trades
+    if not trades:
+        return {
+            "stats": {},
+            "equity_curve": [],
+            "drawdown_curve": [],
+            "monthly_pnl": {},
+            "yearly_pnl": {},
+            "trades": [],
+        }
+
+    wins = [t for t in trades if t.total_pnl > 0]
+    losses = [t for t in trades if t.total_pnl < 0]
+    total_pnl = sum(t.total_pnl for t in trades)
+    win_pnl = sum(t.total_pnl for t in wins)
+    loss_pnl = sum(t.total_pnl for t in losses)
+
+    # ── Equity curve + drawdown ──
+    equity = []
+    dd_curve = []
+    cum = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    for i, t in enumerate(trades):
+        cum += t.total_pnl
+        equity.append([i + 1, round(cum, 2)])
+        if cum > peak:
+            peak = cum
+        dd = peak - cum
+        if dd > max_dd:
+            max_dd = dd
+        dd_curve.append([i + 1, round(-dd, 2)])  # negative for chart
+
+    # ── Monthly PnL ──
+    monthly = {}
+    monthly_trades = {}
+    for t in trades:
+        if t.exit_time:
+            key = t.exit_time.strftime("%Y-%m")
+            monthly[key] = monthly.get(key, 0) + t.total_pnl
+            monthly_trades[key] = monthly_trades.get(key, 0) + 1
+    monthly = {k: round(v, 2) for k, v in sorted(monthly.items())}
+    monthly_trades = {k: v for k, v in sorted(monthly_trades.items())}
+
+    # ── Yearly PnL ──
+    yearly = {}
+    for t in trades:
+        if t.exit_time:
+            key = t.exit_time.strftime("%Y")
+            yearly[key] = yearly.get(key, 0) + t.total_pnl
+    yearly = {k: round(v, 2) for k, v in sorted(yearly.items())}
+
+    # ── Streaks ──
+    current_streak = 0
+    max_win_streak = 0
+    max_loss_streak = 0
+    for t in trades:
+        if t.total_pnl > 0:
+            current_streak = current_streak + 1 if current_streak > 0 else 1
+            max_win_streak = max(max_win_streak, current_streak)
+        elif t.total_pnl < 0:
+            current_streak = current_streak - 1 if current_streak < 0 else -1
+            max_loss_streak = max(max_loss_streak, -current_streak)
+        else:
+            current_streak = 0
+
+    # ── Trade list ──
+    trade_list = []
+    for i, t in enumerate(trades):
+        dur_min = 0
+        if t.entry_time and t.exit_time:
+            dur_min = round((t.exit_time - t.entry_time).total_seconds() / 60, 1)
+        trade_list.append({
+            "id": i + 1,
+            "entry_time": t.entry_time.strftime("%Y-%m-%d %H:%M") if t.entry_time else "",
+            "exit_time": t.exit_time.strftime("%Y-%m-%d %H:%M") if t.exit_time else "",
+            "direction": "Long" if t.is_long else "Short",
+            "contracts": t.total_contracts,
+            "entry_price": round(t.avg_entry, 2),
+            "exit_price": round(t.avg_exit, 2),
+            "pnl": round(t.total_pnl, 2),
+            "duration_min": dur_min,
+            "wins": t.wins,
+            "losses": t.losses,
+        })
+
+    # ── Avg duration ──
+    durations = []
+    for t in trades:
+        if t.entry_time and t.exit_time:
+            durations.append((t.exit_time - t.entry_time).total_seconds() / 60)
+    avg_dur = round(sum(durations) / len(durations), 1) if durations else 0
+
+    # ── PnL distribution by hour of day ──
+    hourly_pnl = {}
+    hourly_count = {}
+    for t in trades:
+        if t.entry_time:
+            h = t.entry_time.hour
+            hourly_pnl[h] = hourly_pnl.get(h, 0) + t.total_pnl
+            hourly_count[h] = hourly_count.get(h, 0) + 1
+
+    # ── Total commissions + slippage cost ──
+    total_contracts = sum(t.total_contracts for t in trades)
+    total_commission = 2.0 * bt.p.CommissionPerContract * total_contracts  # round-trip
+    total_slippage_ticks = bt.p.SlippageTicks
+    # Slippage cost estimate: each entry + each exit * ticks * tick_size * point_value * contracts
+    slippage_per_ct = 2.0 * total_slippage_ticks * bt.p.TickSize * bt.p.PointValue  # round-trip per ct
+    total_slippage_cost = slippage_per_ct * total_contracts
+
+    # ── Stats ──
+    pf = abs(win_pnl / loss_pnl) if loss_pnl != 0 else 999.99
+    if math.isinf(pf) or math.isnan(pf):
+        pf = 999.99
+
+    stats = {
+        "total_trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "flat": len(trades) - len(wins) - len(losses),
+        "win_rate": round(len(wins) / len(trades) * 100, 1) if trades else 0,
+        "total_pnl": round(total_pnl, 2),
+        "avg_win": round(win_pnl / len(wins), 2) if wins else 0,
+        "avg_loss": round(loss_pnl / len(losses), 2) if losses else 0,
+        "profit_factor": round(pf, 2),
+        "max_drawdown": round(max_dd, 2),
+        "best_trade": round(max(t.total_pnl for t in trades), 2),
+        "worst_trade": round(min(t.total_pnl for t in trades), 2),
+        "max_win_streak": max_win_streak,
+        "max_loss_streak": max_loss_streak,
+        "avg_duration_min": avg_dur,
+        "period_start": trades[0].entry_time.strftime("%Y-%m-%d") if trades[0].entry_time else "",
+        "period_end": trades[-1].exit_time.strftime("%Y-%m-%d") if trades[-1].exit_time else "",
+        "total_contracts": total_contracts,
+        "total_commission": round(total_commission, 2),
+        "total_slippage_cost": round(total_slippage_cost, 2),
+    }
+
+    return {
+        "stats": stats,
+        "equity_curve": equity,
+        "drawdown_curve": dd_curve,
+        "monthly_pnl": monthly,
+        "monthly_trades": monthly_trades,
+        "yearly_pnl": yearly,
+        "trades": trade_list,
+        "hourly_pnl": {str(k): round(v, 2) for k, v in sorted(hourly_pnl.items())},
+        "hourly_count": {str(k): v for k, v in sorted(hourly_count.items())},
+    }
+
+
+def _build_results_lite(bt: BananaBacktester) -> dict:
+    """Lightweight results builder for optimizer evaluations.
+    
+    Skips equity curves, trade serialization, monthly/yearly PnL, hourly 
+    distribution — computes only the stats dict + minimal trade PnL list
+    needed for scoring. ~5-10x faster than _build_results for large trade sets.
+    """
+    trades = bt.completed_trades
+    if not trades:
+        return {"stats": {}, "trades": []}
+
+    wins = [t for t in trades if t.total_pnl > 0]
+    losses = [t for t in trades if t.total_pnl < 0]
+    total_pnl = sum(t.total_pnl for t in trades)
+    win_pnl = sum(t.total_pnl for t in wins)
+    loss_pnl = sum(t.total_pnl for t in losses)
+
+    # Max drawdown (minimal equity scan)
+    cum = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    for t in trades:
+        cum += t.total_pnl
+        if cum > peak:
+            peak = cum
+        dd = peak - cum
+        if dd > max_dd:
+            max_dd = dd
+
+    # Streaks
+    current_streak = 0
+    max_win_streak = 0
+    max_loss_streak = 0
+    for t in trades:
+        if t.total_pnl > 0:
+            current_streak = current_streak + 1 if current_streak > 0 else 1
+            max_win_streak = max(max_win_streak, current_streak)
+        elif t.total_pnl < 0:
+            current_streak = current_streak - 1 if current_streak < 0 else -1
+            max_loss_streak = max(max_loss_streak, -current_streak)
+        else:
+            current_streak = 0
+
+    # Avg duration
+    durations = []
+    for t in trades:
+        if t.entry_time and t.exit_time:
+            durations.append((t.exit_time - t.entry_time).total_seconds() / 60)
+    avg_dur = round(sum(durations) / len(durations), 1) if durations else 0
+
+    # Commissions
+    total_contracts = sum(t.total_contracts for t in trades)
+    total_commission = 2.0 * bt.p.CommissionPerContract * total_contracts
+
+    pf = abs(win_pnl / loss_pnl) if loss_pnl != 0 else 999.99
+    if math.isinf(pf) or math.isnan(pf):
+        pf = 999.99
+
+    stats = {
+        "total_trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "flat": len(trades) - len(wins) - len(losses),
+        "win_rate": round(len(wins) / len(trades) * 100, 1) if trades else 0,
+        "total_pnl": round(total_pnl, 2),
+        "avg_win": round(win_pnl / len(wins), 2) if wins else 0,
+        "avg_loss": round(loss_pnl / len(losses), 2) if losses else 0,
+        "profit_factor": round(pf, 2),
+        "max_drawdown": round(max_dd, 2),
+        "best_trade": round(max(t.total_pnl for t in trades), 2),
+        "worst_trade": round(min(t.total_pnl for t in trades), 2),
+        "max_win_streak": max_win_streak,
+        "max_loss_streak": max_loss_streak,
+        "avg_duration_min": avg_dur,
+        "period_start": trades[0].entry_time.strftime("%Y-%m-%d") if trades[0].entry_time else "",
+        "period_end": trades[-1].exit_time.strftime("%Y-%m-%d") if trades[-1].exit_time else "",
+        "total_contracts": total_contracts,
+        "total_commission": round(total_commission, 2),
+    }
+
+    # Minimal trade list — only PnL + exit_time (for scoring / validation splits)
+    trade_list = []
+    for t in trades:
+        trade_list.append({
+            "pnl": round(t.total_pnl, 2),
+            "exit_time": t.exit_time.strftime("%Y-%m-%d %H:%M") if t.exit_time else "",
+        })
+
+    return {"stats": stats, "trades": trade_list}
+
+
+def _aggregate_trades_json_to_daily_pnl(trades_json: list) -> dict:
+    """Convert JSON trade list to daily PnL dict.
+    
+    Each trade has: { exit_time: "YYYY-MM-DD HH:MM", pnl: float, ... }
+    Returns: Dict[str, float] mapping date (YYYY-MM-DD) to total PnL
+    """
+    from collections import defaultdict
+    daily_pnl = defaultdict(float)
+    for trade in trades_json:
+        exit_time = trade.get("exit_time", "")
+        pnl = trade.get("pnl", 0.0)
+        if exit_time and pnl is not None:
+            date_str = exit_time[:10]  # "YYYY-MM-DD HH:MM" → "YYYY-MM-DD"
+            daily_pnl[date_str] += pnl
+    return dict(daily_pnl)
+
+
+def _run_prop_sim_from_trades_json(
+    eval_trades_json: list,
+    funded_trades_json: list,
+    params: PropFirmParams,
+) -> dict:
+    """Run prop sim from JSON trade lists.
+    
+    Supports separate trade data for eval (qualification) and funded (master account)
+    phases. If funded_trades_json is None or empty, eval trades are used for both.
+    """
+    t0 = time.time()
+    
+    # Build daily PnL for eval phase
+    eval_daily_pnl = _aggregate_trades_json_to_daily_pnl(eval_trades_json)
+    if not eval_daily_pnl:
+        return {"error": "No valid eval trade data to simulate from."}
+    
+    # Build daily PnL for funded phase (if different trades provided)
+    funded_daily_pnl = None
+    if funded_trades_json and len(funded_trades_json) > 0:
+        funded_daily_pnl = _aggregate_trades_json_to_daily_pnl(funded_trades_json)
+        if not funded_daily_pnl:
+            funded_daily_pnl = None  # Fall back to eval trades
+    
+    # Run simulation with separate eval/funded PnL
+    results = run_monte_carlo_from_daily_pnl(eval_daily_pnl, params, funded_daily_pnl)
+    elapsed = time.time() - t0
+    
+    # Convert results to JSON-serializable dict
+    output = {
+        "qualification": results.qualification,
+        "eval_curves": results.eval_curves,
+        "breakeven_roi": results.breakeven_roi,
+        "master_survival": results.master_survival,
+        "payouts": results.payouts,
+        "payout_smoothness": results.payout_smoothness,
+        "success_stories": results.success_stories,
+        "simulation_time_sec": round(elapsed, 2),
+        "num_simulations": params.num_simulations,
+    }
+    
+    # Round all numeric values for display
+    def round_dict(d, decimals=2):
+        if isinstance(d, dict):
+            return {k: round_dict(v, decimals) for k, v in d.items()}
+        elif isinstance(d, list):
+            return [round_dict(item, decimals) for item in d]
+        elif isinstance(d, float):
+            return round(d, decimals)
+        elif isinstance(d, int):
+            return d
+        else:
+            return d
+    
+    return round_dict(output, 2)
+
+
+# ═══════════════════════════════════════════════════════════
+# Optimizer — module-level state & top-level evaluate function
+# (top-level so it works with ProcessPoolExecutor)
+# ═══════════════════════════════════════════════════════════
+
+# Shared optimizer state (set before each optimization run)
+_opt_bar_arrays = None       # NumPy bar arrays (shared read-only)
+_opt_bars = None             # Original Bar objects (for fallback)
+_opt_base_params = {}        # Base parameter dict
+_opt_direction = "maximize"
+_opt_objective = ""
+_opt_custom_formula = None
+_opt_mc_sims = 2000
+_opt_needs_mc = False
+_opt_validation = "none"
+_opt_wfa_splits = 5
+_opt_wfa_anchored = True
+_opt_cpcv_groups = 6
+_opt_cpcv_test = 2
+_opt_cpcv_purge = 0.01
+_opt_cpcv_embargo = 0.01
+
+# Caches (reset per optimization run)
+_opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
+_opt_result_cache = {}       # combo_key → result dict
+
+# Indicator-affecting params (changing these requires recomputation)
+INDICATOR_PARAM_KEYS = frozenset([
+    "FastEMAPeriod", "SlowEMAPeriod", "RangeEMAPeriod",
+    "ATRPeriod", "ATRSmoothPeriod", "ADXPeriod", "ADXSmoothPeriod",
+    "UseRSIFilter", "RSIPeriod",
+])
+
+def _get_indicator_key(params_dict):
+    """Hashable key from indicator-relevant params."""
+    return tuple(sorted((k, params_dict.get(k)) for k in INDICATOR_PARAM_KEYS))
+
+
+def _get_combo_key(combo_dict):
+    """Hashable key for a full param combo."""
+    return tuple(sorted(combo_dict.items()))
+
+
+def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
+    """
+    Create a GPU batch evaluator that batches multiple parameter combinations
+    and evaluates them on GPU in parallel.
+    
+    This wrapper intercepts individual evaluate_combo calls, batches them,
+    and processes them on GPU when the batch is full.
+    """
+    batch = []
+    batch_results = {}
+    BATCH_SIZE = 512  # Process in batches of 512 evaluations
+    
+    def gpu_batch_eval(combo_dict):
+        nonlocal batch, batch_results
+        
+        combo_key = _get_combo_key(combo_dict)
+        
+        # Check cache first
+        if combo_key in _opt_result_cache:
+            return _opt_result_cache[combo_key]
+        
+        # Add to batch
+        batch.append((combo_key, combo_dict))
+        
+        # If batch is full, process it
+        if len(batch) >= BATCH_SIZE:
+            _process_batch_on_gpu(batch, batch_results, progress_cb, cancel_fn)
+            batch = []
+        
+        # Return cached result if available, otherwise return placeholder
+        if combo_key in batch_results:
+            return batch_results[combo_key]
+        
+        # For now, fall back to CPU evaluation if batch not full
+        # (In full implementation, we'd wait for batch to fill or timeout)
+        return evaluate_combo(combo_dict)
+    
+    def _process_batch_on_gpu(combos, results_dict, progress_cb, cancel_fn):
+        """Process a batch of parameter combinations on GPU."""
+        if not combos or (cancel_fn and cancel_fn()):
+            return
+        
+        # Group by indicator key (same indicators can share computation)
+        ind_groups = {}
+        for combo_key, combo_dict in combos:
+            test_params = dict(_opt_base_params)
+            test_params.update(combo_dict)
+            ind_key = _get_indicator_key(test_params)
+            if ind_key not in ind_groups:
+                ind_groups[ind_key] = []
+            ind_groups[ind_key].append((combo_key, combo_dict))
+        
+        # Process each indicator group
+        for ind_key, group_combos in ind_groups.items():
+            # Get or compute indicators
+            if ind_key in _opt_indicator_cache:
+                ind, ind_arrays = _opt_indicator_cache[ind_key]
+            else:
+                test_params = dict(_opt_base_params)
+                test_params.update(group_combos[0][1])
+                sp = StrategyParams(**test_params)
+                ind = compute_indicators(_opt_bars, sp)
+                ind_arrays = indicators_to_arrays(ind)
+                _opt_indicator_cache[ind_key] = (ind, ind_arrays)
+            
+            # Convert combos to parameter arrays
+            int_params_list = []
+            float_params_list = []
+            bool_params_list = []
+            combo_keys_list = []
+            min_bars_list = []
+            
+            for combo_key, combo_dict in group_combos:
+                test_params = dict(_opt_base_params)
+                test_params.update(combo_dict)
+                sp = StrategyParams(**test_params)
+                int_p, float_p, bool_p = params_to_arrays(sp)
+                int_params_list.append(int_p)
+                float_params_list.append(float_p)
+                bool_params_list.append(bool_p)
+                combo_keys_list.append(combo_key)
+                
+                lookbacks = [sp.FastEMAPeriod, sp.SlowEMAPeriod, sp.ATRPeriod,
+                           sp.ATRSmoothPeriod, sp.RangeEMAPeriod, sp.ADXPeriod,
+                           sp.ADXSmoothPeriod, 5]
+                min_bars_list.append(max(lookbacks) + 10)
+            
+            # Convert to numpy arrays
+            n_evals = len(int_params_list)
+            int_batch_arr = np.array(int_params_list)
+            float_batch_arr = np.array(float_params_list)
+            bool_batch_arr = np.array(bool_params_list)
+            min_bars_val = max(min_bars_list)
+            
+            # Run GPU batch backtest
+            try:
+                gpu_results = run_gpu_batch_backtest(
+                    _opt_bar_arrays, ind_arrays,
+                    int_batch_arr, float_batch_arr, bool_batch_arr,
+                    min_bars_val
+                )
+                
+                # Convert GPU results to evaluate_combo format
+                for i, gpu_result in enumerate(gpu_results):
+                    combo_key = combo_keys_list[i]
+                    # Process result same way as evaluate_combo does
+                    result = _process_gpu_result_to_eval_format(
+                        gpu_result, group_combos[i][1]
+                    )
+                    results_dict[combo_key] = result
+                    _opt_result_cache[combo_key] = result
+                    
+            except Exception as e:
+                # Fallback to CPU for this batch
+                print(f"GPU batch failed, using CPU: {e}")
+                for combo_key, combo_dict in group_combos:
+                    result = evaluate_combo(combo_dict)
+                    results_dict[combo_key] = result
+        
+        # Update progress
+        if progress_cb:
+            progress_cb(len(results_dict), len(results_dict))
+    
+    # Flush remaining batch when done
+    def flush_batch():
+        if batch:
+            _process_batch_on_gpu(batch, batch_results, progress_cb, cancel_fn)
+            batch.clear()
+    
+    # Store flush function for later call
+    gpu_batch_eval.flush = flush_batch
+    
+    return gpu_batch_eval
+
+
+def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
+    """Convert GPU batch result to evaluate_combo format."""
+    stats = gpu_result.get("stats", {})
+    bt_pnl = stats.get("total_pnl", 0)
+    bt_trades = stats.get("total_trades", 0)
+    
+    metrics = {
+        "profit_factor": stats.get("profit_factor", 0),
+        "total_pnl": bt_pnl,
+        "win_rate": stats.get("win_rate", 0),
+        "max_drawdown": stats.get("max_drawdown", 0),
+        "avg_win": stats.get("avg_win", 0),
+        "avg_loss": stats.get("avg_loss", 0),
+        "total_trades": bt_trades,
+        "avg_trade": bt_pnl / bt_trades if bt_trades > 0 else 0,
+        "max_win_streak": stats.get("max_win_streak", 0),
+        "max_loss_streak": stats.get("max_loss_streak", 0),
+    }
+    
+    # Sharpe / Sortino / Calmar
+    trade_pnls = [t["pnl"] for t in gpu_result.get("trades", [])]
+    if len(trade_pnls) > 1:
+        mean_pnl = _stat.mean(trade_pnls)
+        std_pnl = _stat.stdev(trade_pnls)
+        metrics["sharpe"] = (mean_pnl / std_pnl * (252 ** 0.5)) if std_pnl > 0 else 0
+        down = [p for p in trade_pnls if p < 0]
+        d_std = _stat.stdev(down) if len(down) > 1 else 1
+        metrics["sortino"] = (mean_pnl / d_std * (252 ** 0.5)) if d_std > 0 else 0
+        md = stats.get("max_drawdown", 0)
+        metrics["calmar"] = bt_pnl / md if md > 0 else 0
+    else:
+        metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
+    
+    # MC simulation (if needed) - reuse logic from evaluate_combo
+    if _opt_needs_mc and bt_trades > 0:
+        daily_pnl = _aggregate_trades_json_to_daily_pnl(gpu_result.get("trades", []))
+        if daily_pnl:
+            mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+            q = mc_r.qualification; p = mc_r.payouts; m = mc_r.master_survival
+            metrics.update({
+                "mc_pass_rate": q.pass_rate,
+                "mc_avg_days_to_pass": q.avg_days_to_pass,
+                "mc_pct_getting_payout": p.pct_accounts_with_1_payouts,
+                "mc_avg_first_payout": p.avg_first_payout_amount,
+                "mc_total_avg_gross": p.total_avg_gross_payouts,
+                "mc_total_avg_net": p.total_avg_net_to_trader,
+                "mc_survival_rate": m.survival_rate,
+                "mc_drawdown_lock_rate": m.drawdown_lock_rate,
+                "mc_blow_rate_inv": 100.0 - m.blow_rate_without_payout,
+                "mc_roi": p.first_payout_roi,
+                "mc_cost_efficiency": p.cost_to_first_payout,
+            })
+    
+    # Compute score (reuse logic from evaluate_combo)
+    objective = _opt_objective
+    direction = _opt_direction
+    custom_formula = _opt_custom_formula
+    validation = _opt_validation
+    
+    def _compute_in_sample_score(m):
+        if objective == "custom" and custom_formula:
+            try:
+                ns = {"__builtins__": {}, "math": math, "min": min, "max": max, "abs": abs}
+                ns.update(m)
+                return float(eval(custom_formula, ns))
+            except Exception:
+                return float('-inf') if direction == 'maximize' else float('inf')
+        elif objective == "max_drawdown_inv":
+            return m.get("max_drawdown", 0)
+        elif objective == "mc_blow_rate_inv":
+            return m.get("mc_survival_rate", 0) if _opt_needs_mc else 0
+        else:
+            return m.get(objective, 0)
+    
+    trade_list = gpu_result.get("trades", [])
+    val_info = {}
+    
+    if validation == "wfa" and len(trade_list) >= _opt_wfa_splits * 2:
+        from optimizer import walk_forward_score
+        score_key = objective
+        if objective == "max_drawdown_inv":
+            score_key = "max_drawdown"
+        elif objective == "mc_blow_rate_inv":
+            score_key = "mc_survival_rate"
+        wfa_result = walk_forward_score(
+            trade_list, n_splits=_opt_wfa_splits,
+            anchored=_opt_wfa_anchored, score_key=score_key,
+        )
+        if objective == "custom" and custom_formula:
+            from optimizer import compute_fold_metrics
+            fold_scores = []
+            for detail in wfa_result.get("fold_details", []):
+                fold_idx = detail["fold"] - 1
+                sorted_t = sorted(trade_list, key=lambda t: t.get("exit_time", ""))
+                gs = len(sorted_t) // _opt_wfa_splits
+                start_i = fold_idx * gs
+                end_i = (fold_idx + 1) * gs if fold_idx < _opt_wfa_splits - 1 else len(sorted_t)
+                oos_trades = sorted_t[start_i:end_i]
+                oos_m = compute_fold_metrics(oos_trades)
+                fold_scores.append(_compute_in_sample_score(oos_m))
+            score = sum(fold_scores) / len(fold_scores) if fold_scores else 0
+        else:
+            score = wfa_result["oos_score"]
+        val_info = {
+            "validation": "wfa",
+            "fold_scores": wfa_result["fold_scores"],
+            "fold_details": wfa_result["fold_details"],
+        }
+    elif validation == "cpcv" and len(trade_list) >= _opt_cpcv_groups * 2:
+        from optimizer import cpcv_score
+        score_key = objective
+        if objective == "max_drawdown_inv":
+            score_key = "max_drawdown"
+        elif objective == "mc_blow_rate_inv":
+            score_key = "mc_survival_rate"
+        cpcv_result = cpcv_score(
+            trade_list, n_groups=_opt_cpcv_groups,
+            n_test_groups=_opt_cpcv_test,
+            purge_pct=_opt_cpcv_purge, embargo_pct=_opt_cpcv_embargo,
+            score_key=score_key,
+        )
+        score = cpcv_result["oos_score"]
+        val_info = {
+            "validation": "cpcv",
+            "n_paths": cpcv_result["n_paths"],
+            "fold_scores": cpcv_result["fold_scores"],
+        }
+    else:
+        score = _compute_in_sample_score(metrics)
+    
+    final_result = {
+        "score": round(score, 4) if isinstance(score, (float, int)) else score,
+        "pnl": round(bt_pnl, 2),
+        "trades": bt_trades,
+        "metrics": {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()},
+        **val_info,
+    }
+    return final_result
+
+
+def evaluate_combo(combo_dict):
+    """Top-level evaluation function for one parameter combination.
+    
+    Uses the Numba-compiled kernel for speed, falls back to Python
+    backtester if the kernel fails.
+    
+    This is a top-level function (not a closure) so it can be pickled
+    for ProcessPoolExecutor.
+    """
+    global _opt_result_cache, _opt_indicator_cache
+
+    # Fast path: exact duplicate detection
+    combo_key = _get_combo_key(combo_dict)
+    if combo_key in _opt_result_cache:
+        return _opt_result_cache[combo_key]
+
+    test_params = dict(_opt_base_params)
+    test_params.update(combo_dict)
+
+    sp = StrategyParams(**test_params)
+
+    try:
+        # ── Indicator caching ──
+        ind_key = _get_indicator_key(test_params)
+        if ind_key in _opt_indicator_cache:
+            ind, ind_arrays = _opt_indicator_cache[ind_key]
+        else:
+            ind = compute_indicators(_opt_bars, sp)
+            ind_arrays = indicators_to_arrays(ind)
+            _opt_indicator_cache[ind_key] = (ind, ind_arrays)
+
+        # ── Convert params to Numba arrays ──
+        int_p, float_p, bool_p = params_to_arrays(sp)
+
+        # ── Compute min_bars ──
+        lookbacks = [sp.FastEMAPeriod, sp.SlowEMAPeriod, sp.ATRPeriod,
+                     sp.ATRSmoothPeriod, sp.RangeEMAPeriod, sp.ADXPeriod,
+                     sp.ADXSmoothPeriod, 5]
+        min_bars = max(lookbacks) + 10
+
+        # ── Run Numba kernel (VWAP computed inline) ──
+        result = run_fast_backtest(
+            _opt_bar_arrays, ind_arrays,
+            int_p, float_p, bool_p, min_bars,
+        )
+    except Exception:
+        # Fallback to Python backtester
+        try:
+            if ind_key not in _opt_indicator_cache:
+                ind = compute_indicators(_opt_bars, sp)
+                _opt_indicator_cache[ind_key] = (ind, None)
+            else:
+                ind = _opt_indicator_cache[ind_key][0]
+            bt = BananaBacktester(_opt_bars, ind, sp)
+            bt.run(silent=True)
+            result = _build_results_lite(bt)
+        except Exception:
+            bad = {"score": float('-inf') if _opt_direction == 'maximize' else float('inf'),
+                   "pnl": 0, "trades": 0, "metrics": {}}
+            _opt_result_cache[combo_key] = bad
+            return bad
+
+    stats = result.get("stats", {})
+    bt_pnl = stats.get("total_pnl", 0)
+    bt_trades = stats.get("total_trades", 0)
+
+    metrics = {
+        "profit_factor": stats.get("profit_factor", 0),
+        "total_pnl": bt_pnl,
+        "win_rate": stats.get("win_rate", 0),
+        "max_drawdown": stats.get("max_drawdown", 0),
+        "avg_win": stats.get("avg_win", 0),
+        "avg_loss": stats.get("avg_loss", 0),
+        "total_trades": bt_trades,
+        "avg_trade": bt_pnl / bt_trades if bt_trades > 0 else 0,
+        "max_win_streak": stats.get("max_win_streak", 0),
+        "max_loss_streak": stats.get("max_loss_streak", 0),
+    }
+
+    # Sharpe / Sortino / Calmar
+    trade_pnls = [t["pnl"] for t in result.get("trades", [])]
+    if len(trade_pnls) > 1:
+        mean_pnl = _stat.mean(trade_pnls)
+        std_pnl = _stat.stdev(trade_pnls)
+        metrics["sharpe"] = (mean_pnl / std_pnl * (252 ** 0.5)) if std_pnl > 0 else 0
+        down = [p for p in trade_pnls if p < 0]
+        d_std = _stat.stdev(down) if len(down) > 1 else 1
+        metrics["sortino"] = (mean_pnl / d_std * (252 ** 0.5)) if d_std > 0 else 0
+        md = stats.get("max_drawdown", 0)
+        metrics["calmar"] = bt_pnl / md if md > 0 else 0
+    else:
+        metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
+
+    # MC simulation (if needed)
+    if _opt_needs_mc and bt_trades > 0:
+        daily_pnl = _aggregate_trades_json_to_daily_pnl(result.get("trades", []))
+        if daily_pnl:
+            mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+            q = mc_r.qualification; p = mc_r.payouts; m = mc_r.master_survival
+            metrics["mc_pass_rate"]         = q.get("pass_rate", 0)
+            metrics["mc_avg_days_to_pass"]  = q.get("avg_days_to_pass", 0)
+            metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
+            metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
+            metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
+            metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
+            metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
+            metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
+            metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
+            ec = 40; pf_val = 150
+            pr = metrics["mc_pass_rate"] / 100 if metrics["mc_pass_rate"] > 0 else 0.001
+            ctf = ec / pr + pf_val
+            pp = metrics["mc_pct_getting_payout"] / 100 if metrics["mc_pct_getting_payout"] > 0 else 0.001
+            metrics["mc_roi"]             = metrics["mc_avg_first_payout"] / ctf if ctf > 0 else 0
+            metrics["mc_cost_efficiency"] = ctf / pp if pp > 0 else 9999
+
+    # ── Score with validation ──
+    objective = _opt_objective
+    direction = _opt_direction
+    custom_formula = _opt_custom_formula
+    validation = _opt_validation
+
+    def _resolve_score_key():
+        if objective == "custom":
+            return "sharpe"
+        elif objective == "max_drawdown_inv":
+            return "max_drawdown"
+        elif objective == "mc_blow_rate_inv":
+            return "mc_survival_rate"
+        else:
+            return objective
+
+    def _compute_in_sample_score(m):
+        if objective == "custom" and custom_formula:
+            try:
+                ns = {"__builtins__": {}, "math": math, "min": min, "max": max, "abs": abs}
+                ns.update(m)
+                return float(eval(custom_formula, ns))
+            except Exception:
+                return float('-inf') if direction == 'maximize' else float('inf')
+        elif objective == "max_drawdown_inv":
+            return m.get("max_drawdown", 0)
+        elif objective == "mc_blow_rate_inv":
+            return m.get("mc_survival_rate", 0) if _opt_needs_mc else 0
+        else:
+            return m.get(objective, 0)
+
+    trade_list = result.get("trades", [])
+    val_info = {}
+
+    if validation == "wfa" and len(trade_list) >= _opt_wfa_splits * 2:
+        score_key = _resolve_score_key()
+        wfa_result = walk_forward_score(
+            trade_list, n_splits=_opt_wfa_splits,
+            anchored=_opt_wfa_anchored, score_key=score_key,
+        )
+        if objective == "custom" and custom_formula:
+            fold_scores = []
+            for detail in wfa_result.get("fold_details", []):
+                fold_idx = detail["fold"] - 1
+                sorted_t = sorted(trade_list, key=lambda t: t.get("exit_time", ""))
+                gs = len(sorted_t) // _opt_wfa_splits
+                start_i = fold_idx * gs
+                end_i = (fold_idx + 1) * gs if fold_idx < _opt_wfa_splits - 1 else len(sorted_t)
+                oos_trades = sorted_t[start_i:end_i]
+                oos_m = compute_fold_metrics(oos_trades)
+                fold_scores.append(_compute_in_sample_score(oos_m))
+            score = sum(fold_scores) / len(fold_scores) if fold_scores else 0
+        else:
+            score = wfa_result["oos_score"]
+        val_info = {
+            "validation": "wfa",
+            "fold_scores": wfa_result["fold_scores"],
+            "fold_details": wfa_result["fold_details"],
+        }
+
+    elif validation == "cpcv" and len(trade_list) >= _opt_cpcv_groups * 2:
+        score_key = _resolve_score_key()
+        cpcv_result = cpcv_score(
+            trade_list, n_groups=_opt_cpcv_groups,
+            n_test_groups=_opt_cpcv_test,
+            purge_pct=_opt_cpcv_purge, embargo_pct=_opt_cpcv_embargo,
+            score_key=score_key,
+        )
+        score = cpcv_result["oos_score"]
+        val_info = {
+            "validation": "cpcv",
+            "n_paths": cpcv_result["n_paths"],
+            "fold_scores": cpcv_result["fold_scores"],
+        }
+    else:
+        score = _compute_in_sample_score(metrics)
+
+    final_result = {
+        "score": round(score, 4) if isinstance(score, (float, int)) else score,
+        "pnl": round(bt_pnl, 2),
+        "trades": bt_trades,
+        "metrics": {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()},
+        **val_info,
+    }
+    _opt_result_cache[combo_key] = final_result
+    return final_result
+
+
+# ═══════════════════════════════════════════════════════════
+# GPU check endpoint
+# ═══════════════════════════════════════════════════════════
+
+@app.get("/api/gpu-check")
+async def api_gpu_check():
+    """Check if CUDA GPU is available and get detailed info."""
+    try:
+        from backtester_numba import get_gpu_info
+        info = get_gpu_info()
+        return JSONResponse(info)
+    except Exception as e:
+        return JSONResponse({
+            "available": False,
+            "compatible": False,
+            "compatibility_reason": f"Error: {str(e)}",
+            "error": str(e),
+        })
+
+
+# ═══════════════════════════════════════════════════════════
+# Optimizer endpoint
+# ═══════════════════════════════════════════════════════════
+
+@app.post("/api/optimize")
+async def api_optimize(request: Request):
+    """
+    Run parameter optimization with the chosen search method.
+
+    Expects JSON body:
+      {
+        "method": "grid"|"random"|"bayesian"|"tpe"|"cmaes"|"sobol",
+        "budget": 200,               // max evaluations (ignored for grid)
+        "objective": "profit_factor" | "mc_pass_rate" | "custom" | ...,
+        "direction": "maximize" | "minimize",
+        "customFormula": "...",       // only when objective == "custom"
+        "mcSims": 2000,
+        "params": [ { name, type, min, max, step }, ... ],
+        "baseParams": { ... }
+      }
+
+    Returns:
+      {
+        "results": [ { params, score, pnl, trades, metrics }, ... ],
+        "param_names": [...],
+        "objective_label": "..."
+      }
+    """
+    global optimizer_progress, optimizer_cancel_flag
+    global _opt_bar_arrays, _opt_bars, _opt_base_params, _opt_direction
+    global _opt_objective, _opt_custom_formula, _opt_mc_sims, _opt_needs_mc
+    global _opt_validation, _opt_wfa_splits, _opt_wfa_anchored
+    global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
+    global _opt_indicator_cache, _opt_vwap_cache, _opt_result_cache
+
+    try:
+        body = await request.json()
+        method      = body.get("method", "grid")
+        budget      = body.get("budget", 200)
+        objective   = body.get("objective", "profit_factor")
+        direction   = body.get("direction", "maximize")
+        custom_formula = body.get("customFormula")
+        mc_sims     = body.get("mcSims", 2000)
+        opt_params  = body.get("params", [])
+        base_params = body.get("baseParams", {})
+
+        # Validation parameters
+        validation   = body.get("validation", "none")       # "none" | "wfa" | "cpcv"
+        val_params   = body.get("validationParams", {})
+        wfa_splits   = val_params.get("n_splits", 5)
+        wfa_anchored = val_params.get("anchored", True)
+        cpcv_groups  = val_params.get("n_groups", 6)
+        cpcv_test    = val_params.get("n_test_groups", 2)
+        cpcv_purge   = val_params.get("purge_pct", 1.0) / 100.0   # UI sends %, we need fraction
+        cpcv_embargo  = val_params.get("embargo_pct", 1.0) / 100.0
+        gpu_mode    = body.get("gpuMode", False)
+
+        if not opt_params:
+            return JSONResponse(status_code=400, content={"error": "No parameters to optimize."})
+
+        # Build ParamSpace
+        space = ParamSpace(opt_params)
+        param_names = space.names
+
+        # For grid search, cap total combos
+        if method == "grid":
+            total_grid = space.grid_size()
+            if total_grid > 50000:
+                return JSONResponse(status_code=400, content={
+                    "error": f"Too many combinations ({total_grid:,}). Reduce parameter ranges / increase step sizes. Max is 50,000."
+                })
+            budget = total_grid
+
+        # MC needed?
+        mc_objectives = {
+            "mc_pass_rate", "mc_avg_days_to_pass", "mc_pct_getting_payout",
+            "mc_avg_first_payout", "mc_total_avg_gross", "mc_total_avg_net",
+            "mc_survival_rate", "mc_drawdown_lock_rate", "mc_blow_rate_inv",
+            "mc_roi", "mc_cost_efficiency", "custom",
+        }
+        needs_mc = objective in mc_objectives
+
+        # Objective label lookup
+        objective_labels = {
+            "profit_factor": "Profit Factor", "total_pnl": "Net PnL ($)",
+            "sharpe": "Sharpe Ratio", "sortino": "Sortino Ratio",
+            "win_rate": "Win Rate (%)", "max_drawdown_inv": "Min Max Drawdown",
+            "calmar": "Calmar Ratio", "avg_trade": "Avg Trade PnL",
+            "mc_pass_rate": "Eval Pass Rate (%)", "mc_avg_days_to_pass": "Avg Days to Pass",
+            "mc_pct_getting_payout": "% Getting Payout", "mc_avg_first_payout": "Avg 1st Payout ($)",
+            "mc_total_avg_gross": "Avg Gross Payouts ($)", "mc_total_avg_net": "Avg Net to Trader ($)",
+            "mc_survival_rate": "Survival Rate (%)", "mc_drawdown_lock_rate": "DD Lock Rate (%)",
+            "mc_blow_rate_inv": "Blow Rate (w/o payout)", "mc_roi": "First Payout ROI",
+            "mc_cost_efficiency": "Cost to First Payout", "custom": "Custom Formula",
+        }
+
+        # ── Set module-level optimizer state (used by top-level evaluate_combo) ──
+        _opt_bar_arrays = bar_arrays
+        _opt_bars = bars
+        _opt_base_params = base_params
+        _opt_direction = direction
+        _opt_objective = objective
+        _opt_custom_formula = custom_formula
+        _opt_mc_sims = mc_sims
+        _opt_needs_mc = needs_mc
+        _opt_validation = validation
+        _opt_wfa_splits = wfa_splits
+        _opt_wfa_anchored = wfa_anchored
+        _opt_cpcv_groups = cpcv_groups
+        _opt_cpcv_test = cpcv_test
+        _opt_cpcv_purge = cpcv_purge
+        _opt_cpcv_embargo = cpcv_embargo
+
+        # Reset caches for fresh optimization run
+        _opt_indicator_cache.clear()
+        _opt_result_cache.clear()
+
+        # ── Progress callback ──
+        t0 = time.time()
+
+        def on_progress(done, total):
+            optimizer_progress["evals_done"]  = done
+            optimizer_progress["evals_total"] = total
+            optimizer_progress["elapsed_sec"] = round(time.time() - t0, 1)
+
+        def is_cancelled():
+            return optimizer_cancel_flag
+
+        # Reset progress
+        optimizer_cancel_flag = False
+        optimizer_progress.update({
+            "status": "running", "method": method,
+            "evals_done": 0, "evals_total": budget,
+            "best_score": None, "best_params": None,
+            "elapsed_sec": 0,
+        })
+
+        # ── Run optimizer ──
+        maximize = (direction == "maximize")
+        
+        # GPU mode: use GPU batch processing if available
+        use_gpu = gpu_mode and is_gpu_available()
+        if use_gpu:
+            # For GPU mode, use a single worker (GPU handles parallelism)
+            n_opt_workers = 1
+            # Create GPU batch evaluator wrapper
+            eval_fn = create_gpu_batch_evaluator(space, on_progress, is_cancelled)
+        else:
+            # CPU mode: use all available CPU cores (leave 1 for the main thread)
+            n_cpu = os.cpu_count() or 1
+            n_opt_workers = max(1, n_cpu - 1)
+            eval_fn = evaluate_combo
+
+        def _run():
+            results = run_optimization(
+                method, space, eval_fn,
+                budget=budget, maximize=maximize,
+                progress_cb=on_progress, cancel_fn=is_cancelled,
+                n_workers=n_opt_workers,
+            )
+            # Flush any remaining GPU batch if using GPU mode
+            if use_gpu and hasattr(eval_fn, 'flush'):
+                eval_fn.flush()
+            return results
+
+        loop = asyncio.get_event_loop()
+        results = await loop.run_in_executor(None, _run)
+
+        # Update progress to done
+        optimizer_progress["status"] = "cancelled" if optimizer_cancel_flag else "done"
+        if results:
+            optimizer_progress["best_score"]  = results[0].get("score")
+            optimizer_progress["best_params"] = results[0].get("params")
+
+        # Build validation description for frontend
+        val_desc = "None (In-Sample)"
+        if validation == "wfa":
+            mode = "Anchored" if wfa_anchored else "Rolling"
+            val_desc = f"Walk-Forward ({wfa_splits} splits, {mode})"
+        elif validation == "cpcv":
+            from math import comb
+            n_paths = comb(cpcv_groups, cpcv_test)
+            val_desc = f"CPCV ({cpcv_groups} groups, {cpcv_test} test, {n_paths} paths)"
+
+        elapsed_total = round(time.time() - t0, 1)
+        ind_cache_size = len(_opt_indicator_cache)
+
+        return {
+            "results": results,
+            "param_names": param_names,
+            "objective_label": objective_labels.get(objective, objective),
+            "validation": validation,
+            "validation_desc": val_desc,
+            "performance": {
+                "elapsed_sec": elapsed_total,
+                "evaluations": len(results),
+                "evals_per_sec": round(len(results) / elapsed_total, 1) if elapsed_total > 0 else 0,
+                "indicator_cache_size": ind_cache_size,
+                "workers": n_opt_workers,
+                "engine": "numba_jit",
+            },
+        }
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        optimizer_progress["status"] = "idle"
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+# ═══════════════════════════════════════════════════════════
+# Static files (must be AFTER api routes)
+# ═══════════════════════════════════════════════════════════
+
+static_dir = BASE_DIR / "static"
+if static_dir.exists():
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+
+# ═══════════════════════════════════════════════════════════
+# Run with: python app.py
+# ═══════════════════════════════════════════════════════════
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=False)
