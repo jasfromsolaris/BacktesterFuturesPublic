@@ -35,3 +35,4 @@ optimizer_templates/
 *.csv
 *.md
 !README.md
+!GITHUB_SETUP.md
