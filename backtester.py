@@ -95,6 +95,11 @@ class StrategyParams:
     LongMinimumRSI: float = 40.0
     ShortMaximumRSI: float = 56.0
 
+    # VIX adaptation (optimizer can discover relationships, then tune these)
+    UseVIXFilter: bool = False
+    VIXMin: float = 0.0          # 0 = no minimum
+    VIXMax: float = 999.0        # 999 = no maximum; only trade when VIX in [VIXMin, VIXMax]
+
     # Instrument
     TickSize: float = 0.25       # MNQ tick size
     PointValue: float = 2.0      # MNQ point value ($2 per point)

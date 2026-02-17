@@ -368,6 +368,19 @@
                 <input type="number" name="ShortMaximumRSI" step="1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
             </div>
           </div>
+
+          <!-- VIX sub-section (adapt from optimizer VIX analysis) -->
+          <div class="mt-3 pl-2 border-l-2 border-amber-900/50">
+            <label class="flex items-center justify-between mb-2"><span class="text-sm text-slate-400">Use VIX Filter</span>
+              <input type="checkbox" name="UseVIXFilter" class="toggle"></label>
+            <p class="text-[10px] text-slate-600 mb-2">Only trade when VIX in range. Add data/VIX.csv or auto-fetches from Yahoo.</p>
+            <div class="grid grid-cols-2 gap-x-3 gap-y-2">
+              <label class="block"><span class="text-[11px] text-slate-500">VIX Min (0=no min)</span>
+                <input type="number" name="VIXMin" step="0.5" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+              <label class="block"><span class="text-[11px] text-slate-500">VIX Max (999=no max)</span>
+                <input type="number" name="VIXMax" step="0.5" min="10" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+            </div>
+          </div>
         </div>
 
         <!-- Instrument & Costs -->
@@ -3065,6 +3078,9 @@
       { name: 'UseRSIFilter',               label: 'RSI Filter',                  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
       { name: 'EnableConsecutiveLossStop',   label: 'Consecutive Loss Stop',       group: 'Filters (on/off)', type: 'bool', default: true,  min: 0, max: 1, step: 1 },
       { name: 'ReverseOnOppositeSignal',     label: 'Reverse On Opposite Signal',  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'UseVIXFilter',               label: 'VIX Filter',                  group: 'VIX Adaptation', type: 'bool', default: false, min: 0, max: 1, step: 1 },
+      { name: 'VIXMin',                     label: 'VIX Min (trade only when VIX >=)', group: 'VIX Adaptation', type: 'float', default: 0,   min: 0,  max: 50, step: 1 },
+      { name: 'VIXMax',                     label: 'VIX Max (trade only when VIX <=)', group: 'VIX Adaptation', type: 'float', default: 999, min: 10, max: 999, step: 1 },
     ];
 
     // Objectives that auto-set direction
