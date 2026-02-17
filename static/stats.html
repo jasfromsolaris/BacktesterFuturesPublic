@@ -24,6 +24,23 @@
     * { box-sizing: border-box; }
     body { font-family: 'Inter', sans-serif; }
     
+    /* Prevent window dragging on interactive elements (for frameless windows) */
+    .plotly-chart, .plotly-chart *,
+    #trade-chart, #trade-chart *,
+    .js-plotly-plot, .js-plotly-plot *,
+    .plotly .modebar,
+    button, input, select, textarea,
+    [role="button"], [onclick],
+    .cursor-pointer, .cursor-grab, .cursor-grabbing,
+    table, tr, td, th,
+    a, .nav-link {
+      -webkit-app-region: no-drag !important;
+    }
+    /* Allow dragging on header only */
+    header {
+      -webkit-app-region: drag;
+    }
+    
     /* Scrollbar */
     ::-webkit-scrollbar { width: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -778,7 +795,36 @@
         const res = await fetch(`/api/trade-chart/${idx}`);
         if (!res.ok) {
           const err = await res.json();
-          await showAlert('Error loading chart: ' + (err.error || res.statusText), 'Chart Error');
+          const errorMsg = err.error || res.statusText;
+          
+          // If error says no backtest results, try to restore from current data
+          if (errorMsg.includes('No backtest results available') && window.currentBacktestData) {
+            const storedParams = sessionStorage.getItem('backtestParams');
+            if (storedParams) {
+              try {
+                const params = JSON.parse(storedParams);
+                const restoreRes = await fetch('/api/restore-backtest', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ params: params, data_file: null })
+                });
+                if (restoreRes.ok) {
+                  // Retry loading the chart
+                  const retryRes = await fetch(`/api/trade-chart/${idx}`);
+                  if (retryRes.ok) {
+                    const data = await retryRes.json();
+                    chartTotalTrades = data.total_trades;
+                    renderTradeChart(data);
+                    return;
+                  }
+                }
+              } catch (e) {
+                console.error('Error restoring backtest:', e);
+              }
+            }
+          }
+          
+          await showAlert('Error loading chart: ' + errorMsg + '\n\nTip: Re-run the backtest to view trade charts.', 'Chart Error');
           return;
         }
         const data = await res.json();
@@ -1047,10 +1093,28 @@
           return;
         }
         const data = await res.json();
+        if (data.params) {
+          // Restore backtest state in server memory for trade charts
+          try {
+            const restoreRes = await fetch('/api/restore-backtest', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ params: data.params, data_file: data.data_file || null })
+            });
+            if (restoreRes.ok) {
+              console.log('[STATS] Backtest state restored for trade charts');
+            }
+          } catch (e) {
+            console.warn('[STATS] Could not restore backtest state:', e);
+          }
+        }
         if (data.data) {
           window.currentBacktestData = data.data;
           renderResults(data.data);
           setTimeout(() => resizeAllCharts(), 200);
+        } else if (data.params) {
+          // If no data but we have params, we need to run the backtest
+          await showAlert('This saved backtest only contains settings. Please run a backtest with these settings to view trade charts.', 'Settings Only');
         }
       } catch (e) {
         await showAlert('Error: ' + e.message, 'Error');

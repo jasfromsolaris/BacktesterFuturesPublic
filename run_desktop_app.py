@@ -26,6 +26,9 @@ def _run_server():
     import uvicorn
     # Set production environment
     os.environ["ENVIRONMENT"] = "production"
+    # Set Supabase credentials
+    os.environ["SUPABASE_URL"] = "https://gvxjvbxrblhmheewweqk.supabase.co"
+    os.environ["SUPABASE_ANON_KEY"] = "sb_publishable_MGAChMAH7l_2zC-XsYHnuA_2lUXgBhO"
     # Redirect stdout/stderr to reduce console output
     uvicorn.run("app:app", host=HOST, port=PORT, log_level="error", reload=False)
 
@@ -161,8 +164,8 @@ def main():
         url=splash_url,
         width=800,
         height=213,
-        resizable=False,
-        frameless=True,
+        resizable=True,  # Allow resizing (will be resized to main window size)
+        frameless=True,  # Frameless window for cleaner look
         on_top=True,
     )
     
@@ -204,6 +207,33 @@ def main():
             # Navigate to main app using JavaScript
             safe_url = URL.replace("'", "\\'")
             splash_window.evaluate_js(f"window.location.href = '{safe_url}';")
+            
+            # After navigation, inject CSS to prevent window dragging on interactive elements
+            time.sleep(0.5)  # Wait for page to load
+            splash_window.evaluate_js("""
+                (function() {
+                    // Prevent window dragging on chart and interactive elements
+                    const style = document.createElement('style');
+                    style.textContent = `
+                        .plotly-chart, .plotly-chart *, 
+                        #trade-chart, #trade-chart *,
+                        .js-plotly-plot, .js-plotly-plot *,
+                        .plotly .modebar,
+                        button, input, select, textarea,
+                        [role="button"], [onclick],
+                        .cursor-pointer, .cursor-grab, .cursor-grabbing,
+                        table, tr, td, th,
+                        a, .nav-link {
+                            -webkit-app-region: no-drag !important;
+                        }
+                        /* Allow dragging on header only */
+                        header {
+                            -webkit-app-region: drag;
+                        }
+                    `;
+                    document.head.appendChild(style);
+                })();
+            """)
         except Exception as e:
             # Fallback: if navigation fails, try load_url
             print(f"Navigation failed: {e}")

@@ -24,10 +24,27 @@ create index if not exists idx_community_presets_created_at
 -- Row Level Security: allow public read and insert (no auth required)
 alter table community_presets enable row level security;
 
-drop policy if exists "Allow public read" on community_presets;
-create policy "Allow public read" on community_presets
-  for select using (true);
+-- Create policies (only if they don't exist to avoid errors)
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies 
+    where tablename = 'community_presets' 
+    and policyname = 'Allow public read'
+  ) then
+    create policy "Allow public read" on community_presets
+      for select using (true);
+  end if;
+end $$;
 
-drop policy if exists "Allow public insert" on community_presets;
-create policy "Allow public insert" on community_presets
-  for insert with check (true);
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies 
+    where tablename = 'community_presets' 
+    and policyname = 'Allow public insert'
+  ) then
+    create policy "Allow public insert" on community_presets
+      for insert with check (true);
+  end if;
+end $$;

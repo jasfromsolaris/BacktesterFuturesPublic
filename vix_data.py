@@ -1,9 +1,10 @@
 """
 VIX Data — Load CBOE Volatility Index for optimizer VIX-adaptation.
 
-Loads daily VIX closing values for date-based analysis. Data can come from:
-  - data/VIX.csv (format: date,close — date as YYYY-MM-DD or YYYYMMDD)
-  - Optional auto-fetch from Yahoo Finance when CSV is missing
+Loads daily VIX closing values for date-based analysis. Data sources (in priority order):
+  1. GitHub finance-vix dataset (https://github.com/datasets/finance-vix) - primary source
+  2. data/VIX.csv (format: date,close — date as YYYY-MM-DD or YYYYMMDD)
+  3. Optional auto-fetch from Yahoo Finance when other sources are missing
 
 Returns: dict mapping date_int (YYYYMMDD) -> VIX value (float)
 """
@@ -19,7 +20,7 @@ _VIX_CSV = _DATA_DIR / "VIX.csv"
 
 
 def _parse_date(s: str) -> Optional[int]:
-    """Parse date string to YYYYMMDD int. Supports YYYY-MM-DD and YYYYMMDD."""
+    """Parse date string to YYYYMMDD int. Supports YYYY-MM-DD, YYYYMMDD, MM/DD/YYYY, DD/MM/YYYY."""
     s = s.strip()
     for fmt in ("%Y-%m-%d", "%Y%m%d", "%m/%d/%Y", "%d/%m/%Y"):
         try:
@@ -28,6 +29,52 @@ def _parse_date(s: str) -> Optional[int]:
         except ValueError:
             continue
     return None
+
+
+def fetch_vix_github() -> Dict[int, float]:
+    """
+    Fetch VIX data from GitHub finance-vix dataset.
+    Source: https://github.com/datasets/finance-vix
+    
+    Returns:
+        dict: date_int (YYYYMMDD) -> VIX close value, or empty if fetch fails
+    """
+    import urllib.request
+    
+    result = {}
+    try:
+        url = "https://raw.githubusercontent.com/datasets/finance-vix/main/data/vix-daily.csv"
+        req = urllib.request.Request(url, headers={"User-Agent": "BananaAlgo/1.0"})
+        
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            text = resp.read().decode('utf-8')
+        
+        lines = text.strip().split("\n")
+        if len(lines) < 2:
+            return result
+        
+        # Skip header row
+        for line in lines[1:]:
+            parts = line.split(",")
+            if len(parts) < 5:
+                continue
+            
+            date_str = parts[0].strip()
+            try:
+                # CLOSE is the 5th column (index 4)
+                close = float(parts[4].strip())
+            except (ValueError, IndexError):
+                continue
+            
+            date_int = _parse_date(date_str)
+            if date_int and 0 < close < 200:  # Sanity check
+                result[date_int] = close
+                
+    except Exception as e:
+        # Silently fail - will fall back to other sources
+        pass
+    
+    return result
 
 
 def load_vix_from_csv(filepath: Optional[Path] = None) -> Dict[int, float]:
@@ -120,22 +167,39 @@ def load_vix_for_date_range(
     end_date_int: int,
     csv_path: Optional[Path] = None,
     auto_fetch: bool = True,
+    prefer_github: bool = True,
 ) -> Dict[int, float]:
     """
     Load VIX data covering the given date range.
     
-    Tries CSV first. If empty and auto_fetch=True, attempts Yahoo Finance.
+    Priority order (if prefer_github=True):
+      1. GitHub finance-vix dataset (comprehensive historical data)
+      2. Local CSV file (data/VIX.csv)
+      3. Yahoo Finance (if auto_fetch=True and data still missing)
     
     Args:
         start_date_int: YYYYMMDD
         end_date_int: YYYYMMDD
         csv_path: Optional custom CSV path
-        auto_fetch: If True, try Yahoo when CSV has no/missing data
+        auto_fetch: If True, try Yahoo when other sources have no/missing data
+        prefer_github: If True, try GitHub dataset first (recommended)
     
     Returns:
         dict: date_int -> VIX value (may be partial if data unavailable)
     """
-    vix = load_vix_from_csv(csv_path)
+    vix = {}
+    
+    # Priority 1: GitHub dataset (most comprehensive)
+    if prefer_github:
+        github_data = fetch_vix_github()
+        if github_data:
+            vix.update(github_data)
+    
+    # Priority 2: Local CSV
+    csv_data = load_vix_from_csv(csv_path)
+    for k, v in csv_data.items():
+        if k not in vix:  # Don't overwrite GitHub data
+            vix[k] = v
     
     # Build YYYY-MM-DD for Yahoo
     def to_iso(d: int) -> str:
@@ -147,7 +211,7 @@ def load_vix_for_date_range(
     start_iso = to_iso(start_date_int)
     end_iso = to_iso(end_date_int)
     
-    # Check coverage
+    # Priority 3: Check coverage and fetch from Yahoo if needed
     need_fetch = auto_fetch
     if vix:
         min_d = min(vix.keys())
@@ -158,10 +222,10 @@ def load_vix_for_date_range(
     if need_fetch:
         fetched = fetch_vix_yahoo(start_iso, end_iso)
         for k, v in fetched.items():
-            if k not in vix:
+            if k not in vix:  # Don't overwrite existing data
                 vix[k] = v
     
-    # Filter to range
+    # Filter to requested date range
     return {d: v for d, v in vix.items() if start_date_int <= d <= end_date_int}
 
 

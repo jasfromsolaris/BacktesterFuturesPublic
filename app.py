@@ -5,6 +5,13 @@ FastAPI backend serving backtest API + static dashboard.
 import os
 import sys
 
+# ── Load environment variables from .env file if it exists ──
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # python-dotenv not installed, skip
+
 # ── Auto-disable CUDA simulator mode if enabled (must be before numba imports) ──
 if os.environ.get('NUMBA_ENABLE_CUDASIM') == '1':
     print("WARNING: NUMBA_ENABLE_CUDASIM=1 detected. Disabling simulator mode to use real GPU...")
@@ -255,8 +262,8 @@ async def downloads_page():
 
 # Download links — change these URLs in the backend to point to your algo/data-loader files
 DOWNLOAD_LINKS = [
-    {"name": "Algorithm", "description": "Download the trading algorithm", "url": "#"},
-    {"name": "Data Loader", "description": "Download the data loader", "url": "#"},
+    {"name": "BananaAlgo Algorithm", "description": "The complete NinjaTrader trading algorithm (BananaAlgoV1.1.6.0). Import this into NinjaTrader to run the strategy live or for additional backtesting.", "url": "https://www.dropbox.com/scl/fi/zcuxtovbtfped2buebq07/BananaAlgoV1.1.6.0.zip?rlkey=ep9na2kyvyn3kntdiczhtmswq&st=su7ttpi9&dl=1"},
+    {"name": "ExportBars.cs", "description": "NinjaScript strategy to export bar data from NinjaTrader in the exact format BananaAlgo expects. See the Data Loading Guide for instructions.", "url": "https://www.dropbox.com/scl/fi/bche6vdlz6w0xd4ekocyq/ExportBars.zip?rlkey=mk9ucatz4ric76sp3pwdz9wc5&st=rb1yugj1&dl=1"},
 ]
 
 
@@ -366,11 +373,30 @@ async def cancel_optimizer():
     return {"status": "cancel_requested"}
 
 
+@app.post("/api/restore-backtest")
+async def restore_backtest(request: Request):
+    """Re-run a backtest with given parameters to restore trade chart data in memory."""
+    try:
+        body = await request.json()
+        params_dict = body.get("params")
+        data_file = body.get("data_file")
+        
+        if not params_dict:
+            return JSONResponse(status_code=400, content={"error": "Parameters required"})
+        
+        # Re-run backtest in thread pool to populate memory (non-blocking)
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(executor, _run_backtest_sync, params_dict, data_file)
+        return {"success": True, "trades_count": len(last_completed_trades) if last_completed_trades else 0}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
 @app.get("/api/trade-chart/{trade_idx}")
 async def get_trade_chart(trade_idx: int):
     """Return candlestick data + overlays for a specific trade."""
     if last_completed_trades is None or last_indicators is None:
-        return JSONResponse(status_code=400, content={"error": "No backtest results available"})
+        return JSONResponse(status_code=400, content={"error": "No backtest results available. Please re-run the backtest or load saved settings and run again."})
 
     if trade_idx < 0 or trade_idx >= len(last_completed_trades):
         return JSONResponse(status_code=404, content={"error": "Trade index out of range"})
@@ -1203,6 +1229,7 @@ def _run_prop_sim_from_trades_json(
 _opt_bar_arrays = None       # NumPy bar arrays (shared read-only)
 _opt_bars = None             # Original Bar objects (for fallback)
 _opt_vix_by_date = {}        # date_int -> VIX value (for VIX filter + analysis)
+_opt_vix_array = None        # Pre-computed VIX array (same length as bars, for performance)
 _opt_base_params = {}        # Base parameter dict
 _opt_direction = "maximize"
 _opt_objective = ""
@@ -1240,7 +1267,7 @@ def _get_combo_key(combo_dict):
 
 def _optimizer_process_pool_init(init_data):
     """Initialize worker process with optimizer state (for ProcessPoolExecutor)."""
-    global _opt_bar_arrays, _opt_bars, _opt_vix_by_date, _opt_base_params
+    global _opt_bar_arrays, _opt_bars, _opt_vix_by_date, _opt_vix_array, _opt_base_params
     global _opt_direction, _opt_objective, _opt_custom_formula
     global _opt_mc_sims, _opt_needs_mc, _opt_validation
     global _opt_wfa_splits, _opt_wfa_anchored
@@ -1249,6 +1276,7 @@ def _optimizer_process_pool_init(init_data):
     _opt_bar_arrays = init_data.get("bar_arrays")
     _opt_bars = init_data.get("bars")
     _opt_vix_by_date = init_data.get("vix_by_date", {})
+    _opt_vix_array = init_data.get("vix_array")  # Pre-computed VIX array
     _opt_base_params = init_data.get("base_params", {})
     _opt_direction = init_data.get("direction", "maximize")
     _opt_objective = init_data.get("objective", "")
@@ -1598,7 +1626,7 @@ def evaluate_combo(combo_dict):
     This is a top-level function (not a closure) so it can be pickled
     for ProcessPoolExecutor.
     """
-    global _opt_result_cache, _opt_indicator_cache, _opt_vix_by_date
+    global _opt_result_cache, _opt_indicator_cache, _opt_vix_by_date, _opt_vix_array
 
     # Fast path: exact duplicate detection
     combo_key = _get_combo_key(combo_dict)
@@ -1630,15 +1658,13 @@ def evaluate_combo(combo_dict):
         min_bars = max(lookbacks) + 10
 
         # ── Build bar_vix for VIX filter (when UseVIXFilter) ──
+        # Use pre-computed array for performance (no per-evaluation overhead)
         bar_vix = None
-        if sp.UseVIXFilter and _opt_vix_by_date:
-            date_ints = _opt_bar_arrays["date_int"]
-            bar_vix = np.array(
-                [_opt_vix_by_date.get(int(d), np.nan) for d in date_ints],
-                dtype=np.float64,
-            )
-        elif sp.UseVIXFilter:
-            bar_vix = np.full(len(_opt_bar_arrays["open"]), np.nan, dtype=np.float64)
+        if sp.UseVIXFilter:
+            if _opt_vix_array is not None:
+                bar_vix = _opt_vix_array  # Reuse pre-computed array
+            else:
+                bar_vix = np.full(len(_opt_bar_arrays["open"]), np.nan, dtype=np.float64)
 
         # ── Run Numba kernel (VWAP computed inline) ──
         result = run_fast_backtest(
@@ -2272,6 +2298,18 @@ async def api_optimize(request: Request):
         _opt_bar_arrays = opt_bar_arrays_local
         _opt_bars = opt_bars
         _opt_vix_by_date = vix_by_date
+        
+        # Pre-compute VIX array for performance (reused across all evaluations)
+        if vix_by_date:
+            date_ints = opt_bar_arrays_local["date_int"]
+            _opt_vix_array = np.array(
+                [vix_by_date.get(int(d), np.nan) for d in date_ints],
+                dtype=np.float64,
+            )
+            add_log(f"  Pre-computed VIX array ({len(_opt_vix_array)} bars)", "info")
+        else:
+            _opt_vix_array = None
+        
         _opt_base_params = base_params
         _opt_direction = direction
         _opt_objective = objective
@@ -2390,6 +2428,7 @@ async def api_optimize(request: Request):
                         "bar_arrays": _opt_bar_arrays,
                         "bars": _opt_bars,
                         "vix_by_date": _opt_vix_by_date,
+                        "vix_array": _opt_vix_array,  # Pre-computed VIX array for performance
                         "base_params": _opt_base_params,
                         "direction": direction,
                         "objective": objective,

@@ -26,6 +26,23 @@
     input[type="number"] { -moz-appearance: textfield; }
     input[type="number"]::-webkit-inner-spin-button,
     input[type="number"]::-webkit-outer-spin-button { opacity: 1; }
+    
+    /* Prevent window dragging on interactive elements (for frameless windows) */
+    .plotly-chart, .plotly-chart *,
+    #trade-chart, #trade-chart *,
+    .js-plotly-plot, .js-plotly-plot *,
+    .plotly .modebar,
+    button, input, select, textarea,
+    [role="button"], [onclick],
+    .cursor-pointer, .cursor-grab, .cursor-grabbing,
+    table, tr, td, th,
+    a, .nav-link {
+      -webkit-app-region: no-drag !important;
+    }
+    /* Allow dragging on header only */
+    header {
+      -webkit-app-region: drag;
+    }
 
     /* Custom toggle */
     .toggle { position: relative; width: 36px; height: 20px; appearance: none;

@@ -27,6 +27,15 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    .guide-content {
+      transition: opacity 0.2s ease-in-out;
+    }
+    .guide-content.hidden {
+      display: none;
+    }
+    .guide-chevron {
+      transition: transform 0.2s ease-in-out;
+    }
   </style>
 </head>
 
@@ -60,9 +69,164 @@
 
     <main class="flex-1 overflow-y-auto bg-slate-950">
       <div class="max-w-6xl mx-auto p-8">
+        <!-- Guide: Data Loading -->
         <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mb-6">
-          <h2 class="text-2xl font-semibold text-slate-100 mb-2">Algorithm Variables Guide</h2>
-          <p class="text-slate-400 mb-6">This guide explains every variable in the BananaAlgo trading algorithm and how changing each one affects backtest behavior. Use it to tune your strategy manually or to understand what the Optimizer is searching.</p>
+          <button class="guide-toggle w-full flex items-center justify-between text-left cursor-pointer hover:bg-slate-800/50 rounded-lg p-2 -m-2 transition-colors" data-guide="data-loading">
+            <h2 class="text-2xl font-semibold text-slate-100 mb-0">Data Loading Guide</h2>
+            <svg class="guide-chevron w-6 h-6 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+            </svg>
+          </button>
+          <div class="guide-content hidden mt-4">
+            <p class="text-slate-400 mb-6">Learn how to prepare and load your historical data files for backtesting and optimization in BananaAlgo.</p>
+
+            <section class="mb-10">
+              <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">File Format</h3>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700 mb-4">
+                <p class="text-slate-300 text-sm mb-3">BananaAlgo expects semicolon-delimited OHLCV files with the following format:</p>
+                <pre class="bg-slate-950 p-3 rounded text-xs text-slate-300 overflow-x-auto"><code>YYYYMMDD HHMMSS;Open;High;Low;Close;Volume</code></pre>
+                <p class="text-slate-400 text-xs mt-3"><strong>Example line:</strong></p>
+                <pre class="bg-slate-950 p-3 rounded text-xs text-slate-300 overflow-x-auto"><code>20240115 093000;15234.50;15235.25;15233.75;15234.00;1250</code></pre>
+              </div>
+              <div class="space-y-3 text-sm text-slate-300">
+                <p><strong>Date/Time:</strong> Format is <code class="bg-slate-800 px-1 rounded">YYYYMMDD HHMMSS</code> (e.g., 20240115 093000 = January 15, 2024 at 9:30:00 AM)</p>
+                <p><strong>Prices:</strong> Open, High, Low, Close as decimal numbers</p>
+                <p><strong>Volume:</strong> Volume as a decimal number</p>
+                <p><strong>Delimiter:</strong> Semicolon (<code class="bg-slate-800 px-1 rounded">;</code>) separates each field</p>
+                <p><strong>File Extension:</strong> Files should have a <code class="bg-slate-800 px-1 rounded">.txt</code> extension</p>
+              </div>
+            </section>
+
+            <section class="mb-10">
+              <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Where to Place Files</h3>
+              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                <p class="text-slate-300 text-sm mb-3">Place your data files in the <code class="bg-slate-800 px-1 rounded">data/</code> directory in the BananaAlgo folder:</p>
+                <pre class="bg-slate-950 p-3 rounded text-xs text-slate-300 overflow-x-auto"><code>BacktesterFutures/
+  data/
+    MNQ_Continuous_VolumeBased_2020-2026.txt
+    ES_2024.txt
+    your_data_file.txt</code></pre>
+                <p class="text-slate-400 text-xs mt-3">The application will automatically detect all <code class="bg-slate-800 px-1 rounded">.txt</code> files in this directory and make them available for selection in the backtester and optimizer.</p>
+              </div>
+            </section>
+
+            <section class="mb-10">
+              <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Exporting from NinjaTrader</h3>
+              
+              <div class="p-4 bg-amber-900/20 border border-amber-800/50 rounded-lg mb-6">
+                <h4 class="font-semibold text-amber-400 mb-2">Why Use ExportBars.cs?</h4>
+                <p class="text-slate-300 text-sm mb-2">We use a custom NinjaScript strategy (<code class="bg-slate-800 px-1 rounded">ExportBars.cs</code>) instead of NinjaTrader's built-in export because:</p>
+                <ul class="list-disc list-inside text-slate-300 text-sm space-y-1 ml-2">
+                  <li><strong>Exact data match:</strong> It exports the <em>exact same bars</em> that NinjaTrader uses for backtesting, ensuring 100% consistency between NinjaTrader and BananaAlgo results</li>
+                  <li><strong>Correct format:</strong> Automatically outputs in the exact format BananaAlgo expects (YYYYMMDD HHMMSS;O;H;L;C;V)</li>
+                  <li><strong>No conversion needed:</strong> Eliminates manual format conversion and potential errors</li>
+                  <li><strong>Session handling:</strong> Uses the same session times and data filtering that your NinjaTrader chart uses</li>
+                  <li><strong>Volume-based contracts:</strong> Properly handles continuous contracts and volume-based rollover logic</li>
+                </ul>
+              </div>
+
+              <div class="space-y-4">
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Step 1: Get the ExportBars.cs File</h4>
+                  <p class="text-slate-300 text-sm mb-2">The <code class="bg-slate-800 px-1 rounded">ExportBars.cs</code> file is included in the BananaAlgo repository. You can find it in the root directory or download it from the project.</p>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Step 2: Add to NinjaTrader</h4>
+                  <ol class="list-decimal list-inside text-slate-300 text-sm space-y-1 ml-2">
+                    <li>Open NinjaTrader and go to <strong>Tools → NinjaScript Editor</strong></li>
+                    <li>In the editor, right-click on <strong>Strategies</strong> in the left panel</li>
+                    <li>Select <strong>New Strategy</strong></li>
+                    <li>Name it <code class="bg-slate-800 px-1 rounded">ExportBars</code> and click OK</li>
+                    <li>Delete the default code and paste the entire contents of <code class="bg-slate-800 px-1 rounded">ExportBars.cs</code></li>
+                    <li>Press <strong>F5</strong> or click <strong>Compile</strong> to compile the strategy</li>
+                  </ol>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Step 3: Prepare Your Chart</h4>
+                  <p class="text-slate-300 text-sm mb-2">Set up your chart exactly as you would for backtesting:</p>
+                  <ul class="list-disc list-inside text-slate-300 text-sm space-y-1 ml-2">
+                    <li>Load your instrument (e.g., MNQ 03-24 or MNQ continuous)</li>
+                    <li>Set timeframe to <strong>1 minute</strong> (or your desired timeframe)</li>
+                    <li>Use the <strong>same session template</strong> you plan to use in BananaAlgo</li>
+                    <li>Ensure you have historical data loaded for your desired date range</li>
+                  </ul>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Step 4: Run the Export Strategy</h4>
+                  <ol class="list-decimal list-inside text-slate-300 text-sm space-y-1 ml-2">
+                    <li>Right-click on your chart and select <strong>Strategies</strong></li>
+                    <li>Click <strong>Add</strong> and select <strong>ExportBars</strong> from the list</li>
+                    <li>Click <strong>OK</strong> to apply the strategy</li>
+                    <li>The strategy will process all bars on the chart and export them</li>
+                    <li>When complete, the file will be saved to your <strong>Desktop</strong> as <code class="bg-slate-800 px-1 rounded">NT_BarExport.txt</code></li>
+                  </ol>
+                  <p class="text-slate-400 text-xs mt-3"><strong>Note:</strong> The export runs automatically when the strategy is applied. You can remove the strategy from the chart once the export is complete.</p>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Step 5: Move to BananaAlgo</h4>
+                  <ol class="list-decimal list-inside text-slate-300 text-sm space-y-1 ml-2">
+                    <li>Locate <code class="bg-slate-800 px-1 rounded">NT_BarExport.txt</code> on your Desktop</li>
+                    <li>Rename it to something descriptive (e.g., <code class="bg-slate-800 px-1 rounded">MNQ_2020-2024.txt</code>)</li>
+                    <li>Move or copy the file to the <code class="bg-slate-800 px-1 rounded">BacktesterFutures/data/</code> folder</li>
+                    <li>The file will automatically appear in the data file dropdown in BananaAlgo</li>
+                  </ol>
+                </div>
+              </div>
+            </section>
+
+            <section class="mb-10">
+              <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Using Data Files</h3>
+              <div class="space-y-4">
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Automatic Loading</h4>
+                  <p class="text-slate-300 text-sm mb-2">When BananaAlgo starts, it automatically loads the default data file (if specified). The application will show data loading progress in the console.</p>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Selecting Different Files</h4>
+                  <p class="text-slate-300 text-sm mb-2">In the Backtest and Optimize tabs, you can select different data files from the dropdown menu. All <code class="bg-slate-800 px-1 rounded">.txt</code> files in the <code class="bg-slate-800 px-1 rounded">data/</code> directory will be available.</p>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <h4 class="font-medium text-slate-200 mb-2">Data File Information</h4>
+                  <p class="text-slate-300 text-sm mb-2">The application displays information about the loaded data file in the header, including:</p>
+                  <ul class="list-disc list-inside text-slate-300 text-sm space-y-1 ml-2">
+                    <li>Total number of bars</li>
+                    <li>Start and end dates</li>
+                    <li>File name</li>
+                  </ul>
+                </div>
+              </div>
+            </section>
+
+            <section class="mb-10">
+              <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Tips & Best Practices</h3>
+              <div class="space-y-3 text-sm text-slate-300">
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <p class="mb-2"><strong>File Size:</strong> Large files (millions of bars) may take 20-40 seconds to load. The application loads data in the background so you can start using it immediately.</p>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <p class="mb-2"><strong>Data Quality:</strong> Ensure your data is clean and complete. Missing bars or invalid values may cause issues during backtesting.</p>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <p class="mb-2"><strong>Time Zones:</strong> The application expects times in the data file's native timezone. Session times in the strategy are entered in EST (US Eastern) and converted internally.</p>
+                </div>
+                <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
+                  <p class="mb-2"><strong>Multiple Files:</strong> You can keep multiple data files in the <code class="bg-slate-800 px-1 rounded">data/</code> directory for different instruments or date ranges. Switch between them as needed.</p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- Guide: Algorithm Variables -->
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mb-6">
+          <button class="guide-toggle w-full flex items-center justify-between text-left cursor-pointer hover:bg-slate-800/50 rounded-lg p-2 -m-2 transition-colors" data-guide="algo-vars">
+            <h2 class="text-2xl font-semibold text-slate-100 mb-0">Algorithm Variables Guide</h2>
+            <svg class="guide-chevron w-6 h-6 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+            </svg>
+          </button>
+          <div class="guide-content hidden mt-4">
+            <p class="text-slate-400 mb-6">This guide explains every variable in the BananaAlgo trading algorithm and how changing each one affects backtest behavior. Use it to tune your strategy manually or to understand what the Optimizer is searching.</p>
 
           <!-- Table of Contents -->
           <nav class="mb-8 p-4 bg-slate-800/50 rounded-lg border border-slate-700">
@@ -430,15 +594,22 @@
             </div>
           </section>
 
-          <div class="mt-8 pt-6 border-t border-slate-700">
-            <p class="text-slate-500 text-sm">For optimization, use the <a href="/optimize" class="text-blue-400 hover:text-blue-300">Optimize</a> tab to search over parameter ranges. The optimizer supports Grid, Random, Bayesian, TPE, CMA-ES, and Sobol methods. Use Walk-Forward Analysis or Combinatorial Purged CV to reduce overfitting and validate out-of-sample.</p>
+            <div class="mt-8 pt-6 border-t border-slate-700">
+              <p class="text-slate-500 text-sm">For optimization, use the <a href="/optimize" class="text-blue-400 hover:text-blue-300">Optimize</a> tab to search over parameter ranges. The optimizer supports Grid, Random, Bayesian, TPE, CMA-ES, and Sobol methods. Use Walk-Forward Analysis or Combinatorial Purged CV to reduce overfitting and validate out-of-sample.</p>
+            </div>
           </div>
         </div>
 
         <!-- Guide: Optimizer -->
         <div class="bg-slate-900 border border-slate-800 p-6 mb-6">
-          <h1 class="text-2xl font-bold text-slate-100 mb-2">Optimizer Guide</h1>
-          <p class="text-slate-400 text-sm mb-6">A complete guide to optimizing trading algorithms in BananaAlgo. Assume you know nothing about optimization—we'll cover everything from the basics to advanced validation methods.</p>
+          <button class="guide-toggle w-full flex items-center justify-between text-left cursor-pointer hover:bg-slate-800/50 rounded-lg p-2 -m-2 transition-colors" data-guide="optimizer">
+            <h1 class="text-2xl font-bold text-slate-100 mb-0">Optimizer Guide</h1>
+            <svg class="guide-chevron w-6 h-6 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+            </svg>
+          </button>
+          <div class="guide-content hidden mt-4">
+            <p class="text-slate-400 text-sm mb-6">A complete guide to optimizing trading algorithms in BananaAlgo. Assume you know nothing about optimization—we'll cover everything from the basics to advanced validation methods.</p>
 
           <!-- Table of Contents -->
           <nav class="border border-slate-700 rounded-lg p-4 mb-8 bg-slate-800/30">
@@ -813,9 +984,10 @@
             </ol>
           </section>
 
-          <!-- Footer -->
-          <div class="border-t border-slate-700 pt-6 mt-8">
-            <p class="text-slate-500 text-xs">For more details, explore the Optimize page and experiment with different methods and validation settings.</p>
+            <!-- Footer -->
+            <div class="border-t border-slate-700 pt-6 mt-8">
+              <p class="text-slate-500 text-xs">For more details, explore the Optimize page and experiment with different methods and validation settings.</p>
+            </div>
           </div>
         </div>
       </div>
@@ -834,6 +1006,23 @@
       } catch (e) {
         console.error('Error loading data info:', e);
       }
+
+      // Setup collapsible guides
+      const toggles = document.querySelectorAll('.guide-toggle');
+      toggles.forEach(toggle => {
+        toggle.addEventListener('click', () => {
+          const content = toggle.nextElementSibling;
+          const chevron = toggle.querySelector('.guide-chevron');
+          
+          if (content.classList.contains('hidden')) {
+            content.classList.remove('hidden');
+            chevron.style.transform = 'rotate(180deg)';
+          } else {
+            content.classList.add('hidden');
+            chevron.style.transform = 'rotate(0deg)';
+          }
+        });
+      });
     }
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', init);
