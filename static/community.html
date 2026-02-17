@@ -51,23 +51,306 @@
         <a href="/settings" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Settings</a>
       </div>
       <div class="border-t border-slate-800 px-2 py-3 flex-1 overflow-y-auto">
-        <h3 class="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider px-2">Saved Settings</h3>
+        <h3 class="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider px-2">Your Saved Settings</h3>
         <div id="saved-backtests-list" class="space-y-1.5 mb-3 px-2"></div>
         <button id="save-backtest-btn" class="w-full py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors">Save Current Settings</button>
+        <p class="text-[10px] text-slate-500 mt-2 px-2">Select a preset and click Share to add it to the community.</p>
       </div>
     </aside>
 
     <main class="flex-1 overflow-y-auto bg-slate-950">
       <div class="max-w-6xl mx-auto p-8">
-        <div class="bg-slate-900 border border-slate-800 p-6">
-          <h2 class="text-xl font-semibold text-slate-100 mb-4">Community</h2>
-          <p class="text-slate-400">Community content will go here.</p>
+        <!-- Share section -->
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mb-6">
+          <h2 class="text-lg font-semibold text-slate-100 mb-3">Share to Community</h2>
+          <p class="text-sm text-slate-400 mb-4">Share one of your saved presets so others can try it.</p>
+          <div class="flex flex-wrap gap-3 items-end">
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Preset</label>
+              <select id="share-preset-select" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none">
+                <option value="">— select a preset —</option>
+              </select>
+            </div>
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Your name (optional)</label>
+              <input type="text" id="share-author" placeholder="Anonymous" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
+            </div>
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Description (optional)</label>
+              <input type="text" id="share-description" placeholder="e.g. Best for NQ range" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
+            </div>
+            <button id="share-btn" class="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium rounded transition-colors shrink-0">
+              Share to Community
+            </button>
+          </div>
+        </div>
+
+        <!-- Community presets grid -->
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-lg font-semibold text-slate-100">Shared Presets</h2>
+            <button id="refresh-btn" class="text-sm text-slate-400 hover:text-slate-200 transition-colors">Refresh</button>
+          </div>
+
+          <div id="community-status" class="mb-4"></div>
+          <div id="community-presets" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
         </div>
       </div>
     </main>
   </div>
 
+  <!-- Modals -->
+  <div id="alert-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/60">
+    <div class="bg-slate-800 border border-slate-700 rounded-lg p-6 max-w-md mx-4 shadow-xl">
+      <h3 id="alert-title" class="text-lg font-semibold text-slate-200 mb-2"></h3>
+      <p id="alert-message" class="text-slate-300 mb-6"></p>
+      <button id="alert-ok-btn" class="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors rounded">OK</button>
+    </div>
+  </div>
+
   <script>
+    // ── Modal helpers ──
+    function showAlert(message, title = 'Alert') {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('alert-modal');
+        const titleEl = document.getElementById('alert-title');
+        const msgEl = document.getElementById('alert-message');
+        const okBtn = document.getElementById('alert-ok-btn');
+        if (modal && titleEl && msgEl && okBtn) {
+          titleEl.textContent = title;
+          msgEl.textContent = message;
+          modal.classList.remove('hidden');
+          modal.classList.add('flex');
+          const onOk = () => {
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+            okBtn.removeEventListener('click', onOk);
+            resolve();
+          };
+          okBtn.addEventListener('click', onOk);
+        } else {
+          alert(message);
+          resolve();
+        }
+      });
+    }
+
+    // ── Data fetching ──
+    async function getCommunityStatus() {
+      const res = await fetch('/api/community/status');
+      return res.json();
+    }
+
+    async function getCommunityPresets() {
+      const res = await fetch('/api/community/presets');
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    }
+
+    async function getCommunityPreset(id) {
+      const res = await fetch(`/api/community/presets/${id}`);
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    }
+
+    async function getSavedBacktests() {
+      const res = await fetch('/api/saved-backtests');
+      const data = await res.json();
+      return data.backtests || [];
+    }
+
+    async function getSavedBacktest(id) {
+      const res = await fetch(`/api/saved-backtest/${id}`);
+      if (!res.ok) throw new Error('Preset not found');
+      return res.json();
+    }
+
+    async function saveBacktestLocally(preset) {
+      const res = await fetch('/api/save-backtest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: preset.name,
+          params: preset.params || {},
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    }
+
+    async function sharePresetToCommunity(body) {
+      const res = await fetch('/api/community/presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    }
+
+    // ── Render ──
+    function renderCommunityStatus(configured) {
+      const el = document.getElementById('community-status');
+      if (!el) return;
+      if (configured) {
+        el.innerHTML = '';
+      } else {
+        el.innerHTML = `
+          <div class="bg-amber-500/10 border border-amber-500/30 rounded-lg p-4 text-amber-200 text-sm">
+            <strong>Community not configured.</strong> Set <code class="bg-slate-800 px-1 rounded">SUPABASE_URL</code> and
+            <code class="bg-slate-800 px-1 rounded">SUPABASE_ANON_KEY</code> to enable sharing.
+            See <code class="bg-slate-800 px-1 rounded">docs/COMMUNITY_SETUP.md</code> for setup.
+          </div>`;
+      }
+    }
+
+    function renderCommunityPresets(presets, configured) {
+      const container = document.getElementById('community-presets');
+      if (!container) return;
+      if (!configured) {
+        container.innerHTML = '';
+        return;
+      }
+      if (!presets || presets.length === 0) {
+        container.innerHTML = '<p class="text-slate-500 col-span-full py-8 text-center">No shared presets yet. Be the first to share!</p>';
+        return;
+      }
+      container.innerHTML = presets.map(p => {
+        const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
+        const desc = (p.description || '').slice(0, 100);
+        return `
+          <div class="bg-slate-800 border border-slate-700 rounded-lg p-4 hover:border-slate-600 transition-colors">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <h3 class="font-medium text-slate-100 truncate">${escapeHtml(p.name)}</h3>
+                <p class="text-xs text-slate-500 mt-1">${escapeHtml(p.author_name)} · ${date}</p>
+                ${desc ? `<p class="text-sm text-slate-400 mt-2 line-clamp-2">${escapeHtml(desc)}</p>` : ''}
+              </div>
+              <button class="import-btn shrink-0 px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium rounded transition-colors" data-id="${p.id}">
+                Import
+              </button>
+            </div>
+          </div>`;
+      }).join('');
+
+      container.querySelectorAll('.import-btn').forEach(btn => {
+        btn.addEventListener('click', () => importPreset(btn.dataset.id));
+      });
+    }
+
+    function escapeHtml(s) {
+      if (!s) return '';
+      const div = document.createElement('div');
+      div.textContent = s;
+      return div.innerHTML;
+    }
+
+    async function importPreset(id) {
+      try {
+        const preset = await getCommunityPreset(id);
+        await saveBacktestLocally(preset);
+        await showAlert(`"${preset.name}" has been saved to your Saved Settings.`, 'Imported');
+        renderSavedBacktestsList();
+      } catch (e) {
+        await showAlert('Error importing: ' + e.message, 'Import Error');
+      }
+    }
+
+    function renderShareDropdown(backtests) {
+      const sel = document.getElementById('share-preset-select');
+      if (!sel) return;
+      const opts = backtests.map(bt => `<option value="${bt.id}">${escapeHtml(bt.name)}</option>`).join('');
+      sel.innerHTML = '<option value="">— select a preset —</option>' + opts;
+    }
+
+    async function renderSavedBacktestsList() {
+      const list = document.getElementById('saved-backtests-list');
+      if (!list) return;
+      const backtests = await getSavedBacktests();
+      if (backtests.length === 0) {
+        list.innerHTML = '<p class="text-xs text-slate-500 text-center py-4">No saved settings</p>';
+      } else {
+        list.innerHTML = backtests.map(bt => {
+          const date = bt.date ? new Date(bt.date).toLocaleString() : '';
+          return `
+            <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors group">
+              <div class="flex items-center justify-between">
+                <div class="flex-1 min-w-0">
+                  <div class="text-xs font-medium text-slate-200 truncate">${escapeHtml(bt.name)}</div>
+                  <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+                </div>
+                <button class="share-local-btn ml-2 px-2 py-1 bg-purple-600/80 hover:bg-purple-500 text-white text-[10px] font-medium rounded opacity-0 group-hover:opacity-100 transition-all" data-id="${bt.id}" title="Share to community">Share</button>
+              </div>
+            </div>`;
+        }).join('');
+        list.querySelectorAll('.share-local-btn').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            sharePresetById(btn.dataset.id);
+          });
+        });
+      }
+      renderShareDropdown(backtests);
+    }
+
+    async function sharePresetById(id) {
+      try {
+        const preset = await getSavedBacktest(id);
+        const author = document.getElementById('share-author')?.value?.trim() || 'Anonymous';
+        const description = document.getElementById('share-description')?.value?.trim() || '';
+        await sharePresetToCommunity({
+          name: preset.name,
+          params: preset.params || {},
+          author_name: author,
+          description,
+        });
+        await showAlert(`"${preset.name}" has been shared to the community.`, 'Shared');
+        loadAndRenderCommunity();
+      } catch (e) {
+        await showAlert('Error sharing: ' + e.message, 'Share Error');
+      }
+    }
+
+    async function doShareFromForm() {
+      const sel = document.getElementById('share-preset-select');
+      const id = sel?.value;
+      if (!id) {
+        await showAlert('Select a preset to share first.', 'Share');
+        return;
+      }
+      await sharePresetById(id);
+    }
+
+    async function loadAndRenderCommunity() {
+      const status = await getCommunityStatus();
+      const configured = status.configured === true;
+      renderCommunityStatus(configured);
+      if (configured) {
+        try {
+          const data = await getCommunityPresets();
+          renderCommunityPresets(data.presets || [], true);
+        } catch (e) {
+          renderCommunityStatus(false);
+          document.getElementById('community-status').innerHTML = `
+            <div class="bg-red-500/10 border border-red-500/30 rounded-lg p-4 text-red-200 text-sm">
+              Error loading community: ${escapeHtml(e.message)}
+            </div>`;
+        }
+      }
+    }
+
     async function init() {
       try {
         const infoRes = await fetch('/api/info');
@@ -79,7 +362,17 @@
       } catch (e) {
         console.error('Error loading data info:', e);
       }
+
+      await renderSavedBacktestsList();
+      await loadAndRenderCommunity();
+
+      document.getElementById('share-btn')?.addEventListener('click', doShareFromForm);
+      document.getElementById('refresh-btn')?.addEventListener('click', () => loadAndRenderCommunity());
+      document.getElementById('save-backtest-btn')?.addEventListener('click', () => {
+        window.location.href = '/';
+      });
     }
+
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', init);
     } else {

@@ -526,6 +526,115 @@ async def delete_saved_backtest(backtest_id: str):
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
+# ── Community Presets (Supabase) ─────────────────────────────────────────────
+
+def _get_supabase_client():
+    """Return Supabase client if configured, else None."""
+    url = os.environ.get("SUPABASE_URL", "").strip()
+    key = os.environ.get("SUPABASE_ANON_KEY", "").strip()
+    if not url or not key:
+        return None
+    try:
+        from supabase import create_client
+        return create_client(url, key)
+    except Exception:
+        return None
+
+
+@app.get("/api/community/status")
+async def get_community_status():
+    """Return whether community (Supabase) is configured."""
+    client = _get_supabase_client()
+    return {"configured": client is not None}
+
+
+@app.get("/api/community/presets")
+async def get_community_presets():
+    """List shared presets from Supabase (newest first)."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Community sharing not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY."}
+        )
+    try:
+        r = client.table("community_presets").select("id,name,description,author_name,created_at").order("created_at", desc=True).limit(100).execute()
+        items = []
+        for row in (r.data or []):
+            items.append({
+                "id": row.get("id"),
+                "name": row.get("name", ""),
+                "description": row.get("description") or "",
+                "author_name": row.get("author_name") or "Anonymous",
+                "created_at": row.get("created_at", ""),
+            })
+        return {"presets": items}
+    except Exception as e:
+        print(f"[Community] Error fetching presets: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/api/community/presets/{preset_id}")
+async def get_community_preset(preset_id: str):
+    """Get full preset (including params) from Supabase."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Community sharing not configured."}
+        )
+    try:
+        r = client.table("community_presets").select("*").eq("id", preset_id).limit(1).execute()
+        rows = r.data or []
+        if not rows:
+            return JSONResponse(status_code=404, content={"error": "Preset not found"})
+        row = rows[0]
+        return {
+            "id": row.get("id"),
+            "name": row.get("name", ""),
+            "description": row.get("description") or "",
+            "author_name": row.get("author_name") or "Anonymous",
+            "created_at": row.get("created_at", ""),
+            "params": row.get("params") or {},
+        }
+    except Exception as e:
+        print(f"[Community] Error fetching preset: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/api/community/presets")
+async def post_community_preset(request: Request):
+    """Share a preset to the community (Supabase)."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Community sharing not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY."}
+        )
+    try:
+        body = await request.json()
+        name = (body.get("name") or "").strip() or "Unnamed preset"
+        description = (body.get("description") or "").strip()
+        author_name = (body.get("author_name") or "").strip() or "Anonymous"
+        params = body.get("params", {})
+        if not params:
+            return JSONResponse(status_code=400, content={"error": "No params provided"})
+        row = {
+            "name": name[:200],
+            "description": description[:1000] if description else None,
+            "author_name": author_name[:100] if author_name else "Anonymous",
+            "params": params,
+        }
+        r = client.table("community_presets").insert(row).execute()
+        rows = r.data or []
+        if not rows:
+            return JSONResponse(status_code=500, content={"error": "Failed to insert preset"})
+        return {"success": True, "id": rows[0].get("id")}
+    except Exception as e:
+        print(f"[Community] Error posting preset: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
 # ── Optimizer Templates ──────────────────────────────────────────────────────
 
 @app.get("/api/optimizer-templates")
