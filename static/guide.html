@@ -36,6 +36,9 @@
     .guide-chevron {
       transition: transform 0.2s ease-in-out;
     }
+    /* Frameless window: drag header */
+    header { -webkit-app-region: drag; }
+    table, tr, td, th, a, .nav-link, button { -webkit-app-region: no-drag !important; }
   </style>
 </head>
 
@@ -600,6 +603,48 @@
           </div>
         </div>
 
+        <!-- Guide: GPU / CUDA Toolkit Setup -->
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mb-6">
+          <button class="guide-toggle w-full flex items-center justify-between text-left cursor-pointer hover:bg-slate-800/50 rounded-lg p-2 -m-2 transition-colors" data-guide="cuda-setup">
+            <h2 class="text-2xl font-semibold text-slate-100 mb-0">Install NVIDIA CUDA Toolkit (for GPU optimization)</h2>
+            <svg class="guide-chevron w-6 h-6 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+            </svg>
+          </button>
+          <div class="guide-content hidden mt-4">
+            <p class="text-slate-400 mb-6">If you see <strong class="text-slate-300">"libNVVM cannot be found"</strong> or <strong class="text-slate-300">"nvvm.dll not found"</strong> when using GPU acceleration in the Optimizer, the app is falling back to CPU. To use your NVIDIA GPU, install the NVIDIA CUDA Toolkit on Windows (the app does not bundle it).</p>
+
+            <h3 class="text-slate-200 font-semibold mt-6 mb-2">1. Check your GPU</h3>
+            <p class="text-slate-300 text-sm mb-2">You need an <strong>NVIDIA</strong> GPU with CUDA support (most GPUs from 2014 onward). AMD or Intel integrated graphics are not supported. In BananaAlgo, open <strong>Settings</strong> and check the GPU section to see if a GPU is detected.</p>
+
+            <h3 class="text-slate-200 font-semibold mt-6 mb-2">2. Download the CUDA Toolkit</h3>
+            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
+              <li>Go to <a href="https://developer.nvidia.com/cuda-downloads" target="_blank" rel="noopener" class="text-blue-400 hover:text-blue-300">NVIDIA CUDA Toolkit Download</a>.</li>
+              <li>Select <strong>Windows</strong> → your architecture (usually <strong>x86_64</strong>) → your Windows version → <strong>exe (local)</strong> or <strong>exe (network)</strong>.</li>
+              <li>Download and run the installer. The default install path is <code class="bg-slate-800 px-1 rounded text-slate-300">C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.x</code> (version number may vary).</li>
+            </ul>
+
+            <h3 class="text-slate-200 font-semibold mt-6 mb-2">3. Add CUDA to PATH (if needed)</h3>
+            <p class="text-slate-300 text-sm mb-2">The installer usually adds the CUDA <code class="bg-slate-800 px-1 rounded text-slate-300">bin</code> folder to your system PATH. If GPU still doesn’t work after install:</p>
+            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
+              <li>Open <strong>Windows Settings</strong> → <strong>System</strong> → <strong>About</strong> → <strong>Advanced system settings</strong> → <strong>Environment Variables</strong>.</li>
+              <li>Under <strong>System variables</strong>, select <strong>Path</strong> → <strong>Edit</strong> → <strong>New</strong>.</li>
+              <li>Add: <code class="bg-slate-800 px-1 rounded text-slate-300">C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.x\bin</code> (replace <code class="bg-slate-800 px-1 rounded">v12.x</code> with your installed version, e.g. <code class="bg-slate-800 px-1 rounded">v12.4</code>).</li>
+              <li>OK out and <strong>restart BananaAlgo</strong> (or reboot if needed).</li>
+            </ul>
+
+            <h3 class="text-slate-200 font-semibold mt-6 mb-2">4. Verify</h3>
+            <p class="text-slate-300 text-sm mb-4">Restart the app, open <strong>Settings</strong> and check the GPU section. If CUDA is detected, you can enable <strong>GPU Acceleration</strong> on the <strong>Optimize</strong> page. If you still see nvvm errors, the app will continue to use CPU—optimization still works, just slower.</p>
+
+            <div class="bg-slate-800/50 border border-slate-700 rounded-lg p-4">
+              <h4 class="text-sm font-semibold text-slate-200 mb-2">Summary</h4>
+              <p class="text-slate-400 text-sm">
+                <strong class="text-slate-300">Required for GPU:</strong> NVIDIA GPU + NVIDIA CUDA Toolkit installed (download from link above). Add CUDA <code class="bg-slate-800 px-1 rounded">bin</code> to PATH if the app can’t find <code class="bg-slate-800 px-1 rounded">nvvm.dll</code>. Restart the app after installing.
+              </p>
+            </div>
+          </div>
+        </div>
+
         <!-- Guide: Optimizer -->
         <div class="bg-slate-900 border border-slate-800 p-6 mb-6">
           <button class="guide-toggle w-full flex items-center justify-between text-left cursor-pointer hover:bg-slate-800/50 rounded-lg p-2 -m-2 transition-colors" data-guide="optimizer">
@@ -930,7 +975,7 @@
             <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
               <li><strong>NVIDIA GPU</strong> with CUDA support. AMD/Intel integrated GPUs are not supported.</li>
               <li><strong>Compute capability ≥ 3.5</strong> (Maxwell and newer). Most GPUs from 2014 onward qualify.</li>
-              <li><strong>CUDA drivers</strong> installed. If Numba can't detect a GPU, the app falls back to CPU and the GPU checkbox is disabled.</li>
+              <li><strong>NVIDIA CUDA Toolkit</strong> installed (provides <code class="bg-slate-800 px-1 rounded">nvvm.dll</code>). The app does not bundle it. If you see "libNVVM cannot be found" or "nvvm.dll not found", see the <strong>Install NVIDIA CUDA Toolkit</strong> section above on this page.</li>
               <li><strong>NUMBA_ENABLE_CUDASIM</strong> — If this env var is set to 1, Numba runs a CPU-based CUDA simulator. The optimizer treats this as "no GPU" and disables GPU mode. Unset it to use a real GPU.</li>
             </ul>
 
@@ -1029,6 +1074,30 @@
     } else {
       init();
     }
+
+    // Window controls (minimize/close for frameless desktop app)
+    (function() {
+      function addWindowControls() {
+        document.querySelectorAll('header').forEach(header => {
+          if (header.querySelector('.window-controls')) return;
+          const controls = document.createElement('div');
+          controls.className = 'window-controls';
+          controls.innerHTML = '<button class="window-btn minimize" title="Minimize"><svg viewBox="0 0 12 12" fill="currentColor"><rect x="0" y="5" width="12" height="1"/></svg></button><button class="window-btn close" title="Close"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>';
+          controls.querySelector('.minimize').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.minimize(); } catch(e) {} };
+          controls.querySelector('.close').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.close(); } catch(e) {} };
+          header.appendChild(controls);
+        });
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { addWindowControls(); setInterval(addWindowControls, 2000); });
+      else { addWindowControls(); setInterval(addWindowControls, 2000); }
+    })();
   </script>
+  <style>
+    .window-controls { -webkit-app-region: no-drag !important; display: flex; gap: 0; align-items: center; }
+    .window-btn { width: 46px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer; border: none; background: transparent; color: #94a3b8; transition: all 0.2s; -webkit-app-region: no-drag !important; }
+    .window-btn:hover { background: rgba(255,255,255,0.1); color: #e2e8f0; }
+    .window-btn.close:hover { background: #ef4444; color: white; }
+    .window-btn svg { width: 12px; height: 12px; }
+  </style>
 </body>
 </html>

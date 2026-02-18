@@ -25,10 +25,46 @@ def clean_build():
         # Keep spec file, just clean build artifacts
         pass
 
+def get_git_commit_hash():
+    """Get current git commit hash."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+    except:
+        pass
+    return None
+
+def write_version_file():
+    """Write VERSION.txt with current git commit."""
+    commit_hash = get_git_commit_hash()
+    if commit_hash:
+        version_file = BASE_DIR / "VERSION.txt"
+        try:
+            with open(version_file, 'w') as f:
+                f.write(commit_hash + '\n')
+            print(f"  Version file written: {commit_hash}")
+            return True
+        except Exception as e:
+            print(f"  Warning: Could not write VERSION.txt: {e}")
+    else:
+        print("  Warning: Could not determine git commit hash")
+    return False
+
 def build_executable():
     """Build the executable using PyInstaller."""
     print("\nBuilding executable...")
     print("This may take several minutes...")
+    
+    # Write version file before building
+    print("Writing version file...")
+    write_version_file()
     
     # Run PyInstaller
     cmd = [

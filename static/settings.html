@@ -29,6 +29,9 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    /* Frameless window */
+    header { -webkit-app-region: drag; }
+    table, tr, td, th, a, .nav-link, button { -webkit-app-region: no-drag !important; }
   </style>
 </head>
 
@@ -445,6 +448,16 @@
           versionEl.textContent = data.current_version || 'unknown';
         }
         
+        // Update the info text based on mode
+        const updateModeText = document.getElementById('update-mode-text');
+        if (updateModeText) {
+          if (data.is_bundled) {
+            updateModeText.textContent = 'For exe version: Download and replace the executable manually';
+          } else {
+            updateModeText.textContent = 'Updates are applied automatically when available (dev mode)';
+          }
+        }
+        
         return data;
       } catch (e) {
         console.error('Error loading update status:', e);
@@ -482,6 +495,33 @@
         }
         
         if (data.has_update) {
+          // For bundled exe, show download link; for dev mode, show apply button
+          const isBundled = data.is_bundled === true;
+          let updateButton = '';
+          let updateInstructions = '';
+          
+          if (isBundled && data.download_url) {
+            const releaseName = data.release_info?.name || data.release_info?.tag || 'Latest Version';
+            updateButton = `<a href="${data.download_url}" target="_blank" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm rounded transition-colors inline-block text-center">
+                 Download ${releaseName}
+               </a>`;
+            updateInstructions = `
+               <div class="text-xs text-slate-400 mt-2 p-2 bg-slate-800 rounded">
+                 <strong>Update Instructions:</strong>
+                 <ol class="list-decimal list-inside mt-1 space-y-1">
+                   <li>Download the ZIP file from the link above</li>
+                   <li>Close this application</li>
+                   <li>Extract the ZIP file</li>
+                   <li>Replace your current BananaAlgo.exe with the new one</li>
+                   <li>Restart the application</li>
+                 </ol>
+               </div>`;
+          } else {
+            updateButton = `<button id="apply-update-btn" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm rounded transition-colors">
+                 Apply Update Now
+               </button>`;
+          }
+          
           statusContent.innerHTML = `
             <div class="space-y-3">
               <div class="flex items-center gap-2">
@@ -491,17 +531,18 @@
                 <div>Current: <span class="font-mono text-slate-400">${data.current_version}</span></div>
                 <div>Latest: <span class="font-mono text-green-400">${data.remote_commit}</span></div>
               </div>
-              <button id="apply-update-btn" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm rounded transition-colors">
-                Apply Update Now
-              </button>
+              ${updateButton}
+              ${updateInstructions}
             </div>
           `;
           statusEl.classList.add('border-green-800', 'bg-green-900/10');
           
-          // Add apply update handler
-          const applyBtn = document.getElementById('apply-update-btn');
-          if (applyBtn) {
-            applyBtn.addEventListener('click', applyUpdate);
+          // Add apply update handler (only for dev mode)
+          if (!isBundled) {
+            const applyBtn = document.getElementById('apply-update-btn');
+            if (applyBtn) {
+              applyBtn.addEventListener('click', applyUpdate);
+            }
           }
         } else {
           statusContent.innerHTML = `
@@ -729,6 +770,29 @@
     } else {
       init();
     }
+
+    (function() {
+      function addWindowControls() {
+        document.querySelectorAll('header').forEach(header => {
+          if (header.querySelector('.window-controls')) return;
+          const controls = document.createElement('div');
+          controls.className = 'window-controls';
+          controls.innerHTML = '<button class="window-btn minimize" title="Minimize"><svg viewBox="0 0 12 12" fill="currentColor"><rect x="0" y="5" width="12" height="1"/></svg></button><button class="window-btn close" title="Close"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>';
+          controls.querySelector('.minimize').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.minimize(); } catch(e) {} };
+          controls.querySelector('.close').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.close(); } catch(e) {} };
+          header.appendChild(controls);
+        });
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { addWindowControls(); setInterval(addWindowControls, 2000); });
+      else { addWindowControls(); setInterval(addWindowControls, 2000); }
+    })();
   </script>
+  <style>
+    .window-controls { -webkit-app-region: no-drag !important; display: flex; gap: 0; align-items: center; }
+    .window-btn { width: 46px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer; border: none; background: transparent; color: #94a3b8; transition: all 0.2s; -webkit-app-region: no-drag !important; }
+    .window-btn:hover { background: rgba(255,255,255,0.1); color: #e2e8f0; }
+    .window-btn.close:hover { background: #ef4444; color: white; }
+    .window-btn svg { width: 12px; height: 12px; }
+  </style>
 </body>
 </html>

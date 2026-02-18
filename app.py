@@ -69,7 +69,9 @@ from vix_data import (
 # App setup
 # ═══════════════════════════════════════════════════════════
 
-DATA_FILE = "NT_BarExport.txt"
+# Data file: discovered at load from data folder(s), not hardcoded
+_loaded_data_file = None  # Filename of the .txt bar export actually loaded (set after load)
+
 # Handle PyInstaller bundle paths
 if hasattr(sys, '_MEIPASS'):
     # Running from PyInstaller bundle
@@ -80,11 +82,16 @@ if hasattr(sys, '_MEIPASS'):
     DATA_DIR = EXE_DIR / "data"  # Data files go next to executable
     # Store EXE_DIR for fallback data file lookups
     _EXE_DIR = EXE_DIR
+    # In bundle mode, user data (templates, saved backtests) lives next to the exe
+    def _optimizer_templates_dir():
+        return EXE_DIR / "optimizer_templates"
 else:
     # Running from source
     BASE_DIR = Path(__file__).parent
     DATA_DIR = BASE_DIR / "data"  # Dedicated folder for data files
     _EXE_DIR = None  # Not in bundle
+    def _optimizer_templates_dir():
+        return BASE_DIR / "optimizer_templates"
 
 app = FastAPI(title="BananaAlgo")
 
@@ -128,9 +135,56 @@ optimizer_cancel_flag = False
 _optimizer_results_buffer = []  # Buffer to maintain top 20 during optimization
 
 
+def _sanitize_for_json(obj):
+    """Recursively replace inf/-inf/nan (and numpy equivalents) with JSON-serializable values."""
+    if obj is None or isinstance(obj, (str, int, bool)):
+        return obj
+    # Handle float and numpy scalar types
+    if isinstance(obj, (float, np.floating)):
+        x = float(obj)
+        if math.isnan(x):
+            return None
+        if math.isinf(x):
+            return 1e30 if x > 0 else -1e30
+        return x
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, dict):
+        return {k: _sanitize_for_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_for_json(v) for v in obj]
+    return obj
+
+# Non-data .txt files to ignore when discovering bar export files
+_DATA_FILE_EXCLUDE = {"requirements.txt", "readme.txt", ".gitignore"}
+
+
+def _data_search_dirs():
+    """Return list of directories to search for data files (in order of precedence)."""
+    if _EXE_DIR:
+        return [BASE_DIR / "data", DATA_DIR, _EXE_DIR]
+    return [DATA_DIR, BASE_DIR]
+
+
+def _discover_data_files():
+    """Find all .txt bar-export candidates in data search dirs. Returns list of Path, sorted by name (first = default)."""
+    seen = set()
+    out = []
+    for d in _data_search_dirs():
+        if not d.exists():
+            continue
+        for f in sorted(d.glob("*.txt")):
+            if f.name.lower() in _DATA_FILE_EXCLUDE:
+                continue
+            if f.name not in seen:
+                seen.add(f.name)
+                out.append(f)
+    return sorted(out, key=lambda p: p.name)
+
+
 def _load_data_background():
     """Load data in background thread (non-blocking)."""
-    global bars, bar_arrays, data_info, data_loading, data_ready
+    global bars, bar_arrays, data_info, data_loading, data_ready, _loaded_data_file
     
     data_loading = True
     data_ready = False
@@ -139,33 +193,17 @@ def _load_data_background():
         # Create data directory if it doesn't exist
         DATA_DIR.mkdir(exist_ok=True)
         
-        # In bundle mode, bundled data files are in BASE_DIR/data/ (the bundle's data directory)
-        # In source mode, data files are in DATA_DIR (project's data directory)
-        if _EXE_DIR:
-            # Bundle mode: check bundle's data/ directory first (where bundled files are)
-            data_path = BASE_DIR / "data" / DATA_FILE
-            if not data_path.exists():
-                # Fallback to executable directory (for user-added data files)
-                data_path = DATA_DIR / DATA_FILE
-                if not data_path.exists():
-                    data_path = _EXE_DIR / DATA_FILE
-        else:
-            # Source mode: check data directory, then base directory
-            data_path = DATA_DIR / DATA_FILE
-            if not data_path.exists():
-                data_path = BASE_DIR / DATA_FILE
-        
-        if not data_path.exists():
+        # Discover any .txt bar export files in data folder(s); use first (sorted by name) as default
+        candidates = _discover_data_files()
+        if not candidates:
+            search_dirs = _data_search_dirs()
             error_msg = (
-                f"CRITICAL ERROR: Data file not found: {DATA_FILE}\n\n"
-                f"Expected locations:\n"
-                f"  1. {BASE_DIR / 'data' / DATA_FILE if _EXE_DIR else DATA_DIR / DATA_FILE}\n"
-                f"  2. {DATA_DIR / DATA_FILE if _EXE_DIR else BASE_DIR / DATA_FILE}\n"
-                f"  3. {_EXE_DIR / DATA_FILE if _EXE_DIR else BASE_DIR / DATA_FILE}\n\n"
-                f"Please ensure the data file is in the 'data' folder next to the executable."
+                "CRITICAL ERROR: No data file found.\n\n"
+                "Put one or more bar export .txt files (e.g. NT Bar Export format) in a 'data' folder.\n"
+                f"Searched: {[str(d) for d in search_dirs]}\n\n"
+                "Excluded: README.txt, requirements.txt"
             )
             print(error_msg)
-            # Show error message box if running as executable
             if _EXE_DIR and sys.platform == 'win32':
                 try:
                     import ctypes
@@ -173,6 +211,9 @@ def _load_data_background():
                 except:
                     pass
             raise FileNotFoundError(error_msg)
+        
+        data_path = candidates[0]
+        _loaded_data_file = data_path.name
         
         print(f"Loading data from {data_path}...")
         t0 = time.time()
@@ -184,7 +225,7 @@ def _load_data_background():
                 "total_bars": len(bars),
                 "start_date": bars[0].dt.strftime("%Y-%m-%d"),
                 "end_date": bars[-1].dt.strftime("%Y-%m-%d"),
-                "file": DATA_FILE,
+                "file": _loaded_data_file,
             }
             # Convert to NumPy struct-of-arrays for Numba kernel
             print("  Converting bar data to NumPy arrays...")
@@ -402,7 +443,8 @@ async def get_optimizer_progress():
             optimizer_progress["logs"] = []
         if "top_results" not in optimizer_progress:
             optimizer_progress["top_results"] = []
-        return optimizer_progress
+        # Sanitize so inf/-inf/nan in scores don't break JSON
+        return _sanitize_for_json(optimizer_progress)
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -912,7 +954,7 @@ async def post_community_preset(request: Request):
 @app.get("/api/optimizer-templates")
 async def get_optimizer_templates():
     """List all saved optimizer templates."""
-    tpl_dir = BASE_DIR / "optimizer_templates"
+    tpl_dir = _optimizer_templates_dir()
     tpl_dir.mkdir(exist_ok=True)
 
     templates = []
@@ -936,7 +978,7 @@ async def get_optimizer_templates():
 @app.get("/api/optimizer-template/{template_id}")
 async def get_optimizer_template(template_id: str):
     """Load a single saved optimizer template by ID."""
-    tpl_dir = BASE_DIR / "optimizer_templates"
+    tpl_dir = _optimizer_templates_dir()
     file_path = tpl_dir / f"{template_id}.json"
 
     if not file_path.exists():
@@ -961,7 +1003,7 @@ async def save_optimizer_template(request: Request):
     safe_name = "".join(c if c.isalnum() or c in (" ", "-", "_") else "_" for c in name)
     safe_name = safe_name.replace(" ", "_")[:50]
 
-    tpl_dir = BASE_DIR / "optimizer_templates"
+    tpl_dir = _optimizer_templates_dir()
     tpl_dir.mkdir(exist_ok=True)
 
     template_id = f"{int(time.time())}_{safe_name}"
@@ -985,7 +1027,7 @@ async def save_optimizer_template(request: Request):
 @app.delete("/api/optimizer-template/{template_id}")
 async def delete_optimizer_template(template_id: str):
     """Delete a saved optimizer template."""
-    tpl_dir = BASE_DIR / "optimizer_templates"
+    tpl_dir = _optimizer_templates_dir()
     file_path = tpl_dir / f"{template_id}.json"
 
     if not file_path.exists():
@@ -1478,6 +1520,11 @@ _opt_cpcv_embargo = 0.01
 _opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
 _opt_result_cache = {}       # combo_key → result dict
 
+# Memory safeguards: cap caches so long runs don't exhaust RAM (e.g. old CPU fallback or huge grids)
+MAX_RESULT_CACHE_SIZE = 80_000   # result dicts hold trades/stats; evict oldest when over
+MAX_INDICATOR_CACHE_SIZE = 3_000  # each entry = full indicator arrays over bars; evict oldest when over
+LARGE_RUN_WARNING_THRESHOLD = 50_000  # warn when budget/grid exceeds this
+
 # Indicator-affecting params (changing these requires recomputation)
 INDICATOR_PARAM_KEYS = frozenset([
     "FastEMAPeriod", "SlowEMAPeriod", "RangeEMAPeriod",
@@ -1493,6 +1540,20 @@ def _get_indicator_key(params_dict):
 def _get_combo_key(combo_dict):
     """Hashable key for a full param combo."""
     return tuple(sorted(combo_dict.items()))
+
+
+def _trim_result_cache_if_needed():
+    """Evict oldest result cache entries to stay under MAX_RESULT_CACHE_SIZE (memory safeguard)."""
+    while len(_opt_result_cache) > MAX_RESULT_CACHE_SIZE:
+        first_key = next(iter(_opt_result_cache))
+        del _opt_result_cache[first_key]
+
+
+def _trim_indicator_cache_if_needed():
+    """Evict oldest indicator cache entries to stay under MAX_INDICATOR_CACHE_SIZE (memory safeguard)."""
+    while len(_opt_indicator_cache) > MAX_INDICATOR_CACHE_SIZE:
+        first_key = next(iter(_opt_indicator_cache))
+        del _opt_indicator_cache[first_key]
 
 
 def _optimizer_process_pool_init(init_data):
@@ -1535,6 +1596,7 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
     from numba import cuda
     batch = []
     batch_results = {}
+    batch_lock = threading.Lock()  # protect batch/batch_results when n_workers > 1
     # Auto-size batch from VRAM: 2GB->2048, 4GB->4096, 8GB+->8192
     try:
         gpu_info = get_gpu_info()
@@ -1550,30 +1612,40 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
     except Exception:
         BATCH_SIZE = 2048
     
+    # Process partial batches when we have at least this many (avoids 1-by-1 GPU launches)
+    MIN_PARTIAL_BATCH = min(32, BATCH_SIZE)
+    
     def gpu_batch_eval(combo_dict):
         nonlocal batch, batch_results
         
         combo_key = _get_combo_key(combo_dict)
         
-        # Check cache first
+        # Check cache first (no lock needed; cache is read-only for this key)
         if combo_key in _opt_result_cache:
             return _opt_result_cache[combo_key]
         
-        # Add to batch
-        batch.append((combo_key, combo_dict))
+        with batch_lock:
+            # Already processed in a previous batch
+            if combo_key in batch_results:
+                return batch_results[combo_key]
+            
+            # Add to batch
+            batch.append((combo_key, combo_dict))
+            
+            # Decide whether to process this batch (hold lock only for this)
+            to_process = None
+            if len(batch) >= BATCH_SIZE or len(batch) >= MIN_PARTIAL_BATCH:
+                to_process = list(batch)
+                batch.clear()
+            elif combo_key not in batch_results:
+                # Partial batch: process now so we can return
+                to_process = list(batch)
+                batch.clear()
         
-        # If batch is full, process it
-        if len(batch) >= BATCH_SIZE:
-            _process_batch_on_gpu(batch, batch_results, progress_cb, cancel_fn)
-            batch = []
+        if to_process:
+            _process_batch_on_gpu(to_process, batch_results, progress_cb, cancel_fn)
         
-        # Return cached result if available, otherwise return placeholder
-        if combo_key in batch_results:
-            return batch_results[combo_key]
-        
-        # For now, fall back to CPU evaluation if batch not full
-        # (In full implementation, we'd wait for batch to fill or timeout)
-        return evaluate_combo(combo_dict)
+        return batch_results[combo_key]
     
     # Cache device arrays (bar + ind) to avoid re-copying each batch
     gpu_bar_device = [None]  # mutable for closure
@@ -1606,6 +1678,7 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
                 ind = compute_indicators(_opt_bars, sp)
                 ind_arrays = indicators_to_arrays(ind)
                 _opt_indicator_cache[ind_key] = (ind, ind_arrays)
+                _trim_indicator_cache_if_needed()
             
             # Keep bar/ind resident on GPU (copy once, reuse)
             if gpu_bar_device[0] is None:
@@ -1674,10 +1747,14 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
                     )
                     results_dict[combo_key] = result
                     _opt_result_cache[combo_key] = result
+                _trim_result_cache_if_needed()
                     
             except Exception as e:
                 # Fallback to CPU for this batch
+                err_str = str(e)
                 print(f"GPU batch failed, using CPU: {e}")
+                if "nvvm" in err_str.lower() or "dynlib" in err_str.lower() or "dll" in err_str.lower():
+                    print("  → For GPU support: install NVIDIA CUDA Toolkit (https://developer.nvidia.com/cuda-downloads) and ensure it is on PATH. The app will continue on CPU.")
                 for combo_key, combo_dict in group_combos:
                     result = evaluate_combo(combo_dict)
                     results_dict[combo_key] = result
@@ -1686,11 +1763,15 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
         if progress_cb:
             progress_cb(len(results_dict), len(results_dict))
     
-    # Flush remaining batch when done
+    # Flush remaining batch when done (in chunks to avoid one huge GPU batch that can hang)
     def flush_batch():
-        if batch:
-            _process_batch_on_gpu(batch, batch_results, progress_cb, cancel_fn)
-            batch.clear()
+        while True:
+            with batch_lock:
+                if not batch:
+                    break
+                chunk = batch[:BATCH_SIZE]
+                del batch[:BATCH_SIZE]
+            _process_batch_on_gpu(chunk, batch_results, progress_cb, cancel_fn)
     
     # Store flush function for later call
     gpu_batch_eval.flush = flush_batch
@@ -1877,6 +1958,7 @@ def evaluate_combo(combo_dict):
             ind = compute_indicators(_opt_bars, sp)
             ind_arrays = indicators_to_arrays(ind)
             _opt_indicator_cache[ind_key] = (ind, ind_arrays)
+            _trim_indicator_cache_if_needed()
 
         # ── Convert params to Numba arrays ──
         int_p, float_p, bool_p = params_to_arrays(sp)
@@ -1908,6 +1990,7 @@ def evaluate_combo(combo_dict):
             if ind_key not in _opt_indicator_cache:
                 ind = compute_indicators(_opt_bars, sp)
                 _opt_indicator_cache[ind_key] = (ind, None)
+                _trim_indicator_cache_if_needed()
             else:
                 ind = _opt_indicator_cache[ind_key][0]
             bt = BananaBacktester(_opt_bars, ind, sp)
@@ -1917,6 +2000,7 @@ def evaluate_combo(combo_dict):
             bad = {"score": float('-inf') if _opt_direction == 'maximize' else float('inf'),
                    "pnl": 0, "trades": 0, "metrics": {}}
             _opt_result_cache[combo_key] = bad
+            _trim_result_cache_if_needed()
             return bad
 
     stats = result.get("stats", {})
@@ -2064,6 +2148,7 @@ def evaluate_combo(combo_dict):
         **val_info,
     }
     _opt_result_cache[combo_key] = final_result
+    _trim_result_cache_if_needed()
     return final_result
 
 
@@ -2091,18 +2176,10 @@ async def api_gpu_check():
 async def get_data_files():
     """List all available data files (.txt files in data directory)."""
     try:
-        # Create data directory if it doesn't exist
         DATA_DIR.mkdir(exist_ok=True)
-        
         data_files = []
-        # Only look in data directory for data files
-        # Files to exclude (non-data files that might be in the directory)
-        exclude_files = {'requirements.txt', 'README.txt', '.gitignore'}
-        
-        for file in DATA_DIR.glob("*.txt"):
-            # Skip excluded files
-            if file.name.lower() in exclude_files:
-                continue
+        # Use same discovery as load: all search dirs, same exclusions
+        for file in _discover_data_files():
             try:
                 # Fast metadata extraction: read first and last lines only
                 file_path = str(file)
@@ -2152,7 +2229,7 @@ async def get_data_files():
                     "total_bars": line_count,
                     "start_date": start_date,
                     "end_date": end_date,
-                    "is_current": file.name == DATA_FILE,
+                    "is_current": file.name == _loaded_data_file,
                 })
             except Exception as e:
                     # If we can't read it, still include it but without details
@@ -2161,7 +2238,7 @@ async def get_data_files():
                         "total_bars": None,
                         "start_date": None,
                         "end_date": None,
-                        "is_current": file.name == DATA_FILE,
+                        "is_current": file.name == _loaded_data_file,
                         "error": str(e),
                     })
         
@@ -2243,8 +2320,12 @@ async def get_update_status():
     try:
         from updater import get_update_info
         info = get_update_info()
+        print(f"[UPDATE STATUS] Current: {info.get('current_version')}, Latest: {info.get('remote_commit')}, Has Update: {info.get('has_update')}, Is Bundled: {info.get('is_bundled')}")
         return info
     except Exception as e:
+        print(f"[UPDATE STATUS] Error: {e}")
+        import traceback
+        traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e), "current_version": "unknown"})
 
 
@@ -2642,11 +2723,14 @@ async def api_optimize(request: Request):
             use_gpu = False
         
         add_log(f"Preparing to start {method.upper()} optimization with budget of {budget:,} evaluations", "info")
+        if budget > LARGE_RUN_WARNING_THRESHOLD:
+            add_log(f"Large run ({budget:,} evals): caches are capped to limit memory use. If the app slows down, reduce budget or grid size.", "warning")
         if use_gpu:
-            # For GPU mode, use a single worker (GPU handles parallelism)
-            n_opt_workers = 1
-            add_log("GPU acceleration enabled - using batch processing", "success")
-            # Create GPU batch evaluator wrapper
+            # Use several workers so eval_fn is called in parallel and GPU batch fills quickly.
+            # Applies to all optimization types: grid, random, Bayesian, TPE, CMA-ES, Sobol.
+            n_opt_workers = min(8, (os.cpu_count() or 1))
+            add_log(f"GPU acceleration enabled - batch processing with {n_opt_workers} worker(s) (all methods: grid, random, Bayesian, TPE, CMA-ES, Sobol)", "success")
+            # Create GPU batch evaluator wrapper (used by every method's eval_fn calls)
             add_log("Setting up GPU batch evaluator wrapper...", "info")
             try:
                 eval_fn = create_gpu_batch_evaluator(space, on_progress, is_cancelled)
@@ -2824,7 +2908,7 @@ async def api_optimize(request: Request):
             except Exception as e:
                 vix_analysis = {"error": str(e)}
 
-        return {
+        out = {
             "results": results,
             "param_names": param_names,
             "objective_label": objective_labels.get(objective, objective),
@@ -2840,6 +2924,7 @@ async def api_optimize(request: Request):
                 "engine": "numba_jit",
             },
         }
+        return _sanitize_for_json(out)
 
     except Exception as e:
         import traceback

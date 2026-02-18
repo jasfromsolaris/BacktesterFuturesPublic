@@ -104,6 +104,8 @@
     details summary::-webkit-details-marker { display: none; }
     details.group summary span:first-child { transition: transform 0.2s; }
     details.group[open] summary span:first-child { transform: rotate(90deg); }
+    header { -webkit-app-region: drag; }
+    table, tr, td, th, a, .nav-link, button { -webkit-app-region: no-drag !important; }
   </style>
 </head>
 
@@ -1291,6 +1293,29 @@
 
     // Make runPropSimulation available globally for onclick
     window.runPropSimulation = runPropSimulation;
+
+    (function() {
+      function addWindowControls() {
+        document.querySelectorAll('header').forEach(header => {
+          if (header.querySelector('.window-controls')) return;
+          const controls = document.createElement('div');
+          controls.className = 'window-controls';
+          controls.innerHTML = '<button class="window-btn minimize" title="Minimize"><svg viewBox="0 0 12 12" fill="currentColor"><rect x="0" y="5" width="12" height="1"/></svg></button><button class="window-btn close" title="Close"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>';
+          controls.querySelector('.minimize').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.minimize(); } catch(e) {} };
+          controls.querySelector('.close').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.close(); } catch(e) {} };
+          header.appendChild(controls);
+        });
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { addWindowControls(); setInterval(addWindowControls, 2000); });
+      else { addWindowControls(); setInterval(addWindowControls, 2000); }
+    })();
   </script>
+  <style>
+    .window-controls { -webkit-app-region: no-drag !important; display: flex; gap: 0; align-items: center; }
+    .window-btn { width: 46px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer; border: none; background: transparent; color: #94a3b8; transition: all 0.2s; -webkit-app-region: no-drag !important; }
+    .window-btn:hover { background: rgba(255,255,255,0.1); color: #e2e8f0; }
+    .window-btn.close:hover { background: #ef4444; color: white; }
+    .window-btn svg { width: 12px; height: 12px; }
+  </style>
 </body>
 </html>

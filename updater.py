@@ -2,6 +2,8 @@
 """
 Auto-update system for BananaAlgo
 Checks GitHub for updates and applies them automatically.
+For development mode: Uses git to pull updates
+For exe mode: Checks GitHub API and provides download link
 """
 import os
 import sys
@@ -9,6 +11,8 @@ import subprocess
 import json
 import time
 import shutil
+import urllib.request
+import urllib.error
 from pathlib import Path
 from datetime import datetime
 
@@ -16,12 +20,21 @@ from datetime import datetime
 if hasattr(sys, '_MEIPASS'):
     # Running from PyInstaller bundle
     BASE_DIR = Path(sys.executable).parent  # Directory where executable is located
+    IS_BUNDLED = True
 else:
     # Running from source
     BASE_DIR = Path(__file__).parent
+    IS_BUNDLED = False
 
 VERSION_FILE = BASE_DIR / "VERSION.txt"
+# Private repo (source); used for git pull in development only
 GITHUB_REPO = "https://github.com/jasfromsolaris/BacktesterFutures.git"
+GITHUB_API_BASE = "https://api.github.com/repos/jasfromsolaris/BacktesterFutures"
+
+# Public repo for compiled releases only (used by bundled exe for update check + download)
+# Publish GitHub Releases with zip assets on this repo
+GITHUB_RELEASES_REPO = "jasfromsolaris/BacktesterFuturesPublic"
+GITHUB_RELEASES_API_BASE = f"https://api.github.com/repos/{GITHUB_RELEASES_REPO}"
 
 
 def get_current_version():
@@ -62,11 +75,95 @@ def get_local_commit_hash():
     return None
 
 
+def get_latest_commit_from_github():
+    """Get the latest commit hash from GitHub API (dev / non-bundled only)."""
+    try:
+        url = f"{GITHUB_API_BASE}/commits/main"
+        req = urllib.request.Request(url)
+        req.add_header('Accept', 'application/vnd.github.v3+json')
+        req.add_header('User-Agent', 'BananaAlgo-Updater')
+        
+        with urllib.request.urlopen(req, timeout=10) as response:
+            data = json.loads(response.read())
+            commit_sha = data.get('sha', '')
+            # Return short hash (first 7 characters)
+            return commit_sha[:7] if commit_sha else None
+    except urllib.error.URLError as e:
+        print(f"Error fetching from GitHub API: {e}")
+        return None
+    except Exception as e:
+        print(f"Error parsing GitHub API response: {e}")
+        return None
+
+
+def get_latest_release_from_github():
+    """
+    Get latest release from the public releases repo (for bundled exe).
+    Returns: (tag_name, download_url, release_info_dict) or (None, None, None) on error.
+    """
+    try:
+        url = f"{GITHUB_RELEASES_API_BASE}/releases/latest"
+        req = urllib.request.Request(url)
+        req.add_header('Accept', 'application/vnd.github.v3+json')
+        req.add_header('User-Agent', 'BananaAlgo-Updater')
+        
+        with urllib.request.urlopen(req, timeout=10) as response:
+            data = json.loads(response.read())
+        tag_name = data.get('tag_name', '').strip() or None
+        assets = data.get('assets', [])
+        zip_asset = next((a for a in assets if (a.get('name') or '').lower().endswith('.zip')), None)
+        download_url = zip_asset.get('browser_download_url') if zip_asset else None
+        release_info = {
+            'tag': tag_name,
+            'name': data.get('name'),
+            'published_at': data.get('published_at'),
+        }
+        return (tag_name, download_url, release_info)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print("[UPDATER] No latest release found on releases repo (create a release with a .zip asset)")
+        else:
+            print(f"Error fetching releases: {e}")
+        return (None, None, None)
+    except urllib.error.URLError as e:
+        print(f"Error fetching from GitHub releases API: {e}")
+        return (None, None, None)
+    except Exception as e:
+        print(f"Error parsing GitHub releases response: {e}")
+        return (None, None, None)
+
+
 def check_for_updates():
     """
     Check if there are updates available on GitHub.
     Returns: (has_update, local_commit, remote_commit, error_message)
     """
+    # For bundled executables, use public releases repo (GitHub Releases API)
+    if IS_BUNDLED:
+        try:
+            current_version = get_current_version()
+            if not current_version:
+                return (False, None, None, "Could not determine current version")
+            
+            print(f"[UPDATER] Checking releases repo for latest version (current: {current_version})")
+            remote_tag, _download_url, _release_info = get_latest_release_from_github()
+            
+            if not remote_tag:
+                return (False, current_version, None, "Could not fetch latest release from GitHub")
+            
+            print(f"[UPDATER] Latest release on GitHub: {remote_tag}")
+            
+            # Normalize for comparison (e.g. v1.0.0 vs 1.0.0)
+            cur = (current_version or "").strip().lstrip("v")
+            rem = (remote_tag or "").strip().lstrip("v")
+            if cur != rem:
+                return (True, current_version, remote_tag, None)
+            return (False, current_version, remote_tag, None)
+                
+        except Exception as e:
+            return (False, None, None, f"Error checking for updates: {str(e)}")
+    
+    # For development mode, use git
     try:
         # Check if git is available
         git_path = shutil.which("git")
@@ -76,8 +173,15 @@ def check_for_updates():
         # Check if we're in a git repo
         git_dir = BASE_DIR / ".git"
         if not git_dir.exists():
-            # Not a git repository (likely bundled executable)
-            return (False, None, None, "Not a git repository (update checks only work in development mode)")
+            # Not a git repository - fallback to GitHub API
+            print("[UPDATER] No git repo, using GitHub API")
+            current_version = get_current_version()
+            remote_commit = get_latest_commit_from_github()
+            if not remote_commit:
+                return (False, current_version, None, "Could not fetch latest version from GitHub")
+            if current_version and current_version != remote_commit:
+                return (True, current_version, remote_commit, None)
+            return (False, current_version, remote_commit, None)
         
         git_check = subprocess.run(
             [git_path, "rev-parse", "--git-dir"],
@@ -288,8 +392,8 @@ def get_update_info():
     current_version = get_current_version()
     local_commit = get_local_commit_hash()
     
-    # Use local commit if version file is missing or outdated
-    if not current_version and local_commit:
+    # Use local commit if version file is missing or outdated (for dev mode)
+    if not current_version and local_commit and not IS_BUNDLED:
         current_version = local_commit
         try:
             with open(VERSION_FILE, 'w') as f:
@@ -299,13 +403,23 @@ def get_update_info():
     
     has_update, local, remote, error = check_for_updates()
     
+    # For bundled exe, provide download link from public releases repo
+    download_url = None
+    release_info = None
+    if IS_BUNDLED and has_update:
+        _tag, download_url, release_info = get_latest_release_from_github()
+        # No fallback to source zip; releases repo must have a release with .zip asset
+    
     return {
         "current_version": current_version or local_commit or "unknown",
         "local_commit": local_commit or "unknown",
         "has_update": has_update,
         "remote_commit": remote,
         "error": error,
-        "last_check": datetime.now().isoformat()
+        "last_check": datetime.now().isoformat(),
+        "is_bundled": IS_BUNDLED,
+        "download_url": download_url,
+        "release_info": release_info
     }
 
 

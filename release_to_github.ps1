@@ -1,0 +1,62 @@
+# Create a GitHub Release on BacktesterFuturesPublic and upload the distribution zip.
+# Requires: GitHub CLI (gh) installed and authenticated: https://cli.github.com/
+#
+# One-time: gh auth login. Repo: https://github.com/jasfromsolaris/BacktesterFuturesPublic (releases only; can be empty).
+#
+# Usage:
+#   .\release_to_github.ps1 -Version "v1.0.0"           # Build, package, then create release and upload zip
+#   .\release_to_github.ps1 -Version "v1.0.0" -SkipBuild # Only create release + upload (zip must already exist)
+#
+# Version must be the exact tag you want on GitHub (e.g. v1.0.0). Same value is written to VERSION.txt in the
+# package so the in-app updater can compare and show "Update available" when a newer release exists.
+
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Version,
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = "Stop"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $scriptDir
+
+$zipName = "BananaAlgo_$Version.zip"
+$zipPath = Join-Path "dist" $zipName
+
+if (-not $SkipBuild) {
+    Write-Host "Building executable..." -ForegroundColor Cyan
+    python build_exe.py
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "Creating distribution package..." -ForegroundColor Cyan
+    & .\create_distribution.ps1 -Version $Version
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+if (-not (Test-Path $zipPath)) {
+    Write-Host "ERROR: Zip not found: $zipPath" -ForegroundColor Red
+    Write-Host "Run: .\create_distribution.ps1 -Version $Version" -ForegroundColor Yellow
+    exit 1
+}
+
+# Check for gh
+$gh = Get-Command gh -ErrorAction SilentlyContinue
+if (-not $gh) {
+    Write-Host "ERROR: GitHub CLI (gh) not found." -ForegroundColor Red
+    Write-Host "Install: winget install GitHub.cli  then run: gh auth login" -ForegroundColor Yellow
+    exit 1
+}
+
+# Verify auth (optional but helpful)
+$authStatus = & gh auth status 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "WARNING: gh auth status failed. Run: gh auth login" -ForegroundColor Yellow
+}
+
+$repo = "jasfromsolaris/BacktesterFuturesPublic"
+Write-Host "Creating release $Version on $repo..." -ForegroundColor Green
+& gh release create $Version --repo $repo --title "BananaAlgo $Version" --notes "BananaAlgo $Version. Extract the zip and run BananaAlgo.exe." $zipPath
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Release failed. Run: gh auth login" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+Write-Host "Done. Release: https://github.com/$repo/releases/tag/$Version" -ForegroundColor Green

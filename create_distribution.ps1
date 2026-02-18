@@ -1,10 +1,15 @@
 # Create Distribution Package Script
-# Packages the built executable for distribution
+# Packages the built executable for distribution.
+# For public releases repo: pass -Version "v1.0.0" so VERSION.txt matches the GitHub Release tag.
+
+param(
+    [string]$Version = ""   # e.g. "v1.0.0" - write this to VERSION.txt in the package (must match release tag on GitHub)
+)
 
 $ErrorActionPreference = "Stop"
 
 $distDir = "dist"
-$packageName = "BananaAlgo_v1.0"
+$packageName = if ($Version) { "BananaAlgo_$Version" } else { "BananaAlgo_v1.0" }
 $exeName = "BananaAlgo.exe"
 
 Write-Host "=" * 60 -ForegroundColor Cyan
@@ -27,23 +32,45 @@ if (Test-Path $packageDir) {
 }
 New-Item -ItemType Directory -Path $packageDir | Out-Null
 
+# Get script directory
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
 # Copy executable
 Write-Host "Copying executable..." -ForegroundColor Green
 Copy-Item $exePath $packageDir
 
-# Copy data file (required for app to run)
-Write-Host "Copying data file..." -ForegroundColor Green
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$dataSourceDir = Join-Path $scriptDir "data"
-$dataFile = Join-Path $dataSourceDir "NT_BarExport.txt"
-if (Test-Path $dataFile) {
-    $dataDestDir = Join-Path $packageDir "data"
-    New-Item -ItemType Directory -Path $dataDestDir -Force | Out-Null
-    Copy-Item $dataFile $dataDestDir
-    Write-Host "  Copied data file: $dataFile" -ForegroundColor Green
+# Write VERSION.txt (for update checking; must match GitHub Release tag when using public releases repo)
+Write-Host "Writing version file..." -ForegroundColor Green
+$packageVersionFile = Join-Path $packageDir "VERSION.txt"
+if ($Version) {
+    Set-Content -Path $packageVersionFile -Value $Version -NoNewline
+    Write-Host "  Version set to: $Version (use same tag when creating the GitHub Release)" -ForegroundColor Green
 } else {
-    Write-Host "  WARNING: Data file not found at $dataFile" -ForegroundColor Yellow
-    Write-Host "  The app may not work without the data file!" -ForegroundColor Yellow
+    $versionFile = Join-Path $scriptDir "VERSION.txt"
+    if (Test-Path $versionFile) {
+        Copy-Item $versionFile $packageDir
+        Write-Host "  Copied version file: $versionFile" -ForegroundColor Green
+    } else {
+        Write-Host "  WARNING: VERSION.txt not found. For release updates, run with -Version 'v1.0.0'" -ForegroundColor Yellow
+    }
+}
+
+# Copy data folder: all .txt bar-export files (no hardcoded names)
+Write-Host "Copying data folder..." -ForegroundColor Green
+$dataSourceDir = Join-Path $scriptDir "data"
+$dataDestDir = Join-Path $packageDir "data"
+$excludeTxt = @("readme.txt", "requirements.txt")
+New-Item -ItemType Directory -Path $dataDestDir -Force | Out-Null
+$toCopy = @()
+if (Test-Path $dataSourceDir) {
+    $toCopy = Get-ChildItem -Path $dataSourceDir -Filter "*.txt" | Where-Object { $excludeTxt -notcontains $_.Name.ToLowerInvariant() }
+}
+foreach ($f in $toCopy) {
+    Copy-Item $f.FullName $dataDestDir
+    Write-Host "  Copied: $($f.Name)" -ForegroundColor Green
+}
+if ($toCopy.Count -eq 0) {
+    Write-Host "  WARNING: No bar-export .txt files found in data folder. App needs at least one .txt in data/ to run." -ForegroundColor Yellow
 }
 
 # Create empty folders for user data (these won't be in the executable, but will be in the package)
@@ -72,9 +99,10 @@ SYSTEM REQUIREMENTS:
 - 4 GB RAM minimum
 - 500 MB free disk space
 
-OPTIONAL (for GPU acceleration):
+OPTIONAL (for GPU acceleration in optimizer):
 - NVIDIA GPU with CUDA support
-- CUDA Toolkit installed
+- NVIDIA CUDA Toolkit installed (required for nvvm.dll; download: https://developer.nvidia.com/cuda-downloads). Add the CUDA bin folder to PATH if needed.
+- If you see "libNVVM cannot be found" or "nvvm.dll not found", install CUDA Toolkit; the app will fall back to CPU otherwise.
 
 USAGE:
 - Double-click the executable to start
@@ -82,8 +110,8 @@ USAGE:
 - First launch may take 30-60 seconds (loading data)
 
 DATA FILES:
-- You can add your own data files to a 'data' folder next to the executable
-- Supported format: NT_BarExport.txt (semicolon-separated)
+- Place bar-export .txt files (semicolon-separated) in the 'data' folder next to the executable
+- The app loads the first available .txt in that folder (alphabetically by name)
 
 TROUBLESHOOTING:
 - If the app doesn't start, check Windows Defender isn't blocking it
@@ -93,7 +121,7 @@ TROUBLESHOOTING:
 SUPPORT:
 For issues or questions, contact the developer.
 
-Version: $(Get-Content VERSION.txt -ErrorAction SilentlyContinue)
+Version: $(if ($Version) { $Version } else { Get-Content (Join-Path $scriptDir "VERSION.txt") -ErrorAction SilentlyContinue })
 "@
 
 $readmePath = Join-Path $packageDir "README.txt"

@@ -120,41 +120,51 @@ def _update_splash_progress(window, progress, message):
 def _check_and_apply_updates():
     """Check for updates and apply them automatically in background."""
     try:
-        from updater import check_for_updates, apply_updates
+        from updater import check_for_updates, apply_updates, IS_BUNDLED
         
         # Wait a moment for server to be ready
         time.sleep(2)
+        
+        print("[UPDATE CHECK] Starting update check...")
         
         # Check for updates
         has_update, local, remote, error = check_for_updates()
         
         if error:
-            print(f"Update check failed: {error}")
+            print(f"[UPDATE CHECK] Update check failed: {error}")
             return False
         
         if has_update:
-            print(f"Update available: {local} -> {remote}")
-            print("Applying updates...")
+            print(f"[UPDATE CHECK] Update available: {local} -> {remote}")
             
-            # Apply updates
+            # For bundled exe, don't auto-apply (user needs to download manually)
+            if IS_BUNDLED:
+                print("[UPDATE CHECK] Bundled executable detected - user must download update manually")
+                print("[UPDATE CHECK] Check the Settings page for download link")
+                return False
+            
+            # For dev mode, auto-apply
+            print("[UPDATE CHECK] Applying updates...")
             success, message, new_commit = apply_updates()
             
             if success:
-                print(f"✓ Updates applied successfully! New version: {new_commit}")
-                print("Please restart the application to use the new version.")
+                print(f"[UPDATE CHECK] ✓ Updates applied successfully! New version: {new_commit}")
+                print("[UPDATE CHECK] Please restart the application to use the new version.")
                 return True
             else:
-                print(f"✗ Failed to apply updates: {message}")
+                print(f"[UPDATE CHECK] ✗ Failed to apply updates: {message}")
                 return False
         else:
-            print(f"Already up to date (version: {local})")
+            print(f"[UPDATE CHECK] Already up to date (version: {local})")
             return False
             
     except ImportError:
-        print("Updater module not available")
+        print("[UPDATE CHECK] Updater module not available")
         return False
     except Exception as e:
-        print(f"Error during update check: {e}")
+        print(f"[UPDATE CHECK] Error during update check: {e}")
+        import traceback
+        traceback.print_exc()
         return False
 
 
