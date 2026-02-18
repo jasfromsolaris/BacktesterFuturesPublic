@@ -107,6 +107,56 @@
       border-style: solid;
       border-color: transparent transparent transparent #1e293b;
     }
+
+    /* Saved Settings Tooltip */
+    .saved-settings-tooltip {
+      position: relative;
+      z-index: 1;
+    }
+    .saved-settings-tooltip-content {
+      visibility: hidden;
+      opacity: 0;
+      position: fixed;
+      background: #1e293b;
+      color: #e2e8f0;
+      padding: 12px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+      font-size: 10px;
+      line-height: 1.6;
+      white-space: pre-line;
+      max-width: 400px;
+      max-height: 500px;
+      overflow-y: auto;
+      z-index: 99999;
+      pointer-events: none;
+      transition: opacity 0.2s, visibility 0.2s;
+    }
+    .saved-settings-tooltip-content strong {
+      color: #60a5fa;
+      font-weight: 600;
+      display: block;
+      margin-top: 8px;
+      margin-bottom: 4px;
+    }
+    .saved-settings-tooltip-content strong:first-child {
+      margin-top: 0;
+    }
+    .group:hover .saved-settings-tooltip-content {
+      visibility: visible;
+      opacity: 1;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar {
+      width: 4px;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar-thumb {
+      background: #475569;
+      border-radius: 2px;
+    }
   </style>
 </head>
 
@@ -932,8 +982,27 @@
     // ═══════════════════════════════════════════
 
     let _optProgressInterval = null;
+    let _optimizationRunning = false; // Flag to prevent concurrent optimizations
 
     async function runOptimizer() {
+      // Check if optimization is already running
+      if (_optimizationRunning) {
+        await showAlert('An optimization is already running. Please wait for it to complete or cancel it first.');
+        return;
+      }
+
+      // Check backend status as well (in case of page refresh or multiple tabs)
+      try {
+        const statusRes = await fetch('/api/optimizer-progress');
+        const statusData = await statusRes.json();
+        if (statusData.status === 'running') {
+          await showAlert('An optimization is already running. Please wait for it to complete or cancel it first.');
+          return;
+        }
+      } catch (e) {
+        // If check fails, continue anyway (backend might be down)
+      }
+
       const config = readOptimizerConfig();
       
       if (config.params.length === 0) {
@@ -1031,6 +1100,22 @@
       );
       if (!ok) return;
 
+      // Clear previous results from sessionStorage (will be saved again when new results arrive)
+      sessionStorage.removeItem('optimizerResults');
+      
+      // Clear any existing progress interval from previous optimization
+      if (_optProgressInterval) {
+        clearInterval(_optProgressInterval);
+        _optProgressInterval = null;
+      }
+      
+      // Reset progress UI to show fresh state
+      document.getElementById('opt-progress-bar').style.width = '0%';
+      document.getElementById('opt-progress-pct').textContent = '0%';
+      document.getElementById('opt-progress-detail').textContent = 'Initializing...';
+      document.getElementById('opt-logs-container').innerHTML = '<div class="text-slate-500">Waiting for optimization to start...</div>';
+      document.getElementById('opt-top20-body').innerHTML = '';
+      
       // Show progress UI
       document.getElementById('opt-empty').classList.add('hidden');
       document.getElementById('opt-results').classList.remove('hidden');
@@ -1041,7 +1126,8 @@
       document.getElementById('opt-results-table-section').classList.add('hidden');
       document.getElementById('opt-chart-section').classList.add('hidden');
 
-      // Show cancel, disable run
+      // Set running flag and disable UI
+      _optimizationRunning = true;
       const runBtn = document.getElementById('opt-run-btn');
       const cancelBtn = document.getElementById('opt-cancel-btn');
       runBtn.disabled = true;
@@ -1092,6 +1178,8 @@
         document.getElementById('opt-progress-section').classList.add('hidden');
         await showAlert('Optimizer error: ' + e.message);
       } finally {
+        // Clear running flag and re-enable UI
+        _optimizationRunning = false;
         clearInterval(_optProgressInterval);
         _optProgressInterval = null;
         runBtn.disabled = false;
@@ -1107,6 +1195,9 @@
         showAlert('No results returned from optimizer.');
         return;
       }
+
+      // Save results to sessionStorage so they persist when navigating away
+      sessionStorage.setItem('optimizerResults', JSON.stringify(data));
 
       // Best result
       const best = data.results[0];
@@ -1185,8 +1276,7 @@
       document.getElementById('opt-apply-best-btn').onclick = () => {
         // Store best params in sessionStorage and redirect to backtest page
         sessionStorage.setItem('applyOptimizerParams', JSON.stringify(best.params));
-        window.location.href = '/';
-        showAlert('Redirecting to Backtest page to apply best parameters...');
+        window.location.href = '/#backtest';
       };
 
       // Results table — include extra metrics columns
@@ -1481,6 +1571,48 @@
       }
     }
 
+    // Format parameters for tooltip display
+    function formatParamsForTooltip(params) {
+      if (!params || typeof params !== 'object') return 'No parameters';
+      
+      const groups = {
+        'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
+        'TP/SL': ['ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
+        'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
+        'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit', 'UseVIXFilter', 'VIXMin', 'VIXMax'],
+        'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
+        'Costs': ['TickSize', 'PointValue', 'SlippageTicks', 'CommissionPerContract']
+      };
+      
+      let tooltip = '';
+      for (const [groupName, paramNames] of Object.entries(groups)) {
+        const groupParams = [];
+        for (const paramName of paramNames) {
+          if (params.hasOwnProperty(paramName)) {
+            const value = params[paramName];
+            const displayValue = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value;
+            groupParams.push(`${paramName}: ${displayValue}`);
+          }
+        }
+        if (groupParams.length > 0) {
+          tooltip += `<strong>${groupName}</strong>\n${groupParams.join('\n')}\n\n`;
+        }
+      }
+      
+      // Add any remaining params not in groups
+      const allGroupedParams = new Set(Object.values(groups).flat());
+      const remaining = Object.entries(params)
+        .filter(([key]) => !allGroupedParams.has(key) && key !== 'DataFile' && key !== 'Timezone')
+        .map(([key, value]) => `${key}: ${typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value}`);
+      if (remaining.length > 0) {
+        tooltip += `<strong>Other</strong>\n${remaining.join('\n')}`;
+      }
+      
+      return tooltip.trim() || 'No parameters';
+    }
+
     async function renderSavedBacktestsList() {
       const list = document.getElementById('saved-backtests-list');
       if (!list) return;
@@ -1492,18 +1624,51 @@
         return;
       }
       
-      const html = savedBacktests.map(bt => {
+      // Fetch full backtest data to get params for tooltip and check for backtest data
+      const backtestsWithParams = await Promise.all(
+        savedBacktests.map(async (bt) => {
+          try {
+            const res = await fetch(`/api/saved-backtest/${bt.id}`);
+            if (res.ok) {
+              const fullData = await res.json();
+              const hasBacktestData = fullData.data && fullData.data.stats && Object.keys(fullData.data.stats).length > 0;
+              return { 
+                ...bt, 
+                params: fullData.params || null,
+                hasBacktestData: hasBacktestData
+              };
+            }
+          } catch (e) {
+            console.error('Error fetching backtest params:', e);
+          }
+          return { ...bt, params: null, hasBacktestData: false };
+        })
+      );
+      
+      const html = backtestsWithParams.map(bt => {
         const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+        const tooltipText = bt.params ? formatParamsForTooltip(bt.params) : 'No parameters available';
+        const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
+        const checkmark = bt.hasBacktestData 
+          ? '<span class="text-emerald-400 text-xs ml-1" title="Has backtest data">✓</span>' 
+          : '';
         return `
-          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}">
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}">
             <div class="flex items-center justify-between">
-              <div class="flex-1 min-w-0">
-                <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
-                <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+              <div class="flex-1 min-w-0 flex items-center">
+                <div class="flex-1 min-w-0">
+                  <div class="text-xs font-medium text-slate-200 truncate flex items-center">
+                    ${bt.name}${checkmark}
+                  </div>
+                  <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+                </div>
               </div>
               <button class="ml-2 px-1.5 py-0.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all text-sm font-bold" onclick="deleteBacktest('${bt.id}', event)" title="Delete settings">
                 ×
               </button>
+            </div>
+            <div class="saved-settings-tooltip">
+              <div class="saved-settings-tooltip-content">${tooltipHtml}</div>
             </div>
           </div>
         `;
@@ -1519,6 +1684,38 @@
           const id = el.dataset.id;
           loadSavedBacktest(id);
         });
+        
+        // Position tooltip on hover (for fixed positioning)
+        const tooltip = el.querySelector('.saved-settings-tooltip-content');
+        if (tooltip) {
+          el.addEventListener('mouseenter', (e) => {
+            const rect = el.getBoundingClientRect();
+            tooltip.style.left = (rect.right + 8) + 'px';
+            tooltip.style.top = rect.top + 'px';
+          });
+        }
+        
+        // Trigger background backtest if no backtest data exists
+        const hasBacktest = el.dataset.hasBacktest === 'true';
+        if (!hasBacktest && el.dataset.id) {
+          // Run backtest in background (slowly, with delay to avoid overwhelming the system)
+          const backtestId = el.dataset.id;
+          setTimeout(async () => {
+            try {
+              console.log(`[BACKGROUND BACKTEST] Starting backtest for ${backtestId}`);
+              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, {
+                method: 'POST',
+              });
+              if (res.ok) {
+                console.log(`[BACKGROUND BACKTEST] Completed backtest for ${backtestId}`);
+                // Refresh the list to show the checkmark
+                renderSavedBacktestsList();
+              }
+            } catch (e) {
+              console.error(`[BACKGROUND BACKTEST] Error for ${backtestId}:`, e);
+            }
+          }, Math.random() * 5000 + 2000); // Random delay between 2-7 seconds to spread out requests
+        }
       });
     }
 
@@ -2054,10 +2251,30 @@
       // Load saved backtests for sidebar
       renderSavedBacktestsList();
       
+      // Restore saved optimizer results if they exist
+      const savedResults = sessionStorage.getItem('optimizerResults');
+      if (savedResults) {
+        try {
+          const data = JSON.parse(savedResults);
+          if (data && data.results && data.results.length > 0) {
+            // Show results section
+            document.getElementById('opt-empty').classList.add('hidden');
+            document.getElementById('opt-results').classList.remove('hidden');
+            // Render the saved results
+            renderOptimizerResults(data);
+          }
+        } catch (e) {
+          console.error('[OPTIMIZE] Error restoring saved results:', e);
+          sessionStorage.removeItem('optimizerResults');
+        }
+      }
+      
       // Wire up optimizer event handlers
       document.getElementById('opt-run-btn')?.addEventListener('click', runOptimizer);
       document.getElementById('opt-cancel-btn')?.addEventListener('click', () => {
         fetch('/api/cancel-optimizer', { method: 'POST' }).catch(() => {});
+        // Reset running flag
+        _optimizationRunning = false;
         if (_optProgressInterval) {
           clearInterval(_optProgressInterval);
           _optProgressInterval = null;

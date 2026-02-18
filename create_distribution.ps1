@@ -31,6 +31,32 @@ New-Item -ItemType Directory -Path $packageDir | Out-Null
 Write-Host "Copying executable..." -ForegroundColor Green
 Copy-Item $exePath $packageDir
 
+# Copy data file (required for app to run)
+Write-Host "Copying data file..." -ForegroundColor Green
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$dataSourceDir = Join-Path $scriptDir "data"
+$dataFile = Join-Path $dataSourceDir "NT_BarExport.txt"
+if (Test-Path $dataFile) {
+    $dataDestDir = Join-Path $packageDir "data"
+    New-Item -ItemType Directory -Path $dataDestDir -Force | Out-Null
+    Copy-Item $dataFile $dataDestDir
+    Write-Host "  Copied data file: $dataFile" -ForegroundColor Green
+} else {
+    Write-Host "  WARNING: Data file not found at $dataFile" -ForegroundColor Yellow
+    Write-Host "  The app may not work without the data file!" -ForegroundColor Yellow
+}
+
+# Create empty folders for user data (these won't be in the executable, but will be in the package)
+Write-Host "Creating empty folders..." -ForegroundColor Green
+$emptyFolders = @("optimizer_templates", "saved_backtests")
+foreach ($folder in $emptyFolders) {
+    $folderPath = Join-Path $packageDir $folder
+    New-Item -ItemType Directory -Path $folderPath -Force | Out-Null
+    # Create a .gitkeep file to ensure the folder is tracked (optional)
+    $gitkeepPath = Join-Path $folderPath ".gitkeep"
+    Set-Content -Path $gitkeepPath -Value "# This folder is for user-generated content"
+}
+
 # Create README for users
 $readmeContent = @"
 BananaAlgo - Standalone Application

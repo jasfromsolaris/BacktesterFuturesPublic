@@ -8,10 +8,18 @@ import sys
 import subprocess
 import json
 import time
+import shutil
 from pathlib import Path
 from datetime import datetime
 
-BASE_DIR = Path(__file__).parent
+# Handle PyInstaller bundle paths
+if hasattr(sys, '_MEIPASS'):
+    # Running from PyInstaller bundle
+    BASE_DIR = Path(sys.executable).parent  # Directory where executable is located
+else:
+    # Running from source
+    BASE_DIR = Path(__file__).parent
+
 VERSION_FILE = BASE_DIR / "VERSION.txt"
 GITHUB_REPO = "https://github.com/jasfromsolaris/BacktesterFutures.git"
 
@@ -31,8 +39,17 @@ def get_current_version():
 def get_local_commit_hash():
     """Get current local git commit hash."""
     try:
+        git_path = shutil.which("git")
+        if not git_path:
+            return None
+        
+        # Check if we're in a git repo
+        git_dir = BASE_DIR / ".git"
+        if not git_dir.exists():
+            return None
+        
         result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            [git_path, "rev-parse", "--short", "HEAD"],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -51,9 +68,19 @@ def check_for_updates():
     Returns: (has_update, local_commit, remote_commit, error_message)
     """
     try:
+        # Check if git is available
+        git_path = shutil.which("git")
+        if not git_path:
+            return (False, None, None, "Git is not installed or not in PATH")
+        
         # Check if we're in a git repo
+        git_dir = BASE_DIR / ".git"
+        if not git_dir.exists():
+            # Not a git repository (likely bundled executable)
+            return (False, None, None, "Not a git repository (update checks only work in development mode)")
+        
         git_check = subprocess.run(
-            ["git", "rev-parse", "--git-dir"],
+            [git_path, "rev-parse", "--git-dir"],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -68,7 +95,7 @@ def check_for_updates():
         env["GIT_TERMINAL_PROMPT"] = "0"
         
         fetch_result = subprocess.run(
-            ["git", "fetch", "origin"],
+            [git_path, "fetch", "origin"],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -93,7 +120,7 @@ def check_for_updates():
         
         # Get remote commit (origin/main or origin/master)
         remote_result = subprocess.run(
-            ["git", "rev-parse", "--short", "origin/main"],
+            [git_path, "rev-parse", "--short", "origin/main"],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -103,7 +130,7 @@ def check_for_updates():
         if remote_result.returncode != 0:
             # Try origin/master instead
             remote_result = subprocess.run(
-                ["git", "rev-parse", "--short", "origin/master"],
+                [git_path, "rev-parse", "--short", "origin/master"],
                 cwd=BASE_DIR,
                 capture_output=True,
                 text=True,
@@ -119,7 +146,7 @@ def check_for_updates():
         if local_commit != remote_commit:
             # Verify remote is actually ahead
             merge_base_result = subprocess.run(
-                ["git", "merge-base", local_commit, remote_commit],
+                [git_path, "merge-base", local_commit, remote_commit],
                 cwd=BASE_DIR,
                 capture_output=True,
                 text=True,
@@ -130,7 +157,7 @@ def check_for_updates():
                 merge_base = merge_base_result.stdout.strip()
                 # If merge base is local commit, remote is ahead
                 ahead_result = subprocess.run(
-                    ["git", "rev-list", "--count", f"{local_commit}..{remote_commit}"],
+                    [git_path, "rev-list", "--count", f"{local_commit}..{remote_commit}"],
                     cwd=BASE_DIR,
                     capture_output=True,
                     text=True,
@@ -156,13 +183,23 @@ def apply_updates():
     Returns: (success, message, new_commit)
     """
     try:
+        # Check if git is available
+        git_path = shutil.which("git")
+        if not git_path:
+            return (False, "Git is not installed or not in PATH", None)
+        
+        # Check if we're in a git repo
+        git_dir = BASE_DIR / ".git"
+        if not git_dir.exists():
+            return (False, "Not a git repository (updates only work in development mode)", None)
+        
         # Set environment to prevent interactive prompts
         env = os.environ.copy()
         env["GIT_TERMINAL_PROMPT"] = "0"
         
         # Stash any local changes (if any)
         stash_result = subprocess.run(
-            ["git", "stash"],
+            [git_path, "stash"],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -173,7 +210,7 @@ def apply_updates():
         
         # Get current branch name
         branch_result = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            [git_path, "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -186,7 +223,7 @@ def apply_updates():
         
         # Pull latest changes
         pull_result = subprocess.run(
-            ["git", "pull", "origin", current_branch],
+            [git_path, "pull", "origin", current_branch],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -198,7 +235,7 @@ def apply_updates():
             # Try main branch if current branch failed
             if current_branch != "main":
                 pull_result = subprocess.run(
-                    ["git", "pull", "origin", "main"],
+                    [git_path, "pull", "origin", "main"],
                     cwd=BASE_DIR,
                     capture_output=True,
                     text=True,
@@ -209,7 +246,7 @@ def apply_updates():
             # Try master branch if main failed
             if pull_result.returncode != 0:
                 pull_result = subprocess.run(
-                    ["git", "pull", "origin", "master"],
+                    [git_path, "pull", "origin", "master"],
                     cwd=BASE_DIR,
                     capture_output=True,
                     text=True,

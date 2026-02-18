@@ -10,11 +10,18 @@ import time
 import urllib.request
 from pathlib import Path
 
-# Hide console window on Windows
-if sys.platform == 'win32':
-    import ctypes
-    # Hide the console window
-    ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 0)
+# Don't hide console immediately - wait until app is running successfully
+# This allows us to see errors if startup fails
+
+# Fix path for PyInstaller bundles
+if hasattr(sys, '_MEIPASS'):
+    # Running from PyInstaller bundle - add bundle path to sys.path
+    sys.path.insert(0, sys._MEIPASS)
+    # Also add the directory containing the executable (for data files, etc.)
+    if hasattr(sys, 'frozen'):
+        # Add the directory where the executable is located
+        exe_dir = Path(sys.executable).parent
+        sys.path.insert(0, str(exe_dir))
 
 # Start server before importing app (to avoid loading heavy deps in main thread)
 PORT = int(os.environ.get("PORT", "8000"))
@@ -29,8 +36,19 @@ def _run_server():
     # Set Supabase credentials
     os.environ["SUPABASE_URL"] = "https://gvxjvbxrblhmheewweqk.supabase.co"
     os.environ["SUPABASE_ANON_KEY"] = "sb_publishable_MGAChMAH7l_2zC-XsYHnuA_2lUXgBhO"
-    # Redirect stdout/stderr to reduce console output
-    uvicorn.run("app:app", host=HOST, port=PORT, log_level="error", reload=False)
+    
+    # Try to import app directly first (works better with PyInstaller bundles)
+    try:
+        import app
+        app_instance = app.app
+        # Use app instance directly
+        config = uvicorn.Config(app_instance, host=HOST, port=PORT, log_level="error", reload=False)
+        server = uvicorn.Server(config)
+        server.run()
+    except ImportError as e:
+        # Fallback to string import if direct import fails
+        print(f"Warning: Could not import app directly ({e}), trying string import...")
+        uvicorn.run("app:app", host=HOST, port=PORT, log_level="error", reload=False)
 
 
 def _wait_for_server(timeout=60):
@@ -159,15 +177,48 @@ def main():
     # Create splash screen window (half size of cover image: 800x213)
     splash_url = f"{URL}/static/splash.html"
     
+    # Create simple window control API (using closure to avoid circular reference)
+    # We'll create this before the window, then update it after
+    class WindowControlAPI:
+        def __init__(self):
+            self._window_ref = None
+        
+        def set_window(self, window):
+            """Set the window reference after window is created."""
+            self._window_ref = window
+        
+        def minimize(self):
+            """Minimize the window."""
+            try:
+                if self._window_ref:
+                    self._window_ref.minimize()
+            except:
+                pass
+        
+        def close(self):
+            """Close the window."""
+            try:
+                if self._window_ref:
+                    self._window_ref.destroy()
+            except:
+                pass
+    
+    # Create API instance (will be updated with window reference)
+    window_control_api = WindowControlAPI()
+    
     splash_window = webview.create_window(
         title="Loading...",
         url=splash_url,
         width=800,
         height=213,
         resizable=True,  # Allow resizing (will be resized to main window size)
-        frameless=True,  # Frameless window for cleaner look
+        frameless=True,  # Frameless window - CSS handles drag regions
         on_top=True,
+        js_api=window_control_api,  # Expose API to JavaScript
     )
+    
+    # Update API with window reference now that window is created
+    window_control_api.set_window(splash_window)
     
     # Center the window on screen after creation (disabled for now to ensure window appears)
     # TODO: Re-enable centering once window creation is stable
@@ -208,7 +259,7 @@ def main():
             safe_url = URL.replace("'", "\\'")
             splash_window.evaluate_js(f"window.location.href = '{safe_url}';")
             
-            # After navigation, inject CSS to prevent window dragging on interactive elements
+            # After navigation, inject CSS and window controls
             time.sleep(0.5)  # Wait for page to load
             splash_window.evaluate_js("""
                 (function() {
@@ -226,12 +277,95 @@ def main():
                         a, .nav-link {
                             -webkit-app-region: no-drag !important;
                         }
-                        /* Allow dragging on header only */
+                        /* Allow dragging on header only (except buttons) */
                         header {
                             -webkit-app-region: drag;
                         }
+                        /* Window control buttons */
+                        .window-controls {
+                            -webkit-app-region: no-drag !important;
+                            display: flex;
+                            gap: 0;
+                            align-items: center;
+                        }
+                        .window-btn {
+                            width: 46px;
+                            height: 32px;
+                            display: flex;
+                            align-items: center;
+                            justify-content: center;
+                            cursor: pointer;
+                            border: none;
+                            background: transparent;
+                            color: #94a3b8;
+                            transition: all 0.2s;
+                            -webkit-app-region: no-drag !important;
+                        }
+                        .window-btn:hover {
+                            background: rgba(255, 255, 255, 0.1);
+                            color: #e2e8f0;
+                        }
+                        .window-btn.close:hover {
+                            background: #ef4444;
+                            color: white;
+                        }
+                        .window-btn svg {
+                            width: 12px;
+                            height: 12px;
+                        }
                     `;
                     document.head.appendChild(style);
+                    
+                    // Add window control buttons to headers
+                    function addWindowControls() {
+                        const headers = document.querySelectorAll('header');
+                        headers.forEach(header => {
+                            // Check if controls already exist
+                            if (header.querySelector('.window-controls')) return;
+                            
+                            const controls = document.createElement('div');
+                            controls.className = 'window-controls';
+                            controls.innerHTML = `
+                                <button class="window-btn minimize" title="Minimize">
+                                    <svg viewBox="0 0 12 12" fill="currentColor">
+                                        <rect x="0" y="5" width="12" height="1"/>
+                                    </svg>
+                                </button>
+                                <button class="window-btn close" title="Close">
+                                    <svg viewBox="0 0 12 12" fill="currentColor">
+                                        <path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                                    </svg>
+                                </button>
+                            `;
+                            
+                            // Add event listeners - call window control functions via pywebview API
+                            controls.querySelector('.minimize').addEventListener('click', () => {
+                                try {
+                                    if (window.pywebview && window.pywebview.api) {
+                                        window.pywebview.api.minimize();
+                                    }
+                                } catch(e) {
+                                    console.error('Failed to minimize:', e);
+                                }
+                            });
+                            controls.querySelector('.close').addEventListener('click', () => {
+                                try {
+                                    if (window.pywebview && window.pywebview.api) {
+                                        window.pywebview.api.close();
+                                    }
+                                } catch(e) {
+                                    console.error('Failed to close:', e);
+                                }
+                            });
+                            
+                            // Insert controls at the end of header
+                            header.appendChild(controls);
+                        });
+                    }
+                    
+                    // Add controls immediately and on navigation
+                    addWindowControls();
+                    setInterval(addWindowControls, 1000); // Re-add if page changes
                 })();
             """)
         except Exception as e:
@@ -246,6 +380,24 @@ def main():
     switch_thread = threading.Thread(target=wait_and_switch, daemon=True)
     switch_thread.start()
     
+    # Hide console window AFTER data is loaded (delay to see any startup errors)
+    def hide_console_after_data():
+        # Wait for data to be ready before hiding console
+        if _wait_for_data_ready(timeout=120):
+            # Data loaded successfully, hide console
+            if sys.platform == 'win32':
+                import ctypes
+                try:
+                    ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 0)
+                except:
+                    pass
+        else:
+            # Data failed to load, keep console visible
+            print("ERROR: Data failed to load. Keeping console visible for debugging.")
+    
+    hide_thread = threading.Thread(target=hide_console_after_data, daemon=True)
+    hide_thread.start()
+    
     # Start webview (this will block until window is closed)
     # Shows splash first, then main window when data is ready
     webview.start(debug=False)
@@ -254,4 +406,17 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        # Show error message before closing
+        if sys.platform == 'win32':
+            import ctypes
+            import traceback
+            error_msg = f"Error starting BananaAlgo:\n\n{str(e)}\n\n{traceback.format_exc()}"
+            ctypes.windll.user32.MessageBoxW(0, error_msg, "BananaAlgo Error", 0x10)  # MB_ICONERROR
+        else:
+            print(f"Error: {e}")
+            import traceback
+            traceback.print_exc()
+        sys.exit(1)

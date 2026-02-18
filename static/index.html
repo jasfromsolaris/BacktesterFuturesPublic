@@ -154,6 +154,56 @@
       margin-top: 0 !important;
       padding-top: 2rem;
     }
+
+    /* Saved Settings Tooltip */
+    .saved-settings-tooltip {
+      position: relative;
+      z-index: 1;
+    }
+    .saved-settings-tooltip-content {
+      visibility: hidden;
+      opacity: 0;
+      position: fixed;
+      background: #1e293b;
+      color: #e2e8f0;
+      padding: 12px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+      font-size: 10px;
+      line-height: 1.6;
+      white-space: pre-line;
+      max-width: 400px;
+      max-height: 500px;
+      overflow-y: auto;
+      z-index: 99999;
+      pointer-events: none;
+      transition: opacity 0.2s, visibility 0.2s;
+    }
+    .saved-settings-tooltip-content strong {
+      color: #60a5fa;
+      font-weight: 600;
+      display: block;
+      margin-top: 8px;
+      margin-bottom: 4px;
+    }
+    .saved-settings-tooltip-content strong:first-child {
+      margin-top: 0;
+    }
+    .group:hover .saved-settings-tooltip-content {
+      visibility: visible;
+      opacity: 1;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar {
+      width: 4px;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar-thumb {
+      background: #475569;
+      border-radius: 2px;
+    }
   </style>
 </head>
 
@@ -987,6 +1037,24 @@
           ]);
           defaults = defRes;
           populateForm(defaults);
+          
+          // Check if we need to apply optimizer params (from "Run on Backtest" button)
+          const applyParams = sessionStorage.getItem('applyOptimizerParams');
+          if (applyParams) {
+            try {
+              const params = JSON.parse(applyParams);
+              populateForm(params);
+              sessionStorage.removeItem('applyOptimizerParams'); // Clear after applying
+              // Switch to backtest tab if not already there
+              if (window.location.hash !== '#backtest') {
+                switchTab('backtest');
+              }
+              showAlert('Best optimization parameters have been applied to the form.');
+            } catch (e) {
+              console.error('Error applying optimizer params:', e);
+              sessionStorage.removeItem('applyOptimizerParams');
+            }
+          }
           
           // Sync optimizer param "current value" badges after defaults are loaded
           setTimeout(() => { if (typeof syncOptimizerFromForm === 'function') syncOptimizerFromForm(); }, 0);
@@ -2587,7 +2655,7 @@
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
             ${statCard('Cost to Fund', `$${calcTotalInvestment.toFixed(2)}`, 'text-blue-400', `<strong>Cost to Fund = (Eval Cost / Pass Rate) + Pass Fee</strong><br><br>= ($${evalCost} / ${passRateDecimal.toFixed(3)}) + $${passFee.toFixed(2)}<br>= $${costToFundBase.toFixed(2)} + $${passFee.toFixed(2)}<br>= $${calcTotalInvestment.toFixed(2)}<br><br>Total upfront cost to get a funded account.`)}
             ${statCard('Cost to First Payout', `$${costToFirstPayout.toFixed(2)}`, 'text-amber-400', `<strong>Cost to First Payout = Cost to Fund / % Getting Payout</strong><br><br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1Payout.toFixed(1)}%<br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1PayoutDecimal.toFixed(3)}<br>= $${costToFirstPayout.toFixed(2)}<br><br>Accounts for funded accounts that blow out before first payout.`)}
-            ${statCard('First Payout ROI', `$${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`, 'text-emerald-400', `<strong>First Payout ROI = Expected 1st Payout - Cost to Fund</strong><br><br>Expected 1st = ${pctWith1Payout.toFixed(1)}% × $${avg1stPayout.toFixed(2)}<br>= $${(pctWith1Payout / 100 * avg1stPayout).toFixed(2)}<br><br>ROI = $${(pctWith1Payout / 100 * avg1stPayout).toFixed(2)} - $${calcTotalInvestment.toFixed(2)}<br>= $${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`)}
+            ${statCard('First Payout ROI', `$${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`, 'text-emerald-400', `<strong>First Payout ROI = Avg First Payout Amount - Cost to First Payout</strong><br><br>Avg First Payout = $${avg1stPayout.toFixed(2)}<br>Cost to First Payout = $${costToFirstPayout.toFixed(2)}<br><br>ROI = $${avg1stPayout.toFixed(2)} - $${costToFirstPayout.toFixed(2)}<br>= $${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`)}
             ${statCard('Expected Net Profit/Attempt', `$${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}`, 'text-emerald-400', 'Expected profit per qualification attempt. Positive means profitable long-term. Calculated from pass rate and average account profits.')}
           </div>
         </div>
@@ -3215,6 +3283,8 @@
       // Cancel button
       cancelBtn.addEventListener('click', async () => {
         await fetch('/api/optimizer-cancel', { method: 'POST' });
+        // Reset running flag
+        _optimizationRunning = false;
         cancelBtn.textContent = 'Cancelling…';
         cancelBtn.disabled = true;
       });
@@ -3733,8 +3803,27 @@
     }
 
     let _optProgressInterval = null;
+    let _optimizationRunning = false; // Flag to prevent concurrent optimizations
 
     async function runOptimizer() {
+      // Check if optimization is already running
+      if (_optimizationRunning) {
+        await showAlert('An optimization is already running. Please wait for it to complete or cancel it first.');
+        return;
+      }
+
+      // Check backend status as well (in case of page refresh or multiple tabs)
+      try {
+        const statusRes = await fetch('/api/optimizer-progress');
+        const statusData = await statusRes.json();
+        if (statusData.status === 'running') {
+          await showAlert('An optimization is already running. Please wait for it to complete or cancel it first.');
+          return;
+        }
+      } catch (e) {
+        // If check fails, continue anyway (backend might be down)
+      }
+
       const config = readOptimizerConfig();
       
       if (config.params.length === 0) {
@@ -3782,7 +3871,8 @@
       document.getElementById('opt-results-table-section').classList.add('hidden');
       document.getElementById('opt-chart-section').classList.add('hidden');
 
-      // Show cancel, disable run
+      // Set running flag and disable UI
+      _optimizationRunning = true;
       const runBtn = document.getElementById('opt-run-btn');
       const cancelBtn = document.getElementById('opt-cancel-btn');
       runBtn.disabled = true;
@@ -3823,6 +3913,8 @@
         document.getElementById('opt-progress-section').classList.add('hidden');
         await showAlert('Optimizer error: ' + e.message);
       } finally {
+        // Clear running flag and re-enable UI
+        _optimizationRunning = false;
         clearInterval(_optProgressInterval);
         _optProgressInterval = null;
         runBtn.disabled = false;
@@ -4077,6 +4169,48 @@
       }
     }
 
+    // Format parameters for tooltip display
+    function formatParamsForTooltip(params) {
+      if (!params || typeof params !== 'object') return 'No parameters';
+      
+      const groups = {
+        'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
+        'TP/SL': ['ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
+        'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
+        'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit', 'UseVIXFilter', 'VIXMin', 'VIXMax'],
+        'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
+        'Costs': ['TickSize', 'PointValue', 'SlippageTicks', 'CommissionPerContract']
+      };
+      
+      let tooltip = '';
+      for (const [groupName, paramNames] of Object.entries(groups)) {
+        const groupParams = [];
+        for (const paramName of paramNames) {
+          if (params.hasOwnProperty(paramName)) {
+            const value = params[paramName];
+            const displayValue = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value;
+            groupParams.push(`${paramName}: ${displayValue}`);
+          }
+        }
+        if (groupParams.length > 0) {
+          tooltip += `<strong>${groupName}</strong>\n${groupParams.join('\n')}\n\n`;
+        }
+      }
+      
+      // Add any remaining params not in groups
+      const allGroupedParams = new Set(Object.values(groups).flat());
+      const remaining = Object.entries(params)
+        .filter(([key]) => !allGroupedParams.has(key) && key !== 'DataFile' && key !== 'Timezone')
+        .map(([key, value]) => `${key}: ${typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value}`);
+      if (remaining.length > 0) {
+        tooltip += `<strong>Other</strong>\n${remaining.join('\n')}`;
+      }
+      
+      return tooltip.trim() || 'No parameters';
+    }
+
     async function renderSavedBacktestsList() {
       console.log('[LIST] renderSavedBacktestsList called');
       const list = document.getElementById('saved-backtests-list');
@@ -4095,18 +4229,51 @@
         return;
       }
       
-       const html = savedBacktests.map(bt => {
+      // Fetch full backtest data to get params for tooltip and check for backtest data
+      const backtestsWithParams = await Promise.all(
+        savedBacktests.map(async (bt) => {
+          try {
+            const res = await fetch(`/api/saved-backtest/${bt.id}`);
+            if (res.ok) {
+              const fullData = await res.json();
+              const hasBacktestData = fullData.data && fullData.data.stats && Object.keys(fullData.data.stats).length > 0;
+              return { 
+                ...bt, 
+                params: fullData.params || null,
+                hasBacktestData: hasBacktestData
+              };
+            }
+          } catch (e) {
+            console.error('Error fetching backtest params:', e);
+          }
+          return { ...bt, params: null, hasBacktestData: false };
+        })
+      );
+      
+       const html = backtestsWithParams.map(bt => {
          const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+         const tooltipText = bt.params ? formatParamsForTooltip(bt.params) : 'No parameters available';
+         const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
+         const checkmark = bt.hasBacktestData 
+           ? '<span class="text-emerald-400 text-xs ml-1" title="Has backtest data">✓</span>' 
+           : '';
          return `
-           <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}">
+           <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}">
              <div class="flex items-center justify-between">
-               <div class="flex-1 min-w-0">
-                 <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
-                 <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+               <div class="flex-1 min-w-0 flex items-center">
+                 <div class="flex-1 min-w-0">
+                   <div class="text-xs font-medium text-slate-200 truncate flex items-center">
+                     ${bt.name}${checkmark}
+                   </div>
+                   <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+                 </div>
                </div>
                <button class="ml-2 px-1.5 py-0.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all text-sm font-bold" onclick="deleteBacktest('${bt.id}', event)" title="Delete settings">
                  ×
                </button>
+             </div>
+             <div class="saved-settings-tooltip">
+               <div class="saved-settings-tooltip-content">${tooltipHtml}</div>
              </div>
            </div>
          `;
@@ -4134,6 +4301,38 @@
           const id = el.dataset.id;
           loadSettings(id);
         });
+        
+        // Position tooltip on hover (for fixed positioning)
+        const tooltip = el.querySelector('.saved-settings-tooltip-content');
+        if (tooltip) {
+          el.addEventListener('mouseenter', (e) => {
+            const rect = el.getBoundingClientRect();
+            tooltip.style.left = (rect.right + 8) + 'px';
+            tooltip.style.top = rect.top + 'px';
+          });
+        }
+        
+        // Trigger background backtest if no backtest data exists
+        const hasBacktest = el.dataset.hasBacktest === 'true';
+        if (!hasBacktest && el.dataset.id) {
+          // Run backtest in background (slowly, with delay to avoid overwhelming the system)
+          const backtestId = el.dataset.id;
+          setTimeout(async () => {
+            try {
+              console.log(`[BACKGROUND BACKTEST] Starting backtest for ${backtestId}`);
+              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, {
+                method: 'POST',
+              });
+              if (res.ok) {
+                console.log(`[BACKGROUND BACKTEST] Completed backtest for ${backtestId}`);
+                // Refresh the list to show the checkmark
+                renderSavedBacktestsList();
+              }
+            } catch (e) {
+              console.error(`[BACKGROUND BACKTEST] Error for ${backtestId}:`, e);
+            }
+          }, Math.random() * 5000 + 2000); // Random delay between 2-7 seconds to spread out requests
+        }
       });
       
       // Also refresh the funded stats source dropdowns
@@ -4247,6 +4446,102 @@
     } else {
       init();
     }
+
+    // ── Window Controls (for frameless desktop app) ──
+    (function() {
+      // Add window control buttons to headers
+      function addWindowControls() {
+        const headers = document.querySelectorAll('header');
+        headers.forEach(header => {
+          // Check if controls already exist
+          if (header.querySelector('.window-controls')) return;
+          
+          const controls = document.createElement('div');
+          controls.className = 'window-controls';
+          controls.innerHTML = `
+            <button class="window-btn minimize" title="Minimize">
+              <svg viewBox="0 0 12 12" fill="currentColor">
+                <rect x="0" y="5" width="12" height="1"/>
+              </svg>
+            </button>
+            <button class="window-btn close" title="Close">
+              <svg viewBox="0 0 12 12" fill="currentColor">
+                <path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </button>
+          `;
+          
+          // Add event listeners
+          controls.querySelector('.minimize').addEventListener('click', () => {
+            try {
+              if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.minimize();
+              }
+            } catch(e) {
+              console.error('Failed to minimize:', e);
+            }
+          });
+          controls.querySelector('.close').addEventListener('click', () => {
+            try {
+              if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.close();
+              }
+            } catch(e) {
+              console.error('Failed to close:', e);
+            }
+          });
+          
+          // Insert controls at the end of header
+          header.appendChild(controls);
+        });
+      }
+      
+      // Add controls when DOM is ready
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => {
+          addWindowControls();
+          // Re-check periodically in case of dynamic content
+          setInterval(addWindowControls, 2000);
+        });
+      } else {
+        addWindowControls();
+        setInterval(addWindowControls, 2000);
+      }
+    })();
   </script>
+  <style>
+    /* Window control buttons (for frameless desktop app) */
+    .window-controls {
+      -webkit-app-region: no-drag !important;
+      display: flex;
+      gap: 0;
+      align-items: center;
+    }
+    .window-btn {
+      width: 46px;
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      transition: all 0.2s;
+      -webkit-app-region: no-drag !important;
+    }
+    .window-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: #e2e8f0;
+    }
+    .window-btn.close:hover {
+      background: #ef4444;
+      color: white;
+    }
+    .window-btn svg {
+      width: 12px;
+      height: 12px;
+    }
+  </style>
 </body>
 </html>

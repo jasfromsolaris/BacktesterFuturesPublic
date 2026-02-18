@@ -70,8 +70,21 @@ from vix_data import (
 # ═══════════════════════════════════════════════════════════
 
 DATA_FILE = "NT_BarExport.txt"
-BASE_DIR = Path(__file__).parent
-DATA_DIR = BASE_DIR / "data"  # Dedicated folder for data files
+# Handle PyInstaller bundle paths
+if hasattr(sys, '_MEIPASS'):
+    # Running from PyInstaller bundle
+    # Static files are in the bundle (sys._MEIPASS), but data files should be next to executable
+    BUNDLE_DIR = Path(sys._MEIPASS)  # Where bundled files are extracted
+    EXE_DIR = Path(sys.executable).parent  # Where executable is located (for data files)
+    BASE_DIR = BUNDLE_DIR  # Use bundle dir for static files
+    DATA_DIR = EXE_DIR / "data"  # Data files go next to executable
+    # Store EXE_DIR for fallback data file lookups
+    _EXE_DIR = EXE_DIR
+else:
+    # Running from source
+    BASE_DIR = Path(__file__).parent
+    DATA_DIR = BASE_DIR / "data"  # Dedicated folder for data files
+    _EXE_DIR = None  # Not in bundle
 
 app = FastAPI(title="BananaAlgo")
 
@@ -126,10 +139,41 @@ def _load_data_background():
         # Create data directory if it doesn't exist
         DATA_DIR.mkdir(exist_ok=True)
         
-        data_path = DATA_DIR / DATA_FILE
-        # Fallback to base directory for backward compatibility
+        # In bundle mode, bundled data files are in BASE_DIR/data/ (the bundle's data directory)
+        # In source mode, data files are in DATA_DIR (project's data directory)
+        if _EXE_DIR:
+            # Bundle mode: check bundle's data/ directory first (where bundled files are)
+            data_path = BASE_DIR / "data" / DATA_FILE
+            if not data_path.exists():
+                # Fallback to executable directory (for user-added data files)
+                data_path = DATA_DIR / DATA_FILE
+                if not data_path.exists():
+                    data_path = _EXE_DIR / DATA_FILE
+        else:
+            # Source mode: check data directory, then base directory
+            data_path = DATA_DIR / DATA_FILE
+            if not data_path.exists():
+                data_path = BASE_DIR / DATA_FILE
+        
         if not data_path.exists():
-            data_path = BASE_DIR / DATA_FILE
+            error_msg = (
+                f"CRITICAL ERROR: Data file not found: {DATA_FILE}\n\n"
+                f"Expected locations:\n"
+                f"  1. {BASE_DIR / 'data' / DATA_FILE if _EXE_DIR else DATA_DIR / DATA_FILE}\n"
+                f"  2. {DATA_DIR / DATA_FILE if _EXE_DIR else BASE_DIR / DATA_FILE}\n"
+                f"  3. {_EXE_DIR / DATA_FILE if _EXE_DIR else BASE_DIR / DATA_FILE}\n\n"
+                f"Please ensure the data file is in the 'data' folder next to the executable."
+            )
+            print(error_msg)
+            # Show error message box if running as executable
+            if _EXE_DIR and sys.platform == 'win32':
+                try:
+                    import ctypes
+                    ctypes.windll.user32.MessageBoxW(0, error_msg, "BananaAlgo - Data File Missing", 0x10)  # MB_ICONERROR
+                except:
+                    pass
+            raise FileNotFoundError(error_msg)
+        
         print(f"Loading data from {data_path}...")
         t0 = time.time()
         bars = load_data(str(data_path))
@@ -368,8 +412,11 @@ async def get_optimizer_progress():
 @app.post("/api/optimizer-cancel")
 async def cancel_optimizer():
     """Cancel a running optimization."""
-    global optimizer_cancel_flag
+    global optimizer_cancel_flag, optimizer_progress
     optimizer_cancel_flag = True
+    # Update progress status to cancelled so new optimizations can start
+    if optimizer_progress.get("status") == "running":
+        optimizer_progress["status"] = "cancelled"
     return {"status": "cancel_requested"}
 
 
@@ -482,11 +529,29 @@ async def get_trade_chart(trade_idx: int):
 @app.get("/api/saved-backtests")
 async def get_saved_backtests():
     """List all saved backtest files."""
-    saved_dir = BASE_DIR / "saved_backtests"
-    saved_dir.mkdir(exist_ok=True)
+    # In bundle mode, use EXE_DIR (where executable is), not BASE_DIR (temp bundle dir)
+    if _EXE_DIR:
+        saved_dir = _EXE_DIR / "saved_backtests"
+        print(f"[GET SAVED BACKTESTS] Bundle mode: Using EXE_DIR: {saved_dir}")
+    else:
+        saved_dir = BASE_DIR / "saved_backtests"
+        print(f"[GET SAVED BACKTESTS] Source mode: Using BASE_DIR: {saved_dir}")
+    
+    print(f"[GET SAVED BACKTESTS] Directory: {saved_dir}")
+    print(f"[GET SAVED BACKTESTS] Directory exists: {saved_dir.exists()}")
+    
+    try:
+        saved_dir.mkdir(parents=True, exist_ok=True)
+        print(f"[GET SAVED BACKTESTS] Directory created/verified")
+    except Exception as e:
+        print(f"[GET SAVED BACKTESTS] ERROR creating directory: {e}")
+        return {"backtests": []}
     
     backtests = []
-    for file in saved_dir.glob("*.json"):
+    json_files = list(saved_dir.glob("*.json"))
+    print(f"[GET SAVED BACKTESTS] Found {len(json_files)} JSON files")
+    
+    for file in json_files:
         try:
             with open(file, 'r') as f:
                 data = json.load(f)
@@ -497,77 +562,239 @@ async def get_saved_backtests():
                     "filename": file.name,
                 })
         except Exception as e:
-            print(f"Error reading {file}: {e}")
+            print(f"[GET SAVED BACKTESTS] Error reading {file}: {e}")
     
     # Sort by date (newest first)
     backtests.sort(key=lambda x: x.get("date", ""), reverse=True)
+    print(f"[GET SAVED BACKTESTS] Returning {len(backtests)} saved backtests")
     return {"backtests": backtests}
 
 
 @app.get("/api/saved-backtest/{backtest_id}")
 async def get_saved_backtest(backtest_id: str):
     """Load a saved backtest by ID."""
-    saved_dir = BASE_DIR / "saved_backtests"
+    # In bundle mode, use EXE_DIR (where executable is), not BASE_DIR (temp bundle dir)
+    if _EXE_DIR:
+        saved_dir = _EXE_DIR / "saved_backtests"
+        print(f"[GET SAVED BACKTEST] Bundle mode: Using EXE_DIR: {saved_dir}")
+    else:
+        saved_dir = BASE_DIR / "saved_backtests"
+        print(f"[GET SAVED BACKTEST] Source mode: Using BASE_DIR: {saved_dir}")
+    
     file_path = saved_dir / f"{backtest_id}.json"
+    print(f"[GET SAVED BACKTEST] Loading: {file_path}")
+    print(f"[GET SAVED BACKTEST] File exists: {file_path.exists()}")
     
     if not file_path.exists():
+        print(f"[GET SAVED BACKTEST] ✗ File not found: {file_path}")
         return JSONResponse(status_code=404, content={"error": "Backtest not found"})
     
     try:
         with open(file_path, 'r') as f:
             data = json.load(f)
+        print(f"[GET SAVED BACKTEST] ✓ File loaded successfully")
+        print(f"[GET SAVED BACKTEST] Has params: {bool(data.get('params'))}")
+        print(f"[GET SAVED BACKTEST] Has data: {bool(data.get('data'))}")
         return data
     except Exception as e:
+        print(f"[GET SAVED BACKTEST] ✗ Error loading file: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/api/saved-backtest/{backtest_id}/ensure-backtest")
+async def ensure_saved_backtest_has_data(backtest_id: str, request: Request):
+    """
+    Ensure a saved backtest has backtest data. If not, run the backtest and save it.
+    Returns the backtest data (either existing or newly generated).
+    """
+    # In bundle mode, use EXE_DIR (where executable is), not BASE_DIR (temp bundle dir)
+    if _EXE_DIR:
+        saved_dir = _EXE_DIR / "saved_backtests"
+        print(f"[ENSURE BACKTEST] Bundle mode: Using EXE_DIR: {saved_dir}")
+    else:
+        saved_dir = BASE_DIR / "saved_backtests"
+        print(f"[ENSURE BACKTEST] Source mode: Using BASE_DIR: {saved_dir}")
+    
+    file_path = saved_dir / f"{backtest_id}.json"
+    print(f"[ENSURE BACKTEST] File path: {file_path}")
+    print(f"[ENSURE BACKTEST] File exists: {file_path.exists()}")
+    
+    if not file_path.exists():
+        print(f"[ENSURE BACKTEST] ✗ File not found: {file_path}")
+        return JSONResponse(status_code=404, content={"error": "Backtest not found"})
+    
+    try:
+        # Load the saved settings
+        with open(file_path, 'r') as f:
+            data = json.load(f)
+        
+        # Check if it already has backtest data
+        if data.get("data") and isinstance(data.get("data"), dict):
+            # Already has data, return it
+            return {"has_data": True, "data": data["data"], "params": data.get("params")}
+        
+        # No data, need to run backtest
+        if not data.get("params"):
+            return JSONResponse(status_code=400, content={"error": "No parameters found in saved settings"})
+        
+        params_dict = data.get("params")
+        data_file = data.get("data_file")  # Optional data file override
+        
+        # Run backtest in background thread
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(executor, _run_backtest_sync, params_dict, data_file)
+        
+        # Save the results back to the file
+        print(f"[ENSURE BACKTEST] Saving backtest results to: {file_path}")
+        data["data"] = result
+        data["backtest_date"] = datetime.now().isoformat()
+        
+        try:
+            with open(file_path, 'w') as f:
+                json.dump(data, f, indent=2)
+            print(f"[ENSURE BACKTEST] ✓ Results saved successfully")
+            print(f"[ENSURE BACKTEST] File exists after save: {file_path.exists()}")
+            if file_path.exists():
+                file_size = file_path.stat().st_size
+                print(f"[ENSURE BACKTEST] File size: {file_size} bytes")
+        except Exception as e:
+            print(f"[ENSURE BACKTEST] ✗ Error saving results: {e}")
+            import traceback
+            traceback.print_exc()
+            # Still return the data even if save failed
+            return {"has_data": False, "data": result, "params": params_dict, "newly_generated": True, "save_error": str(e)}
+        
+        return {"has_data": False, "data": result, "params": params_dict, "newly_generated": True}
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
 @app.post("/api/save-backtest")
 async def save_backtest(request: Request):
-    """Save strategy settings/parameters to a file (no result data)."""
-    body = await request.json()
-    
-    name = body.get("name", f"Settings {datetime.now().strftime('%Y%m%d_%H%M%S')}")
-    params = body.get("params", {})
-    
-    # Create filename from name (sanitize)
-    safe_name = "".join(c if c.isalnum() or c in (' ', '-', '_') else '_' for c in name)
-    safe_name = safe_name.replace(' ', '_')[:50]  # Limit length
-    
-    saved_dir = BASE_DIR / "saved_backtests"
-    saved_dir.mkdir(exist_ok=True)
-    
-    # Use timestamp for unique ID
-    backtest_id = f"{int(time.time())}_{safe_name}"
-    file_path = saved_dir / f"{backtest_id}.json"
-    
-    settings_data = {
-        "id": backtest_id,
-        "name": name,
-        "date": datetime.now().isoformat(),
-        "params": params,
-    }
+    """Save strategy settings/parameters to a file. Optionally includes backtest data if provided."""
+    print("[SAVE SETTINGS] Save request received")
     
     try:
-        with open(file_path, 'w') as f:
-            json.dump(settings_data, f, indent=2)
-        return {"success": True, "id": backtest_id, "filename": file_path.name}
+        body = await request.json()
+        
+        name = body.get("name", f"Settings {datetime.now().strftime('%Y%m%d_%H%M%S')}")
+        params = body.get("params", {})
+        backtest_data = body.get("data")  # Optional: include backtest results if available
+        
+        print(f"[SAVE SETTINGS] Name: {name}")
+        print(f"[SAVE SETTINGS] Params keys: {list(params.keys()) if params else 'None'}")
+        print(f"[SAVE SETTINGS] Has backtest data: {backtest_data is not None}")
+        
+        # Create filename from name (sanitize)
+        safe_name = "".join(c if c.isalnum() or c in (' ', '-', '_') else '_' for c in name)
+        safe_name = safe_name.replace(' ', '_')[:50]  # Limit length
+        
+        # Determine saved_backtests directory
+        # In bundle mode, use EXE_DIR (where executable is), not BASE_DIR (temp bundle dir)
+        if _EXE_DIR:
+            saved_dir = _EXE_DIR / "saved_backtests"
+            print(f"[SAVE SETTINGS] Bundle mode: Using EXE_DIR for saved_backtests")
+        else:
+            saved_dir = BASE_DIR / "saved_backtests"
+            print(f"[SAVE SETTINGS] Source mode: Using BASE_DIR for saved_backtests")
+        
+        print(f"[SAVE SETTINGS] Target directory: {saved_dir}")
+        print(f"[SAVE SETTINGS] Directory exists: {saved_dir.exists()}")
+        print(f"[SAVE SETTINGS] Directory is writable: {os.access(saved_dir.parent if not saved_dir.exists() else saved_dir, os.W_OK)}")
+        
+        # Create directory if it doesn't exist
+        try:
+            saved_dir.mkdir(parents=True, exist_ok=True)
+            print(f"[SAVE SETTINGS] Directory created/verified: {saved_dir.exists()}")
+        except Exception as e:
+            print(f"[SAVE SETTINGS] ERROR creating directory: {e}")
+            return JSONResponse(status_code=500, content={"error": f"Failed to create saved_backtests directory: {str(e)}"})
+        
+        # Use timestamp for unique ID
+        backtest_id = f"{int(time.time())}_{safe_name}"
+        file_path = saved_dir / f"{backtest_id}.json"
+        
+        print(f"[SAVE SETTINGS] File path: {file_path}")
+        print(f"[SAVE SETTINGS] File path absolute: {file_path.absolute()}")
+        
+        settings_data = {
+            "id": backtest_id,
+            "name": name,
+            "date": datetime.now().isoformat(),
+            "params": params,
+        }
+        
+        # Include backtest data if provided
+        if backtest_data:
+            settings_data["data"] = backtest_data
+            settings_data["backtest_date"] = datetime.now().isoformat()
+            print(f"[SAVE SETTINGS] Including backtest data in save")
+        
+        # Write file
+        try:
+            print(f"[SAVE SETTINGS] Attempting to write file...")
+            with open(file_path, 'w') as f:
+                json.dump(settings_data, f, indent=2)
+            print(f"[SAVE SETTINGS] ✓ File written successfully: {file_path}")
+            print(f"[SAVE SETTINGS] File exists after write: {file_path.exists()}")
+            if file_path.exists():
+                file_size = file_path.stat().st_size
+                print(f"[SAVE SETTINGS] File size: {file_size} bytes")
+            
+            return {"success": True, "id": backtest_id, "filename": file_path.name, "path": str(file_path)}
+        except PermissionError as e:
+            print(f"[SAVE SETTINGS] ✗ Permission denied writing file: {e}")
+            return JSONResponse(status_code=500, content={"error": f"Permission denied: Cannot write to {file_path}. Check file permissions."})
+        except OSError as e:
+            print(f"[SAVE SETTINGS] ✗ OS error writing file: {e}")
+            return JSONResponse(status_code=500, content={"error": f"OS error: {str(e)}"})
+        except Exception as e:
+            print(f"[SAVE SETTINGS] ✗ Unexpected error writing file: {e}")
+            import traceback
+            traceback.print_exc()
+            return JSONResponse(status_code=500, content={"error": f"Unexpected error: {str(e)}"})
+            
+    except json.JSONDecodeError as e:
+        print(f"[SAVE SETTINGS] ✗ JSON decode error: {e}")
+        return JSONResponse(status_code=400, content={"error": f"Invalid JSON in request: {str(e)}"})
     except Exception as e:
+        print(f"[SAVE SETTINGS] ✗ Unexpected error in save_backtest: {e}")
+        import traceback
+        traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
 @app.delete("/api/saved-backtest/{backtest_id}")
 async def delete_saved_backtest(backtest_id: str):
     """Delete a saved backtest file."""
-    saved_dir = BASE_DIR / "saved_backtests"
+    # In bundle mode, use EXE_DIR (where executable is), not BASE_DIR (temp bundle dir)
+    if _EXE_DIR:
+        saved_dir = _EXE_DIR / "saved_backtests"
+        print(f"[DELETE SAVED BACKTEST] Bundle mode: Using EXE_DIR: {saved_dir}")
+    else:
+        saved_dir = BASE_DIR / "saved_backtests"
+        print(f"[DELETE SAVED BACKTEST] Source mode: Using BASE_DIR: {saved_dir}")
+    
     file_path = saved_dir / f"{backtest_id}.json"
+    print(f"[DELETE SAVED BACKTEST] Attempting to delete: {file_path}")
     
     if not file_path.exists():
+        print(f"[DELETE SAVED BACKTEST] ✗ File not found: {file_path}")
         return JSONResponse(status_code=404, content={"error": "Backtest not found"})
     
     try:
         file_path.unlink()
+        print(f"[DELETE SAVED BACKTEST] ✓ File deleted successfully: {file_path}")
         return {"success": True}
     except Exception as e:
+        print(f"[DELETE SAVED BACKTEST] ✗ Error deleting file: {e}")
+        import traceback
+        traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
@@ -849,7 +1076,10 @@ def _run_backtest_sync(params_dict: dict, data_file: str = None) -> dict:
         # Try data directory first, then fallback to base directory
         data_path = DATA_DIR / data_file
         if not data_path.exists():
-            data_path = BASE_DIR / data_file
+            if _EXE_DIR:
+                data_path = _EXE_DIR / data_file  # Check next to executable in bundle mode
+            else:
+                data_path = BASE_DIR / data_file  # Check base dir in source mode
         if not data_path.exists():
             raise ValueError(f"Data file not found: {data_file}")
         print(f"Loading data from {data_file}...")
@@ -2112,6 +2342,31 @@ async def api_optimize(request: Request):
             # If logging fails, at least print to console
             print(f"[OPTIMIZER LOG ERROR] {message}: {e}")
 
+    # ── Check if optimization is already running ──
+    current_status = optimizer_progress.get("status")
+    if current_status == "running":
+        return JSONResponse(
+            status_code=400,
+            content={"error": "An optimization is already running. Please wait for it to complete or cancel it first."}
+        )
+    
+    # ── If previous optimization was cancelled or completed, reset everything for fresh start ──
+    if current_status in ("cancelled", "done", "error"):
+        print("[OPTIMIZER] Resetting optimizer state for new optimization...")
+        # Clear all optimizer state
+        optimizer_cancel_flag = False
+        optimizer_progress = {
+            "status": "idle",
+            "method": "",
+            "evals_done": 0,
+            "evals_total": 0,
+            "best_score": None,
+            "best_params": None,
+            "elapsed_sec": 0,
+            "top_results": [],
+            "logs": [],
+        }
+
     # Reset progress and set status early so frontend can start polling
     optimizer_cancel_flag = False
     optimizer_progress.update({
@@ -2252,11 +2507,15 @@ async def api_optimize(request: Request):
         opt_bar_arrays_local = bar_arrays
         if data_file:
             add_log(f"Custom data file requested: {data_file}", "info")
-            # Try data directory first, then fallback to base directory
+            # Try data directory first, then fallback to executable/base directory
             data_path = DATA_DIR / data_file
             if not data_path.exists():
-                add_log(f"  Not found in data/ directory, trying base directory...", "info")
-                data_path = BASE_DIR / data_file
+                if _EXE_DIR:
+                    add_log(f"  Not found in data/ directory, trying executable directory...", "info")
+                    data_path = _EXE_DIR / data_file
+                else:
+                    add_log(f"  Not found in data/ directory, trying base directory...", "info")
+                    data_path = BASE_DIR / data_file
             if not data_path.exists():
                 add_log(f"ERROR: Data file not found: {data_file}", "error")
                 return JSONResponse(status_code=400, content={"error": f"Data file not found: {data_file}"})

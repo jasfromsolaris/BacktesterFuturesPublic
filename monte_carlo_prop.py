@@ -472,7 +472,15 @@ def calculate_statistics(
     # First payout stats
     first_payout_accounts = [r for r in master_results if r.payouts]
     first_payout_amounts = [r.payouts[0]["amount"] for r in first_payout_accounts if r.payouts]
-    first_payout_roi = sum(amount - params.pass_fee for amount in first_payout_amounts) / len(first_payout_amounts) if first_payout_amounts else 0
+    avg_first_payout = sum(first_payout_amounts) / len(first_payout_amounts) if first_payout_amounts else 0
+    
+    # Calculate cost to first payout (accounts for accounts that blow out before payout)
+    pct_with_payout = len(first_payout_accounts) / len(master_results) * 100 if master_results else 0
+    cost_to_fund_with_fee = cost_to_fund + params.pass_fee
+    cost_to_first_payout = cost_to_fund_with_fee / (pct_with_payout / 100) if pct_with_payout > 0 else float('inf')
+    
+    # First payout ROI = avg first payout amount - cost to first payout
+    first_payout_roi = avg_first_payout - cost_to_first_payout if avg_first_payout > 0 and cost_to_first_payout != float('inf') else 0
     
     # Expected net profit per attempt
     total_net_profit = 0

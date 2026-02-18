@@ -44,7 +44,7 @@ def build_executable():
         print("ERROR: Build failed!")
         return False
     
-    print("\n✓ Build completed successfully!")
+    print("\n[OK] Build completed successfully!")
     return True
 
 def verify_build():
@@ -56,8 +56,10 @@ def verify_build():
         print(f"ERROR: Executable not found at {exe_path}")
         return False
     
-    print(f"\n✓ Executable created: {exe_path}")
+    print(f"\n[OK] Executable created: {exe_path}")
     print(f"  Size: {exe_path.stat().st_size / (1024*1024):.1f} MB")
+    print(f"\nNote: optimizer_templates and saved_backtests folders are NOT included")
+    print(f"      These will be created empty at runtime by the app.")
     return True
 
 def main():

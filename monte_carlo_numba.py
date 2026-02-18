@@ -291,8 +291,10 @@ def run_monte_carlo_fast(
 
     cost_to_fund = eval_cost / (pass_rate / 100) if pass_rate > 0 else float('inf')
     ctf = eval_cost / (pass_rate / 100) if pass_rate > 0 else eval_cost + pass_fee
-    first_roi = (avg_first - pass_fee) / (eval_cost + pass_fee) if (pass_rate > 0 and avg_first > 0) else 0
-    cost_per_payout = ctf + pass_fee if pass_rate > 0 else 9999
+    cost_to_fund_with_fee = ctf + pass_fee
+    cost_per_payout = cost_to_fund_with_fee / (pct_with_payout / 100) if pct_with_payout > 0 else 9999
+    # First payout ROI = avg first payout amount - cost to first payout
+    first_roi = avg_first - cost_per_payout if (avg_first > 0 and cost_per_payout != 9999) else 0
     cost_efficiency = cost_per_payout / (pct_with_payout / 100) if pct_with_payout > 0 else 9999
     blow_wo = np.sum(blown_wo) / n_passed * 100 if n_passed > 0 else 0
 

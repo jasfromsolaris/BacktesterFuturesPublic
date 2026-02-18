@@ -28,7 +28,8 @@
     .plotly-chart, .plotly-chart *,
     #trade-chart, #trade-chart *,
     .js-plotly-plot, .js-plotly-plot *,
-    .plotly .modebar,
+    .plotly, .plotly *,
+    .plotly .modebar, .plotly .modebar *,
     button, input, select, textarea,
     [role="button"], [onclick],
     .cursor-pointer, .cursor-grab, .cursor-grabbing,
@@ -39,6 +40,56 @@
     /* Allow dragging on header only */
     header {
       -webkit-app-region: drag;
+    }
+
+    /* Saved Settings Tooltip */
+    .saved-settings-tooltip {
+      position: relative;
+      z-index: 1;
+    }
+    .saved-settings-tooltip-content {
+      visibility: hidden;
+      opacity: 0;
+      position: fixed;
+      background: #1e293b;
+      color: #e2e8f0;
+      padding: 12px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+      font-size: 10px;
+      line-height: 1.6;
+      white-space: pre-line;
+      max-width: 400px;
+      max-height: 500px;
+      overflow-y: auto;
+      z-index: 99999;
+      pointer-events: none;
+      transition: opacity 0.2s, visibility 0.2s;
+    }
+    .saved-settings-tooltip-content strong {
+      color: #60a5fa;
+      font-weight: 600;
+      display: block;
+      margin-top: 8px;
+      margin-bottom: 4px;
+    }
+    .saved-settings-tooltip-content strong:first-child {
+      margin-top: 0;
+    }
+    .group:hover .saved-settings-tooltip-content {
+      visibility: visible;
+      opacity: 1;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar {
+      width: 4px;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    .saved-settings-tooltip-content::-webkit-scrollbar-thumb {
+      background: #475569;
+      border-radius: 2px;
     }
     
     /* Scrollbar */
@@ -326,6 +377,24 @@
     </div>
   </div>
 
+  <!-- Backtest Progress Modal -->
+  <div id="backtest-modal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <h3 class="text-lg font-semibold text-slate-200 mb-4 text-center">Running Backtest</h3>
+      <!-- Phase label -->
+      <p class="text-slate-400 text-sm font-medium text-center mb-4" id="backtest-loading-msg">Computing indicators...</p>
+      <!-- Progress bar track -->
+      <div class="relative w-full h-3 bg-slate-800 border border-slate-700 overflow-hidden mb-3">
+        <div id="backtest-progress-fill" class="h-full bg-gradient-to-r from-blue-600 to-blue-400 transition-all duration-300 ease-out" style="width: 0%"></div>
+      </div>
+      <!-- Progress details -->
+      <div class="flex items-center justify-between text-xs text-slate-500 mb-2">
+        <span id="backtest-progress-percent">0%</span>
+        <span id="backtest-progress-details"></span>
+      </div>
+    </div>
+  </div>
+
   <!-- ═══════════════════════════════════════════════════════ -->
   <!-- JavaScript -->
   <!-- ═══════════════════════════════════════════════════════ -->
@@ -341,6 +410,7 @@
     let $alertModal, $alertTitle, $alertMessage, $alertOkBtn;
     let $confirmModal, $confirmTitle, $confirmMessage, $confirmOkBtn, $confirmCancelBtn;
     let $promptModal, $promptTitle, $promptMessage, $promptInput, $promptOkBtn, $promptCancelBtn;
+    let $backtestModal, $backtestLoadingMsg, $backtestProgressFill, $backtestProgressPercent, $backtestProgressDetails;
     
     function initDOMRefs() {
       $statsResults = document.getElementById('stats-results');
@@ -359,6 +429,11 @@
       $promptInput = document.getElementById('prompt-input');
       $promptOkBtn = document.getElementById('prompt-ok-btn');
       $promptCancelBtn = document.getElementById('prompt-cancel-btn');
+      $backtestModal = document.getElementById('backtest-modal');
+      $backtestLoadingMsg = document.getElementById('backtest-loading-msg');
+      $backtestProgressFill = document.getElementById('backtest-progress-fill');
+      $backtestProgressPercent = document.getElementById('backtest-progress-percent');
+      $backtestProgressDetails = document.getElementById('backtest-progress-details');
     }
 
     // ── Custom Alert Modal ──
@@ -657,9 +732,10 @@
         yaxis: { title: 'PnL ($)', gridcolor: '#1e293b', zerolinecolor: '#475569', tickprefix: '$' },
         legend: { orientation: 'h', y: 1.02, x: 0 },
         hovermode: 'x unified',
+        dragmode: 'pan',
       };
 
-      Plotly.newPlot('equity-chart', traces, layout, { responsive: true, displayModeBar: false });
+      Plotly.newPlot('equity-chart', traces, layout, { responsive: true, displayModeBar: true, modeBarButtonsToRemove: ['toImage', 'sendDataToCloud'] });
     }
 
     // ── Toggle equity chart X-axis ──
@@ -715,9 +791,10 @@
         yaxis: { gridcolor: '#1e293b', zerolinecolor: '#475569', tickprefix: '$' },
         hovermode: 'x',
         bargap: 0.25,
+        dragmode: 'pan',
       };
 
-      Plotly.newPlot('monthly-chart', traces, layout, { responsive: true, displayModeBar: false });
+      Plotly.newPlot('monthly-chart', traces, layout, { responsive: true, displayModeBar: true, modeBarButtonsToRemove: ['toImage', 'sendDataToCloud'] });
     }
 
     // ── Yearly summary ──
@@ -803,11 +880,37 @@
             if (storedParams) {
               try {
                 const params = JSON.parse(storedParams);
+                // Show progress modal for restore
+                showBacktestModal();
+                setBacktestProgress(0, 'Restoring backtest state...', '');
+                
+                // Poll progress while restoring
+                const pollId = setInterval(async () => {
+                  try {
+                    const r = await fetch('/api/progress');
+                    const p = await r.json();
+                    if (p.phase === 'indicators') {
+                      setBacktestProgress(3, 'Computing indicators...', 'EMA, ATR, ADX, VWAP...');
+                    } else if (p.phase === 'backtest') {
+                      const pct = Math.max(5, Math.min(99, p.percent));
+                      const detail = `${p.trades} trades  |  PnL: $${p.pnl.toLocaleString(undefined,{minimumFractionDigits:2})}  |  ${(p.bars_done||0).toLocaleString()} / ${(p.total_bars||0).toLocaleString()} bars`;
+                      setBacktestProgress(pct, 'Running backtest...', detail);
+                    } else if (p.phase === 'done') {
+                      clearInterval(pollId);
+                      setBacktestProgress(100, 'Complete', '');
+                    }
+                  } catch {}
+                }, 400);
+                
                 const restoreRes = await fetch('/api/restore-backtest', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ params: params, data_file: null })
                 });
+                
+                clearInterval(pollId);
+                hideBacktestModal();
+                
                 if (restoreRes.ok) {
                   // Retry loading the chart
                   const retryRes = await fetch(`/api/trade-chart/${idx}`);
@@ -820,6 +923,7 @@
                 }
               } catch (e) {
                 console.error('Error restoring backtest:', e);
+                hideBacktestModal();
               }
             }
           }
@@ -1032,6 +1136,149 @@
       resizeTimer = setTimeout(resizeAllCharts, 150);
     });
 
+    // ── Backtest Progress Modal ──
+    function showBacktestModal() {
+      if ($backtestModal) {
+        $backtestModal.classList.remove('hidden');
+        setBacktestProgress(0, 'Computing indicators...', '');
+      }
+    }
+
+    function hideBacktestModal() {
+      if ($backtestModal) {
+        $backtestModal.classList.add('hidden');
+      }
+    }
+
+    function setBacktestProgress(pct, msg, details) {
+      if ($backtestProgressFill) $backtestProgressFill.style.width = pct + '%';
+      if ($backtestProgressPercent) $backtestProgressPercent.textContent = Math.round(pct) + '%';
+      if ($backtestLoadingMsg && msg !== undefined) $backtestLoadingMsg.textContent = msg;
+      if ($backtestProgressDetails && details !== undefined) $backtestProgressDetails.textContent = details;
+    }
+
+    // ── Restore Backtest with Progress ──
+    async function restoreBacktestWithProgress(params, data_file = null) {
+      showBacktestModal();
+      setBacktestProgress(0, 'Computing indicators...', '');
+
+      // Poll progress every 400ms
+      const pollId = setInterval(async () => {
+        try {
+          const r = await fetch('/api/progress');
+          const p = await r.json();
+          if (p.phase === 'indicators') {
+            setBacktestProgress(3, 'Computing indicators...', 'EMA, ATR, ADX, VWAP...');
+          } else if (p.phase === 'backtest') {
+            const pct = Math.max(5, Math.min(99, p.percent));
+            const detail = `${p.trades} trades  |  PnL: $${p.pnl.toLocaleString(undefined,{minimumFractionDigits:2})}  |  ${(p.bars_done||0).toLocaleString()} / ${(p.total_bars||0).toLocaleString()} bars`;
+            setBacktestProgress(pct, 'Running backtest...', detail);
+          } else if (p.phase === 'done') {
+            clearInterval(pollId);
+            setBacktestProgress(100, 'Complete', '');
+            setTimeout(() => hideBacktestModal(), 500);
+          }
+        } catch {}
+      }, 400);
+
+      try {
+        const restoreRes = await fetch('/api/restore-backtest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ params: params, data_file: data_file })
+        });
+        
+        clearInterval(pollId);
+        
+        if (restoreRes.ok) {
+          setBacktestProgress(100, 'Complete', '');
+          setTimeout(() => hideBacktestModal(), 500);
+          return true;
+        } else {
+          hideBacktestModal();
+          const err = await restoreRes.json();
+          await showAlert('Error restoring backtest: ' + (err.error || restoreRes.statusText), 'Error');
+          return false;
+        }
+      } catch (e) {
+        clearInterval(pollId);
+        hideBacktestModal();
+        await showAlert('Error: ' + e.message, 'Error');
+        return false;
+      }
+    }
+
+    // ── Run Backtest from Stats Page ──
+    async function runBacktestFromStats(params, data_file = null) {
+      showBacktestModal();
+      setBacktestProgress(0, 'Computing indicators...', '');
+
+      // Poll progress every 400ms
+      const pollId = setInterval(async () => {
+        try {
+          const r = await fetch('/api/progress');
+          const p = await r.json();
+          if (p.phase === 'indicators') {
+            setBacktestProgress(3, 'Computing indicators...', 'EMA, ATR, ADX, VWAP...');
+          } else if (p.phase === 'backtest') {
+            const pct = Math.max(5, Math.min(99, p.percent));
+            const detail = `${p.trades} trades  |  PnL: $${p.pnl.toLocaleString(undefined,{minimumFractionDigits:2})}  |  ${(p.bars_done||0).toLocaleString()} / ${(p.total_bars||0).toLocaleString()} bars`;
+            setBacktestProgress(pct, 'Running backtest...', detail);
+          } else if (p.phase === 'done') {
+            clearInterval(pollId);
+            setBacktestProgress(100, 'Rendering results...', '');
+          }
+        } catch {}
+      }, 400);
+
+      try {
+        const requestBody = { ...params };
+        if (data_file) {
+          requestBody.data_file = data_file;
+        }
+
+        const res = await fetch('/api/backtest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        });
+
+        clearInterval(pollId);
+
+        if (!res.ok) {
+          const err = await res.json();
+          hideBacktestModal();
+          await showAlert('Error: ' + (err.error || res.statusText), 'Backtest Error');
+          return null;
+        }
+
+        setBacktestProgress(100, 'Rendering results...', '');
+        const data = await res.json();
+        
+        // Store backtest data in sessionStorage
+        window.currentBacktestData = data;
+        window.currentBacktestParams = params;
+        sessionStorage.setItem('backtestData', JSON.stringify(data));
+        sessionStorage.setItem('backtestParams', JSON.stringify(params));
+        
+        // Hide modal after a brief delay
+        setTimeout(() => {
+          hideBacktestModal();
+        }, 500);
+        
+        // Render results
+        renderResults(data);
+        setTimeout(() => resizeAllCharts(), 200);
+        
+        return data;
+      } catch (e) {
+        clearInterval(pollId);
+        hideBacktestModal();
+        await showAlert('Error: ' + e.message, 'Backtest Error');
+        return null;
+      }
+    }
+
     // ── Saved Backtests Management ──
     async function getSavedBacktests() {
       try {
@@ -1042,6 +1289,48 @@
         console.error('Error loading saved backtests:', e);
         return [];
       }
+    }
+
+    // Format parameters for tooltip display
+    function formatParamsForTooltip(params) {
+      if (!params || typeof params !== 'object') return 'No parameters';
+      
+      const groups = {
+        'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
+        'TP/SL': ['ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
+        'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
+        'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit', 'UseVIXFilter', 'VIXMin', 'VIXMax'],
+        'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
+        'Costs': ['TickSize', 'PointValue', 'SlippageTicks', 'CommissionPerContract']
+      };
+      
+      let tooltip = '';
+      for (const [groupName, paramNames] of Object.entries(groups)) {
+        const groupParams = [];
+        for (const paramName of paramNames) {
+          if (params.hasOwnProperty(paramName)) {
+            const value = params[paramName];
+            const displayValue = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value;
+            groupParams.push(`${paramName}: ${displayValue}`);
+          }
+        }
+        if (groupParams.length > 0) {
+          tooltip += `<strong>${groupName}</strong>\n${groupParams.join('\n')}\n\n`;
+        }
+      }
+      
+      // Add any remaining params not in groups
+      const allGroupedParams = new Set(Object.values(groups).flat());
+      const remaining = Object.entries(params)
+        .filter(([key]) => !allGroupedParams.has(key) && key !== 'DataFile' && key !== 'Timezone')
+        .map(([key, value]) => `${key}: ${typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value}`);
+      if (remaining.length > 0) {
+        tooltip += `<strong>Other</strong>\n${remaining.join('\n')}`;
+      }
+      
+      return tooltip.trim() || 'No parameters';
     }
 
     async function renderSavedBacktestsList() {
@@ -1055,18 +1344,51 @@
         return;
       }
       
-      const html = savedBacktests.map(bt => {
+      // Fetch full backtest data to get params for tooltip and check for backtest data
+      const backtestsWithParams = await Promise.all(
+        savedBacktests.map(async (bt) => {
+          try {
+            const res = await fetch(`/api/saved-backtest/${bt.id}`);
+            if (res.ok) {
+              const fullData = await res.json();
+              const hasBacktestData = fullData.data && fullData.data.stats && Object.keys(fullData.data.stats).length > 0;
+              return { 
+                ...bt, 
+                params: fullData.params || null,
+                hasBacktestData: hasBacktestData
+              };
+            }
+          } catch (e) {
+            console.error('Error fetching backtest params:', e);
+          }
+          return { ...bt, params: null, hasBacktestData: false };
+        })
+      );
+      
+      const html = backtestsWithParams.map(bt => {
         const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+        const tooltipText = bt.params ? formatParamsForTooltip(bt.params) : 'No parameters available';
+        const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
+        const checkmark = bt.hasBacktestData 
+          ? '<span class="text-emerald-400 text-xs ml-1" title="Has backtest data">✓</span>' 
+          : '';
         return `
-          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}">
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}">
             <div class="flex items-center justify-between">
-              <div class="flex-1 min-w-0">
-                <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
-                <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+              <div class="flex-1 min-w-0 flex items-center">
+                <div class="flex-1 min-w-0">
+                  <div class="text-xs font-medium text-slate-200 truncate flex items-center">
+                    ${bt.name}${checkmark}
+                  </div>
+                  <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+                </div>
               </div>
               <button class="ml-2 px-1.5 py-0.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all text-sm font-bold" onclick="deleteBacktest('${bt.id}', event)" title="Delete settings">
                 ×
               </button>
+            </div>
+            <div class="saved-settings-tooltip">
+              <div class="saved-settings-tooltip-content">${tooltipHtml}</div>
             </div>
           </div>
         `;
@@ -1082,41 +1404,153 @@
           const id = el.dataset.id;
           loadSavedBacktest(id);
         });
+        
+        // Position tooltip on hover (for fixed positioning)
+        const tooltip = el.querySelector('.saved-settings-tooltip-content');
+        if (tooltip) {
+          el.addEventListener('mouseenter', (e) => {
+            const rect = el.getBoundingClientRect();
+            tooltip.style.left = (rect.right + 8) + 'px';
+            tooltip.style.top = rect.top + 'px';
+          });
+        }
+        
+        // Trigger background backtest if no backtest data exists
+        const hasBacktest = el.dataset.hasBacktest === 'true';
+        if (!hasBacktest && el.dataset.id) {
+          // Run backtest in background (slowly, with delay to avoid overwhelming the system)
+          const backtestId = el.dataset.id;
+          setTimeout(async () => {
+            try {
+              console.log(`[BACKGROUND BACKTEST] Starting backtest for ${backtestId}`);
+              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, {
+                method: 'POST',
+              });
+              if (res.ok) {
+                console.log(`[BACKGROUND BACKTEST] Completed backtest for ${backtestId}`);
+                // Refresh the list to show the checkmark
+                renderSavedBacktestsList();
+              }
+            } catch (e) {
+              console.error(`[BACKGROUND BACKTEST] Error for ${backtestId}:`, e);
+            }
+          }, Math.random() * 5000 + 2000); // Random delay between 2-7 seconds to spread out requests
+        }
       });
+    }
+
+    // Helper function to compare params (ignoring data_file)
+    function paramsEqual(params1, params2) {
+      if (!params1 || !params2) return false;
+      const p1 = { ...params1 };
+      const p2 = { ...params2 };
+      delete p1.data_file;
+      delete p2.data_file;
+      return JSON.stringify(p1) === JSON.stringify(p2);
     }
 
     async function loadSavedBacktest(id) {
       try {
-        const res = await fetch(`/api/saved-backtest/${id}`);
-        if (!res.ok) {
+        // First check if it has data
+        const checkRes = await fetch(`/api/saved-backtest/${id}`);
+        if (!checkRes.ok) {
           await showAlert('Error loading saved backtest', 'Error');
           return;
         }
-        const data = await res.json();
-        if (data.params) {
-          // Restore backtest state in server memory for trade charts
-          try {
-            const restoreRes = await fetch('/api/restore-backtest', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ params: data.params, data_file: data.data_file || null })
-            });
-            if (restoreRes.ok) {
-              console.log('[STATS] Backtest state restored for trade charts');
-            }
-          } catch (e) {
-            console.warn('[STATS] Could not restore backtest state:', e);
+        const checkData = await checkRes.json();
+        
+        // Check if this is the same backtest already loaded
+        const currentParams = window.currentBacktestParams || (sessionStorage.getItem('backtestParams') ? JSON.parse(sessionStorage.getItem('backtestParams')) : null);
+        const isSameBacktest = currentParams && checkData.params && paramsEqual(currentParams, checkData.params);
+        
+        if (checkData.data && checkData.data.stats) {
+          // Already has full backtest data, just render it
+          window.currentBacktestData = checkData.data;
+          window.currentBacktestParams = checkData.params;
+          sessionStorage.setItem('backtestData', JSON.stringify(checkData.data));
+          if (checkData.params) {
+            sessionStorage.setItem('backtestParams', JSON.stringify(checkData.params));
           }
-        }
-        if (data.data) {
-          window.currentBacktestData = data.data;
-          renderResults(data.data);
+          renderResults(checkData.data);
           setTimeout(() => resizeAllCharts(), 200);
-        } else if (data.params) {
-          // If no data but we have params, we need to run the backtest
-          await showAlert('This saved backtest only contains settings. Please run a backtest with these settings to view trade charts.', 'Settings Only');
+          
+          if (checkData.params && !isSameBacktest) {
+            console.log('[STATS] Backtest loaded, state will be restored when viewing trade charts');
+          }
+        } else if (checkData.params) {
+          // No data but has params - need to run backtest
+          // Check if we already have this backtest loaded
+          if (isSameBacktest && window.currentBacktestData) {
+            console.log('[STATS] Same backtest already loaded, skipping re-run');
+            renderResults(window.currentBacktestData);
+            setTimeout(() => resizeAllCharts(), 200);
+          } else {
+            // Show progress modal and run backtest
+            showBacktestModal();
+            setBacktestProgress(0, 'Running backtest...', 'This may take a moment');
+            
+            // Poll progress while backtest runs
+            const pollId = setInterval(async () => {
+              try {
+                const r = await fetch('/api/progress');
+                const p = await r.json();
+                if (p.phase === 'indicators') {
+                  setBacktestProgress(3, 'Computing indicators...', 'EMA, ATR, ADX, VWAP...');
+                } else if (p.phase === 'backtest') {
+                  const pct = Math.max(5, Math.min(99, p.percent));
+                  const detail = `${p.trades} trades  |  PnL: $${p.pnl.toLocaleString(undefined,{minimumFractionDigits:2})}  |  ${(p.bars_done||0).toLocaleString()} / ${(p.total_bars||0).toLocaleString()} bars`;
+                  setBacktestProgress(pct, 'Running backtest...', detail);
+                } else if (p.phase === 'done') {
+                  clearInterval(pollId);
+                  setBacktestProgress(100, 'Complete', '');
+                }
+              } catch {}
+            }, 400);
+            
+            // Ensure backtest runs and saves data
+            const ensureRes = await fetch(`/api/saved-backtest/${id}/ensure-backtest`, {
+              method: 'POST',
+            });
+            
+            clearInterval(pollId);
+            
+            if (!ensureRes.ok) {
+              hideBacktestModal();
+              const err = await ensureRes.json();
+              await showAlert('Error running backtest: ' + (err.error || ensureRes.statusText), 'Error');
+              return;
+            }
+            
+            const ensureData = await ensureRes.json();
+            
+            setBacktestProgress(100, 'Complete', '');
+            setTimeout(() => {
+              hideBacktestModal();
+            }, 500);
+            
+            if (ensureData.data) {
+              // Backtest completed and saved
+              window.currentBacktestData = ensureData.data;
+              window.currentBacktestParams = ensureData.params;
+              sessionStorage.setItem('backtestData', JSON.stringify(ensureData.data));
+              if (ensureData.params) {
+                sessionStorage.setItem('backtestParams', JSON.stringify(ensureData.params));
+              }
+              renderResults(ensureData.data);
+              setTimeout(() => resizeAllCharts(), 200);
+              
+              if (ensureData.params && !isSameBacktest) {
+                console.log('[STATS] Backtest loaded, state will be restored when viewing trade charts');
+              }
+            } else {
+              await showAlert('No backtest data available', 'Error');
+            }
+          }
+        } else {
+          await showAlert('No parameters found in saved settings', 'Error');
         }
       } catch (e) {
+        hideBacktestModal();
         await showAlert('Error: ' + e.message, 'Error');
       }
     }
@@ -1146,6 +1580,84 @@
 
     // Make deleteBacktest available globally for onclick
     window.deleteBacktest = deleteBacktest;
+
+    // ── Save Settings ──
+    async function promptSaveSettings() {
+      // Get current backtest parameters from sessionStorage
+      const storedParams = sessionStorage.getItem('backtestParams');
+      if (!storedParams) {
+        await showAlert('No backtest parameters found. Please run a backtest first.', 'No Settings');
+        return;
+      }
+
+      let params;
+      try {
+        params = JSON.parse(storedParams);
+      } catch (e) {
+        await showAlert('Error reading backtest parameters: ' + e.message, 'Error');
+        return;
+      }
+
+      // Get backtest data if available (so it's saved with the settings)
+      let backtestData = null;
+      const storedData = sessionStorage.getItem('backtestData');
+      if (storedData) {
+        try {
+          backtestData = JSON.parse(storedData);
+        } catch (e) {
+          console.warn('Could not parse stored backtest data:', e);
+        }
+      }
+      // Also check window.currentBacktestData
+      if (!backtestData && window.currentBacktestData) {
+        backtestData = window.currentBacktestData;
+      }
+
+      const name = await showPrompt('Enter a name for these settings:', 
+        `Settings ${new Date().toLocaleString()}`,
+        'Save Settings');
+      
+      if (!name || name.trim() === '') return;
+      
+      try {
+        const savePayload = {
+          name: name.trim(),
+          params: params,
+        };
+        // Include backtest data if available
+        if (backtestData) {
+          savePayload.data = backtestData;
+        }
+        
+        const res = await fetch('/api/save-backtest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(savePayload),
+        });
+        
+        if (!res.ok) {
+          const err = await res.json();
+          await showAlert('Error saving settings: ' + (err.error || res.statusText), 'Save Error');
+          return;
+        }
+        
+        await renderSavedBacktestsList();
+        
+        // Show confirmation
+        const btn = document.getElementById('save-backtest-btn');
+        if (btn) {
+          const originalText = btn.textContent;
+          btn.textContent = 'Saved!';
+          btn.classList.add('bg-emerald-600');
+          setTimeout(() => {
+            btn.textContent = originalText;
+            btn.classList.remove('bg-emerald-600');
+          }, 2000);
+        }
+      } catch (e) {
+        await showAlert('Error saving settings: ' + e.message, 'Save Error');
+      }
+    }
 
     // ── Init ──
     async function init() {
@@ -1187,8 +1699,7 @@
       const saveBtn = document.getElementById('save-backtest-btn');
       if (saveBtn) {
         saveBtn.addEventListener('click', () => {
-          // Redirect to backtest page to save settings
-          window.location.href = '/';
+          promptSaveSettings();
         });
       }
 
@@ -1231,6 +1742,95 @@
     } else {
       init();
     }
+
+    // ── Window Controls (for frameless desktop app) ──
+    (function() {
+      function addWindowControls() {
+        const headers = document.querySelectorAll('header');
+        headers.forEach(header => {
+          if (header.querySelector('.window-controls')) return;
+          
+          const controls = document.createElement('div');
+          controls.className = 'window-controls';
+          controls.innerHTML = `
+            <button class="window-btn minimize" title="Minimize">
+              <svg viewBox="0 0 12 12" fill="currentColor">
+                <rect x="0" y="5" width="12" height="1"/>
+              </svg>
+            </button>
+            <button class="window-btn close" title="Close">
+              <svg viewBox="0 0 12 12" fill="currentColor">
+                <path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </button>
+          `;
+          
+          controls.querySelector('.minimize').addEventListener('click', () => {
+            try {
+              if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.minimize();
+              }
+            } catch(e) {
+              console.error('Failed to minimize:', e);
+            }
+          });
+          controls.querySelector('.close').addEventListener('click', () => {
+            try {
+              if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.close();
+              }
+            } catch(e) {
+              console.error('Failed to close:', e);
+            }
+          });
+          
+          header.appendChild(controls);
+        });
+      }
+      
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => {
+          addWindowControls();
+          setInterval(addWindowControls, 2000);
+        });
+      } else {
+        addWindowControls();
+        setInterval(addWindowControls, 2000);
+      }
+    })();
   </script>
+  <style>
+    .window-controls {
+      -webkit-app-region: no-drag !important;
+      display: flex;
+      gap: 0;
+      align-items: center;
+    }
+    .window-btn {
+      width: 46px;
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      transition: all 0.2s;
+      -webkit-app-region: no-drag !important;
+    }
+    .window-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: #e2e8f0;
+    }
+    .window-btn.close:hover {
+      background: #ef4444;
+      color: white;
+    }
+    .window-btn svg {
+      width: 12px;
+      height: 12px;
+    }
+  </style>
 </body>
 </html>

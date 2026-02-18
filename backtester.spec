@@ -9,15 +9,12 @@ from pathlib import Path
 block_cipher = None
 
 # Get base directory (where this spec file is located)
-# SPECPATH is provided by PyInstaller
-try:
-    base_dir = Path(SPECPATH).parent
-except NameError:
-    # Fallback if SPECPATH not available
-    import inspect
-    base_dir = Path(os.path.dirname(os.path.abspath(__file__)))
+# Use current working directory (where build is run from)
+base_dir = Path(os.getcwd()).absolute()
 
 # Collect all data files
+# Note: optimizer_templates and saved_backtests are NOT included
+# These folders will be created empty at runtime by the app
 datas = [
     (str(base_dir / 'static'), 'static'),
     (str(base_dir / 'data'), 'data'),
@@ -122,7 +119,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,  # No console window
+    console=True,  # Enable console to see errors during debugging
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
