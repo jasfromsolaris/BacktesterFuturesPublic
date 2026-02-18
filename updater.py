@@ -13,6 +13,8 @@ import time
 import shutil
 import urllib.request
 import urllib.error
+import zipfile
+import tempfile
 from pathlib import Path
 from datetime import datetime
 
@@ -385,6 +387,87 @@ def apply_updates():
         return (False, "Update operation timed out", None)
     except Exception as e:
         return (False, f"Error applying updates: {str(e)}", None)
+
+
+def apply_bundled_update(download_url: str):
+    """
+    For bundled exe: download release zip, extract, and schedule copy of exe + VERSION.txt
+    after this process exits. Data/saved_backtests/optimizer_templates are left unchanged.
+    Returns (success: bool, message: str).
+    """
+    if not IS_BUNDLED:
+        return (False, "Only available in the installed app (not in development).")
+    if not download_url or not download_url.strip():
+        return (False, "No download URL provided.")
+    exe_dir = Path(sys.executable).parent.resolve()
+    exe_name = Path(sys.executable).name
+    # Use a persistent temp dir so the post-exit script can still read extracted files
+    tmpdir = Path(tempfile.mkdtemp(prefix="BananaAlgo_update_"))
+    try:
+        zip_path = tmpdir / "update.zip"
+        # Download zip
+        req = urllib.request.Request(download_url)
+        req.add_header("User-Agent", "BananaAlgo-Updater")
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            with open(zip_path, "wb") as f:
+                shutil.copyfileobj(resp, f)
+        # Extract
+        extract_dir = tmpdir / "extract"
+        extract_dir.mkdir(exist_ok=True)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(extract_dir)
+        # Find BananaAlgo.exe and VERSION.txt (may be in root or in BananaAlgo_vX.Y.Z/)
+        new_exe = None
+        new_version = None
+        for root, dirs, files in os.walk(extract_dir):
+            for f in files:
+                if f == "BananaAlgo.exe":
+                    new_exe = Path(root) / f
+                if f == "VERSION.txt":
+                    new_version = Path(root) / f
+        if not new_exe or not new_version:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return (False, "Update zip missing BananaAlgo.exe or VERSION.txt.")
+        # Create a script that runs after we exit: wait for process to end, copy exe + VERSION.txt, start new exe, delete temp dir
+        if sys.platform == "win32":
+            script = tmpdir / "apply_update.bat"
+            # Use quoted set so paths with spaces work
+            script.write_text(
+                f"@echo off\n"
+                f'set "TARGET_DIR={exe_dir}"\n'
+                f'set "NEW_EXE={new_exe}"\n'
+                f'set "NEW_VER={new_version}"\n'
+                f'set "TMPDIR={tmpdir}"\n'
+                f":wait\n"
+                f"tasklist /FI \"IMAGENAME eq {exe_name}\" 2>NUL | find /I \"{exe_name}\" >NUL && (timeout /t 1 /nobreak >NUL & goto wait)\n"
+                f'copy /Y "%NEW_EXE%" "%TARGET_DIR%\\{exe_name}"\n'
+                f'copy /Y "%NEW_VER%" "%TARGET_DIR%\\VERSION.txt"\n'
+                f'start "" "%TARGET_DIR%\\{exe_name}"\n'
+                f"timeout /t 2 /nobreak >NUL\n"
+                f'rmdir /s /q "%TMPDIR%"\n',
+                encoding="utf-8",
+            )
+            subprocess.Popen(
+                ["cmd", "/c", str(script)],
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
+                cwd=str(tmpdir),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return (False, "Auto-update is only supported on Windows.")
+    except urllib.error.URLError as e:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        return (False, f"Download failed: {e}")
+    except zipfile.BadZipFile:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        return (False, "Update file is not a valid zip.")
+    except Exception as e:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        return (False, f"Update failed: {e}")
+    return (True, "App will close. The update will apply and the app will restart automatically.")
 
 
 def get_update_info():

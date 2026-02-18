@@ -502,19 +502,18 @@
           
           if (isBundled && data.download_url) {
             const releaseName = data.release_info?.name || data.release_info?.tag || 'Latest Version';
-            updateButton = `<a href="${data.download_url}" target="_blank" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm rounded transition-colors inline-block text-center">
-                 Download ${releaseName}
-               </a>`;
+            updateButton = `
+              <div class="flex flex-wrap gap-2 items-center">
+                <button id="apply-bundled-update-btn" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm rounded transition-colors">
+                  Update now (automatic)
+                </button>
+                <a href="${data.download_url}" target="_blank" class="px-4 py-2 bg-slate-600 hover:bg-slate-500 text-white text-sm rounded transition-colors inline-block">
+                  Download ZIP instead
+                </a>
+              </div>`;
             updateInstructions = `
                <div class="text-xs text-slate-400 mt-2 p-2 bg-slate-800 rounded">
-                 <strong>Update Instructions:</strong>
-                 <ol class="list-decimal list-inside mt-1 space-y-1">
-                   <li>Download the ZIP file from the link above</li>
-                   <li>Close this application</li>
-                   <li>Extract the ZIP file</li>
-                   <li>Replace your current BananaAlgo.exe with the new one</li>
-                   <li>Restart the application</li>
-                 </ol>
+                 <strong>Update now:</strong> downloads the new version, replaces only the exe and VERSION.txt, and restarts the app. Your <code class="bg-slate-700 px-0.5 rounded">data/</code>, <code class="bg-slate-700 px-0.5 rounded">saved_backtests/</code>, and <code class="bg-slate-700 px-0.5 rounded">optimizer_templates/</code> are kept.
                </div>`;
           } else {
             updateButton = `<button id="apply-update-btn" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm rounded transition-colors">
@@ -537,8 +536,13 @@
           `;
           statusEl.classList.add('border-green-800', 'bg-green-900/10');
           
-          // Add apply update handler (only for dev mode)
-          if (!isBundled) {
+          // Add apply update handler: dev mode = git pull; bundled = POST apply-update then close app
+          if (isBundled) {
+            const applyBundledBtn = document.getElementById('apply-bundled-update-btn');
+            if (applyBundledBtn) {
+              applyBundledBtn.addEventListener('click', applyBundledUpdate);
+            }
+          } else {
             const applyBtn = document.getElementById('apply-update-btn');
             if (applyBtn) {
               applyBtn.addEventListener('click', applyUpdate);
@@ -585,6 +589,38 @@
       } finally {
         btn.disabled = false;
         btn.textContent = 'Check for Updates';
+      }
+    }
+
+    async function applyBundledUpdate() {
+      const applyBtn = document.getElementById('apply-bundled-update-btn');
+      const statusContent = document.getElementById('update-status-content');
+      if (!applyBtn || !statusContent) return;
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Downloading update...';
+      try {
+        const res = await fetch('/api/apply-update', { method: 'POST' });
+        const data = await res.json();
+        if (data.success && data.close_app) {
+          statusContent.innerHTML = `<div class="text-green-400">${data.message}</div>`;
+          if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.close === 'function') {
+            window.pywebview.api.close();
+          } else {
+            applyBtn.textContent = 'Close the app manually to finish';
+          }
+          return;
+        }
+        if (data.success) {
+          statusContent.innerHTML = `<div class="text-green-400">${data.message}</div>`;
+        } else {
+          statusContent.innerHTML = `<div class="text-red-400">${data.error || 'Update failed'}</div>`;
+          applyBtn.disabled = false;
+          applyBtn.textContent = 'Update now (automatic)';
+        }
+      } catch (e) {
+        statusContent.innerHTML = `<div class="text-red-400">Error: ${e.message}</div>`;
+        applyBtn.disabled = false;
+        applyBtn.textContent = 'Update now (automatic)';
       }
     }
 

@@ -109,6 +109,11 @@ USAGE:
 - The app will open in a native window
 - First launch may take 30-60 seconds (loading data)
 
+UPDATING (when the app notifies you of a new version):
+- Download the new ZIP, extract it to a temporary folder
+- Copy only BananaAlgo.exe and VERSION.txt into your existing BananaAlgo folder (overwrite the old files)
+- Your data/, saved_backtests/, and optimizer_templates/ folders are preserved
+
 DATA FILES:
 - Place bar-export .txt files (semicolon-separated) in the 'data' folder next to the executable
 - The app loads the first available .txt in that folder (alphabetically by name)

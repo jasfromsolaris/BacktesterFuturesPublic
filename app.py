@@ -2331,33 +2331,34 @@ async def get_update_status():
 
 @app.post("/api/apply-update")
 async def apply_update():
-    """Apply available updates from GitHub."""
+    """Apply available updates. Bundled: download zip, replace exe+VERSION.txt, then close. Dev: git pull."""
     try:
-        from updater import check_for_updates, apply_updates
-        
-        # Check if update is available
+        from updater import (
+            check_for_updates,
+            apply_updates,
+            apply_bundled_update,
+            get_latest_release_from_github,
+            IS_BUNDLED,
+        )
         has_update, local, remote, error = check_for_updates()
-        
         if error:
             return JSONResponse(status_code=500, content={"error": error, "success": False})
-        
         if not has_update:
             return {"success": True, "message": "Already up to date", "updated": False}
-        
-        # Apply updates
-        success, message, new_commit = apply_updates()
-        
-        if success:
-            return {
-                "success": True,
-                "message": message,
-                "updated": True,
-                "old_version": local,
-                "new_version": new_commit
-            }
-        else:
+        # Bundled exe: download release zip and schedule replace of exe + VERSION.txt (keeps data/)
+        if IS_BUNDLED:
+            tag, download_url, _ = get_latest_release_from_github()
+            if not download_url:
+                return JSONResponse(status_code=500, content={"error": "No download URL for latest release", "success": False})
+            success, message = apply_bundled_update(download_url)
+            if success:
+                return {"success": True, "message": message, "updated": True, "close_app": True}
             return JSONResponse(status_code=500, content={"error": message, "success": False})
-            
+        # Dev: git pull
+        success, message, new_commit = apply_updates()
+        if success:
+            return {"success": True, "message": message, "updated": True, "old_version": local, "new_version": new_commit}
+        return JSONResponse(status_code=500, content={"error": message, "success": False})
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e), "success": False})
 
