@@ -5,6 +5,44 @@ FastAPI backend serving backtest API + static dashboard.
 import os
 import sys
 
+# ── When frozen (PyInstaller exe), add CUDA bin to DLL search path before numba loads nvvm.dll ──
+def _setup_cuda_dll_path_if_frozen():
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return
+    if not hasattr(os, "add_dll_directory"):
+        return
+    candidates = []
+    cuda_path_env = os.environ.get("CUDA_PATH", "").strip()
+    cuda_root = cuda_path_env or "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA"
+    if os.path.isdir(cuda_root):
+        bin_dir = os.path.join(cuda_root, "bin")
+        if os.path.isfile(os.path.join(bin_dir, "nvvm.dll")):
+            candidates.append(bin_dir)
+        else:
+            try:
+                vers = sorted(os.listdir(cuda_root), reverse=True)
+                for v in vers:
+                    b = os.path.join(cuda_root, v, "bin")
+                    if os.path.isfile(os.path.join(b, "nvvm.dll")):
+                        candidates.append(b)
+                        break
+            except OSError:
+                pass
+    for part in os.environ.get("PATH", "").split(os.pathsep):
+        d = os.path.abspath(part)
+        if os.path.isdir(d) and os.path.isfile(os.path.join(d, "nvvm.dll")):
+            candidates.append(d)
+            break
+    for d in candidates:
+        try:
+            os.add_dll_directory(d)
+        except OSError:
+            pass
+
+
+if getattr(sys, "frozen", False):
+    _setup_cuda_dll_path_if_frozen()
+
 # ── Load environment variables from .env file if it exists ──
 try:
     from dotenv import load_dotenv
@@ -20,6 +58,7 @@ if os.environ.get('NUMBA_ENABLE_CUDASIM') == '1':
 
 import time
 import asyncio
+import gc
 import math
 import json
 import statistics as _stat
@@ -1521,8 +1560,8 @@ _opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
 _opt_result_cache = {}       # combo_key → result dict
 
 # Memory safeguards: cap caches so long runs don't exhaust RAM (e.g. old CPU fallback or huge grids)
-MAX_RESULT_CACHE_SIZE = 80_000   # result dicts hold trades/stats; evict oldest when over
-MAX_INDICATOR_CACHE_SIZE = 3_000  # each entry = full indicator arrays over bars; evict oldest when over
+MAX_RESULT_CACHE_SIZE = 30_000   # result dicts hold trades/stats; evict oldest when over (lowered to reduce memory on low-RAM PCs)
+MAX_INDICATOR_CACHE_SIZE = 1_000  # each entry = full indicator arrays over bars; evict oldest when over
 LARGE_RUN_WARNING_THRESHOLD = 50_000  # warn when budget/grid exceeds this
 
 # Indicator-affecting params (changing these requires recomputation)
@@ -1754,7 +1793,11 @@ def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
                 err_str = str(e)
                 print(f"GPU batch failed, using CPU: {e}")
                 if "nvvm" in err_str.lower() or "dynlib" in err_str.lower() or "dll" in err_str.lower():
-                    print("  → For GPU support: install NVIDIA CUDA Toolkit (https://developer.nvidia.com/cuda-downloads) and ensure it is on PATH. The app will continue on CPU.")
+                    print("  → For GPU support: install NVIDIA CUDA Toolkit (https://developer.nvidia.com/cuda-downloads).")
+                    if getattr(sys, "frozen", False):
+                        print("  → If using the .exe: add CUDA's 'bin' folder to your PATH, or set CUDA_PATH to the CUDA install (e.g. C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v12.6). Restart the app.")
+                    else:
+                        print("  → Ensure CUDA is on PATH. The app will continue on CPU.")
                 for combo_key, combo_dict in group_combos:
                     result = evaluate_combo(combo_dict)
                     results_dict[combo_key] = result
@@ -2925,6 +2968,13 @@ async def api_optimize(request: Request):
                 "engine": "numba_jit",
             },
         }
+        # Free optimizer caches after run to reduce memory (helps low-RAM PCs)
+        try:
+            _opt_indicator_cache.clear()
+            _opt_result_cache.clear()
+            gc.collect()
+        except Exception:
+            pass
         return _sanitize_for_json(out)
 
     except Exception as e:
@@ -2932,8 +2982,15 @@ async def api_optimize(request: Request):
         traceback.print_exc()
         try:
             optimizer_progress["status"] = "idle"
-        except:
+        except Exception:
             pass  # If optimizer_progress is not accessible, continue anyway
+        # Free optimizer caches on error so memory is released
+        try:
+            _opt_indicator_cache.clear()
+            _opt_result_cache.clear()
+            gc.collect()
+        except Exception:
+            pass
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 

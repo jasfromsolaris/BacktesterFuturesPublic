@@ -23,6 +23,53 @@ if hasattr(sys, '_MEIPASS'):
         exe_dir = Path(sys.executable).parent
         sys.path.insert(0, str(exe_dir))
 
+
+def _setup_cuda_dll_path_for_frozen():
+    """
+    When running as a frozen exe, Windows does not search the user's CUDA
+    installation for nvvm.dll. Add the CUDA bin directory to the DLL search
+    path so Numba can load nvvm.dll (required for GPU). Must run before any
+    numba/cuda import.
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    if sys.platform != "win32":
+        return
+    if not hasattr(os, "add_dll_directory"):  # Python < 3.8
+        return
+    candidates = []
+    # CUDA_PATH may be root (e.g. .../CUDA) or versioned (e.g. .../CUDA/v12.6)
+    cuda_path_env = os.environ.get("CUDA_PATH", "").strip()
+    cuda_root = Path(cuda_path_env) if cuda_path_env else Path("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA")
+    if cuda_root.exists():
+        bin_dir = cuda_root / "bin"
+        if (bin_dir / "nvvm.dll").exists():
+            candidates.append(bin_dir)
+        else:
+            # CUDA_PATH is root: scan version subdirs (v11.8, v12.6, ...)
+            for v in sorted(cuda_root.iterdir(), reverse=True):
+                if v.is_dir():
+                    b = v / "bin"
+                    if (b / "nvvm.dll").exists():
+                        candidates.append(b)
+                        break
+    # Also check PATH in case CUDA is only there
+    for part in os.environ.get("PATH", "").split(os.pathsep):
+        p = Path(part).resolve()
+        if p.is_dir() and (p / "nvvm.dll").exists():
+            candidates.append(p)
+            break
+    for d in candidates:
+        try:
+            os.add_dll_directory(str(d))
+        except OSError:
+            pass
+
+
+# When frozen, add user's CUDA bin to DLL search path before app (and numba) load
+if getattr(sys, "frozen", False):
+    _setup_cuda_dll_path_for_frozen()
+
 # Start server before importing app (to avoid loading heavy deps in main thread)
 PORT = int(os.environ.get("PORT", "8000"))
 HOST = "127.0.0.1"
