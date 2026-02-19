@@ -54,7 +54,7 @@
       max-width: 500px;
     }
 
-    /* Tooltip */
+    /* Tooltip — fixed so it is not clipped by sidebar/main overflow */
     .stat-tooltip {
       position: relative;
       display: inline-block;
@@ -64,18 +64,19 @@
       visibility: hidden;
       opacity: 0;
       width: 280px;
+      max-width: min(280px, calc(100vw - 32px));
       background: #1e293b;
       color: #e2e8f0;
       text-align: left;
       padding: 10px 14px;
-      position: absolute;
-      z-index: 100;
-      top: -5px;
-      right: 25px;
+      position: fixed;
+      z-index: 99999;
+      left: 0;
+      top: 0;
       font-size: 11px;
       line-height: 1.5;
       border: 1px solid #334155;
-      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
       transition: opacity 0.2s, visibility 0.2s;
       pointer-events: none;
       white-space: pre-line;
@@ -92,10 +93,15 @@
       content: "";
       position: absolute;
       top: 8px;
-      left: 100%;
-      margin-left: 0;
-      border-width: 5px;
+      left: -6px;
+      border-width: 5px 6px 5px 0;
       border-style: solid;
+      border-color: transparent #1e293b transparent transparent;
+    }
+    .stat-tooltip .tooltip-text.tooltip-right::after {
+      left: auto;
+      right: -6px;
+      border-width: 5px 0 5px 6px;
       border-color: transparent transparent transparent #1e293b;
     }
 
@@ -565,11 +571,11 @@
       $fundedLoading.classList.remove('hidden');
 
       const params = readPropParams();
-      
+      // Explicit: send separate funded trades only when user chose a different funded source
       const payload = {
         ...params,
         eval_trades: evalTrades,
-        funded_trades: fundedTrades,
+        funded_trades: fundedSource === 'same' ? null : fundedTrades,
       };
 
       try {
@@ -743,6 +749,21 @@
       }
       
       const html = [];
+
+      // Data sources summary (so user can verify eval vs funded were used correctly)
+      const evalCount = data.eval_trade_count != null ? data.eval_trade_count : '';
+      const fundedCount = data.funded_trade_count != null ? data.funded_trade_count : '';
+      const fundedSame = data.funded_same_as_eval === true;
+      const sourcesText = fundedSame
+        ? `Eval: ${evalCount.toLocaleString()} trades  •  Funded: same as eval`
+        : `Eval: ${evalCount.toLocaleString()} trades  •  Funded: ${fundedCount.toLocaleString()} trades (separate source)`;
+      if (evalCount !== '' || fundedCount !== '') {
+        html.push(`
+          <div class="bg-slate-800/60 border border-slate-700 rounded px-3 py-2 mb-3 text-xs text-slate-400">
+            <strong class="text-slate-300">Data used:</strong> ${sourcesText}
+          </div>
+        `);
+      }
 
       // Section 1: Qualification Stats
       const numSims = data.num_simulations || 10000;
@@ -1257,6 +1278,30 @@
     // ── Init ──
     async function init() {
       initDOMRefs();
+      
+      // Position stat tooltips on hover so they are not clipped by sidebar (fixed positioning)
+      if ($fundedResults && !$fundedResults._statTooltipBound) {
+        $fundedResults._statTooltipBound = true;
+        $fundedResults.addEventListener('mouseenter', (e) => {
+          const trigger = e.target.closest('.stat-tooltip');
+          if (!trigger) return;
+          const tip = trigger.querySelector('.tooltip-text');
+          if (!tip) return;
+          const rect = trigger.getBoundingClientRect();
+          const tw = 280;
+          const pad = 12;
+          let left = rect.right + pad;
+          if (left + tw > window.innerWidth - pad) {
+            left = rect.left - tw - pad;
+            tip.classList.add('tooltip-right');
+          } else {
+            tip.classList.remove('tooltip-right');
+          }
+          const top = Math.max(pad, Math.min(rect.top, window.innerHeight - 280 - pad));
+          tip.style.left = left + 'px';
+          tip.style.top = top + 'px';
+        }, true);
+      }
       
       // Wire up re-run button
       const $rerunPropSimBtn = document.getElementById('rerun-prop-sim-btn');

@@ -1533,7 +1533,8 @@ def _run_prop_sim_from_trades_json(
     results = run_monte_carlo_from_daily_pnl(eval_daily_pnl, params, funded_daily_pnl)
     elapsed = time.time() - t0
     
-    # Convert results to JSON-serializable dict
+    # Metadata so UI can confirm which data was used for each phase
+    funded_same_as_eval = funded_daily_pnl is None
     output = {
         "qualification": results.qualification,
         "eval_curves": results.eval_curves,
@@ -1544,6 +1545,9 @@ def _run_prop_sim_from_trades_json(
         "success_stories": results.success_stories,
         "simulation_time_sec": round(elapsed, 2),
         "num_simulations": params.num_simulations,
+        "eval_trade_count": len(eval_trades_json),
+        "funded_trade_count": len(funded_trades_json) if funded_trades_json else len(eval_trades_json),
+        "funded_same_as_eval": funded_same_as_eval,
     }
     
     # Round all numeric values for display
@@ -1589,6 +1593,9 @@ _opt_cpcv_embargo = 0.01
 # Caches (reset per optimization run)
 _opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
 _opt_result_cache = {}       # combo_key → result dict
+
+# MC logging: reasons we've already printed this run (avoid spam)
+_mc_logged_reasons = set()
 
 # Memory safeguards: cap caches so long runs don't exhaust RAM (e.g. old CPU fallback or huge grids)
 MAX_RESULT_CACHE_SIZE = 30_000   # result dicts hold trades/stats; evict oldest when over (lowered to reduce memory on low-RAM PCs)
@@ -1912,14 +1919,23 @@ def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
         metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
     
     # MC simulation (if needed) - use fast Numba path when available
+    global _mc_logged_reasons
     if _opt_needs_mc and bt_trades > 0:
         daily_pnl = _aggregate_trades_json_to_daily_pnl(gpu_result.get("trades", []))
-        if daily_pnl:
+        if not daily_pnl:
+            if "daily_pnl_empty_gpu" not in _mc_logged_reasons:
+                _mc_logged_reasons.add("daily_pnl_empty_gpu")
+                print("[OPTIMIZER MC] GPU: MC skipped — daily_pnl empty (trades missing exit_time or pnl?)")
+        else:
             from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
             mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
             if mc_r is None:
                 mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            if mc_r is not None:
+            if mc_r is None:
+                if "mc_r_none_gpu" not in _mc_logged_reasons:
+                    _mc_logged_reasons.add("mc_r_none_gpu")
+                    print("[OPTIMIZER MC] GPU: MC failed — run_monte_carlo returned None (Numba unavailable or error)")
+            else:
                 q, p, m = mc_r.qualification, mc_r.payouts, mc_r.master_survival
                 metrics.update({
                     "mc_pass_rate": q.get("pass_rate", 0),
@@ -1934,6 +1950,10 @@ def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
                     "mc_roi": p.get("first_payout_roi", 0),
                     "mc_cost_efficiency": p.get("cost_to_first_payout", 9999),
                 })
+    elif _opt_needs_mc and bt_trades == 0:
+        if "0_trades_gpu" not in _mc_logged_reasons:
+            _mc_logged_reasons.add("0_trades_gpu")
+            print("[OPTIMIZER MC] GPU: MC skipped — 0 trades (need at least 1 trade for Monte Carlo)")
     if _opt_needs_mc and "mc_pass_rate" not in metrics:
         metrics.update({k: 0.0 for k in CUSTOM_FORMULA_DEFAULT_NAMESPACE if k.startswith("mc_")})
     
@@ -2138,14 +2158,23 @@ def evaluate_combo(combo_dict):
         metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
 
     # MC simulation (if needed) - use fast Numba path when available
+    global _mc_logged_reasons
     if _opt_needs_mc and bt_trades > 0:
         daily_pnl = _aggregate_trades_json_to_daily_pnl(result.get("trades", []))
-        if daily_pnl:
+        if not daily_pnl:
+            if "daily_pnl_empty_cpu" not in _mc_logged_reasons:
+                _mc_logged_reasons.add("daily_pnl_empty_cpu")
+                print("[OPTIMIZER MC] CPU: MC skipped — daily_pnl empty (trades missing exit_time or pnl?)")
+        else:
             from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
             mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
             if mc_r is None:
                 mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            if mc_r is not None:
+            if mc_r is None:
+                if "mc_r_none_cpu" not in _mc_logged_reasons:
+                    _mc_logged_reasons.add("mc_r_none_cpu")
+                    print("[OPTIMIZER MC] CPU: MC failed — run_monte_carlo returned None (Numba unavailable or error)")
+            else:
                 q = mc_r.qualification
                 p = mc_r.payouts
                 m = mc_r.master_survival
@@ -2160,6 +2189,10 @@ def evaluate_combo(combo_dict):
                 metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
                 metrics["mc_roi"]               = p.get("first_payout_roi", 0)
                 metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
+    elif _opt_needs_mc and bt_trades == 0:
+        if "0_trades_cpu" not in _mc_logged_reasons:
+            _mc_logged_reasons.add("0_trades_cpu")
+            print("[OPTIMIZER MC] CPU: MC skipped — 0 trades (need at least 1 trade for Monte Carlo)")
     if _opt_needs_mc and "mc_pass_rate" not in metrics:
         metrics.update({k: 0.0 for k in CUSTOM_FORMULA_DEFAULT_NAMESPACE if k.startswith("mc_")})
 
@@ -2691,6 +2724,10 @@ async def api_optimize(request: Request):
         needs_mc = objective in mc_objectives
         if needs_mc:
             add_log(f"Monte Carlo simulation enabled: {mc_sims:,} simulations per evaluation", "info")
+            if objective == "custom":
+                add_log("Custom formula may use MC metrics (mc_pass_rate, mc_avg_days_to_pass, etc.)", "info")
+            global _mc_logged_reasons
+            _mc_logged_reasons = set()
 
         # ── Load data file if specified, otherwise use global bars ──
         add_log("Preparing data for optimization...", "info")
