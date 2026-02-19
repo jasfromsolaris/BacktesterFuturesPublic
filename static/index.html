@@ -4126,8 +4126,20 @@
     }
 
     async function promptSaveSettings() {
-      // Save current form parameters as a named settings preset
+      // Save current form parameters as a named settings preset (include backtest data if available)
       const params = readForm();
+      let backtestData = null;
+      const storedData = sessionStorage.getItem('backtestData');
+      if (storedData) {
+        try {
+          backtestData = JSON.parse(storedData);
+        } catch (e) {
+          console.warn('Could not parse stored backtest data:', e);
+        }
+      }
+      if (!backtestData && window.currentBacktestData) {
+        backtestData = window.currentBacktestData;
+      }
       
       const name = await showPrompt('Enter a name for these settings:', 
         `Settings ${new Date().toLocaleString()}`,
@@ -4136,13 +4148,12 @@
       if (!name || name.trim() === '') return;
       
       try {
+        const payload = { name: name.trim(), params: params };
+        if (backtestData) payload.data = backtestData;
         const res = await fetch('/api/save-backtest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: name.trim(),
-            params: params,
-          }),
+          body: JSON.stringify(payload),
         });
         
         if (!res.ok) {

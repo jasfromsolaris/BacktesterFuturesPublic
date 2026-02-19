@@ -757,7 +757,7 @@ async def ensure_saved_backtest_has_data(backtest_id: str, request: Request):
 
 @app.post("/api/save-backtest")
 async def save_backtest(request: Request):
-    """Save strategy settings/parameters to a file. Optionally includes backtest data if provided."""
+    """Save strategy settings/parameters to a file. Always includes backtest data: use provided data or run backtest in background."""
     print("[SAVE SETTINGS] Save request received")
     
     try:
@@ -766,10 +766,37 @@ async def save_backtest(request: Request):
         name = body.get("name", f"Settings {datetime.now().strftime('%Y%m%d_%H%M%S')}")
         params = body.get("params", {})
         backtest_data = body.get("data")  # Optional: include backtest results if available
+        data_file = body.get("data_file")  # Optional: data file name for running backtest (e.g. from optimizer)
         
         print(f"[SAVE SETTINGS] Name: {name}")
         print(f"[SAVE SETTINGS] Params keys: {list(params.keys()) if params else 'None'}")
         print(f"[SAVE SETTINGS] Has backtest data: {backtest_data is not None}")
+        
+        # If no backtest data, run backtest so every saved file has data
+        if not backtest_data:
+            if bars is None:
+                return JSONResponse(status_code=400, content={
+                    "error": "No data loaded. Load data on the Backtest page first, or provide backtest results in the save request."
+                })
+            valid_keys = set(asdict(StrategyParams()).keys())
+            params_for_bt = {k: v for k, v in params.items() if k in valid_keys}
+            print(f"[SAVE SETTINGS] Running backtest to generate data for save...")
+            try:
+                loop = asyncio.get_event_loop()
+                backtest_data = await loop.run_in_executor(
+                    executor,
+                    _run_backtest_sync,
+                    params_for_bt,
+                    data_file,
+                )
+                print(f"[SAVE SETTINGS] Backtest completed, including data in save")
+            except Exception as e:
+                print(f"[SAVE SETTINGS] Backtest failed: {e}")
+                import traceback
+                traceback.print_exc()
+                return JSONResponse(status_code=500, content={
+                    "error": f"Could not run backtest for save: {str(e)}. Save params only and try again later, or run a backtest first and save from the Backtest page."
+                })
         
         # Create filename from name (sanitize)
         safe_name = "".join(c if c.isalnum() or c in (' ', '-', '_') else '_' for c in name)
@@ -810,7 +837,7 @@ async def save_backtest(request: Request):
             "params": params,
         }
         
-        # Include backtest data if provided
+        # Always include backtest data (we ran it above if missing)
         if backtest_data:
             settings_data["data"] = backtest_data
             settings_data["backtest_date"] = datetime.now().isoformat()
@@ -1150,6 +1177,10 @@ async def api_prop_sim(request: Request):
 def _run_backtest_sync(params_dict: dict, data_file: str = None) -> dict:
     """Synchronous backtest execution."""
     global last_indicators, last_completed_trades, backtest_progress, bars
+
+    # Only pass StrategyParams fields (saved backtests may include DataFile or other UI keys)
+    valid_keys = set(asdict(StrategyParams()).keys())
+    params_dict = {k: v for k, v in params_dict.items() if k in valid_keys}
 
     # Load data file if specified, otherwise use global bars
     test_bars = bars
@@ -1564,6 +1595,31 @@ MAX_RESULT_CACHE_SIZE = 30_000   # result dicts hold trades/stats; evict oldest 
 MAX_INDICATOR_CACHE_SIZE = 1_000  # each entry = full indicator arrays over bars; evict oldest when over
 LARGE_RUN_WARNING_THRESHOLD = 50_000  # warn when budget/grid exceeds this
 
+
+def _get_memory_log_line():
+    """Return a one-line memory summary for logging (process RSS + system available)."""
+    try:
+        import psutil
+        proc = psutil.Process()
+        rss_mb = proc.memory_info().rss / (1024 * 1024)
+        vm = psutil.virtual_memory()
+        avail_gb = round(vm.available / (1024**3), 2)
+        used_pct = vm.percent
+        return f"Memory: process {rss_mb:.0f} MB RSS, system {avail_gb} GB available ({used_pct}% used)"
+    except Exception:
+        return "Memory: (psutil not available)"
+
+# Default namespace for custom formula eval: missing metrics (e.g. mc_* when MC not run) become 0 instead of NameError
+CUSTOM_FORMULA_DEFAULT_NAMESPACE = {
+    "profit_factor": 0.0, "total_pnl": 0.0, "win_rate": 0.0, "max_drawdown": 0.0,
+    "avg_win": 0.0, "avg_loss": 0.0, "total_trades": 0, "avg_trade": 0.0,
+    "max_win_streak": 0, "max_loss_streak": 0, "sharpe": 0.0, "sortino": 0.0, "calmar": 0.0,
+    "mc_pass_rate": 0.0, "mc_avg_days_to_pass": 0.0, "mc_pct_getting_payout": 0.0,
+    "mc_avg_first_payout": 0.0, "mc_total_avg_gross": 0.0, "mc_total_avg_net": 0.0,
+    "mc_survival_rate": 0.0, "mc_drawdown_lock_rate": 0.0, "mc_blow_rate_inv": 0.0,
+    "mc_blow_rate": 0.0, "mc_roi": 0.0, "mc_cost_efficiency": 0.0,
+}
+
 # Indicator-affecting params (changing these requires recomputation)
 INDICATOR_PARAM_KEYS = frozenset([
     "FastEMAPeriod", "SlowEMAPeriod", "RangeEMAPeriod",
@@ -1863,20 +1919,23 @@ def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
             mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
             if mc_r is None:
                 mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            q, p, m = mc_r.qualification, mc_r.payouts, mc_r.master_survival
-            metrics.update({
-                "mc_pass_rate": q.get("pass_rate", 0),
-                "mc_avg_days_to_pass": q.get("avg_days_to_pass", 0),
-                "mc_pct_getting_payout": p.get("pct_accounts_with_1_payouts", 0),
-                "mc_avg_first_payout": p.get("avg_amount_1_payout", 0),
-                "mc_total_avg_gross": p.get("total_avg_gross_payouts", 0),
-                "mc_total_avg_net": p.get("total_avg_net_to_trader", 0),
-                "mc_survival_rate": m.get("survival_rate", 0),
-                "mc_drawdown_lock_rate": m.get("drawdown_lock_rate", 0),
-                "mc_blow_rate_inv": 100.0 - m.get("blow_rate_without_payout", 0),
-                "mc_roi": p.get("first_payout_roi", 0),
-                "mc_cost_efficiency": p.get("cost_to_first_payout", 9999),
-            })
+            if mc_r is not None:
+                q, p, m = mc_r.qualification, mc_r.payouts, mc_r.master_survival
+                metrics.update({
+                    "mc_pass_rate": q.get("pass_rate", 0),
+                    "mc_avg_days_to_pass": q.get("avg_days_to_pass", 0),
+                    "mc_pct_getting_payout": p.get("pct_accounts_with_1_payouts", 0),
+                    "mc_avg_first_payout": p.get("avg_amount_1_payout", 0),
+                    "mc_total_avg_gross": p.get("total_avg_gross_payouts", 0),
+                    "mc_total_avg_net": p.get("total_avg_net_to_trader", 0),
+                    "mc_survival_rate": m.get("survival_rate", 0),
+                    "mc_drawdown_lock_rate": m.get("drawdown_lock_rate", 0),
+                    "mc_blow_rate_inv": 100.0 - m.get("blow_rate_without_payout", 0),
+                    "mc_roi": p.get("first_payout_roi", 0),
+                    "mc_cost_efficiency": p.get("cost_to_first_payout", 9999),
+                })
+    if _opt_needs_mc and "mc_pass_rate" not in metrics:
+        metrics.update({k: 0.0 for k in CUSTOM_FORMULA_DEFAULT_NAMESPACE if k.startswith("mc_")})
     
     # Compute score (reuse logic from evaluate_combo)
     objective = _opt_objective
@@ -1888,6 +1947,7 @@ def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
         if objective == "custom" and custom_formula:
             try:
                 ns = {"__builtins__": {}, "math": math, "min": min, "max": max, "abs": abs}
+                ns.update(CUSTOM_FORMULA_DEFAULT_NAMESPACE)
                 ns.update(m)
                 return float(eval(custom_formula, ns))
             except Exception:
@@ -2085,20 +2145,23 @@ def evaluate_combo(combo_dict):
             mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
             if mc_r is None:
                 mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            q = mc_r.qualification
-            p = mc_r.payouts
-            m = mc_r.master_survival
-            metrics["mc_pass_rate"]         = q.get("pass_rate", 0)
-            metrics["mc_avg_days_to_pass"]  = q.get("avg_days_to_pass", 0)
-            metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
-            metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
-            metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
-            metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
-            metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
-            metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
-            metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
-            metrics["mc_roi"]               = p.get("first_payout_roi", 0)
-            metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
+            if mc_r is not None:
+                q = mc_r.qualification
+                p = mc_r.payouts
+                m = mc_r.master_survival
+                metrics["mc_pass_rate"]         = q.get("pass_rate", 0)
+                metrics["mc_avg_days_to_pass"]  = q.get("avg_days_to_pass", 0)
+                metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
+                metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
+                metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
+                metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
+                metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
+                metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
+                metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
+                metrics["mc_roi"]               = p.get("first_payout_roi", 0)
+                metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
+    if _opt_needs_mc and "mc_pass_rate" not in metrics:
+        metrics.update({k: 0.0 for k in CUSTOM_FORMULA_DEFAULT_NAMESPACE if k.startswith("mc_")})
 
     # ── Score with validation ──
     objective = _opt_objective
@@ -2120,6 +2183,7 @@ def evaluate_combo(combo_dict):
         if objective == "custom" and custom_formula:
             try:
                 ns = {"__builtins__": {}, "math": math, "min": min, "max": max, "abs": abs}
+                ns.update(CUSTOM_FORMULA_DEFAULT_NAMESPACE)
                 ns.update(m)
                 return float(eval(custom_formula, ns))
             except Exception:
@@ -2440,6 +2504,7 @@ async def api_optimize(request: Request):
     global _opt_validation, _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_indicator_cache, _opt_vwap_cache, _opt_result_cache
+    global _opt_vix_array, _opt_vix_by_date
 
     # ── Progress callback setup (early so we can log initialization) ──
     t0 = time.time()
@@ -2505,6 +2570,7 @@ async def api_optimize(request: Request):
     
     # Log immediately that we received the request
     add_log("Optimization request received", "info")
+    add_log(_get_memory_log_line(), "info")
 
     try:
         body = await request.json()
@@ -2708,6 +2774,7 @@ async def api_optimize(request: Request):
         _opt_cpcv_purge = cpcv_purge
         _opt_cpcv_embargo = cpcv_embargo
         add_log("  State variables initialized", "success")
+        add_log(_get_memory_log_line(), "info")
 
         # Reset caches for fresh optimization run
         add_log("Clearing caches for fresh optimization run...", "info")
@@ -2909,6 +2976,7 @@ async def api_optimize(request: Request):
             optimizer_progress["best_score"]  = results[0].get("score")
             optimizer_progress["best_params"] = results[0].get("params")
             add_log(f"Best score: {results[0].get('score', 0):.4f}", "success")
+        add_log(f"Optimization finished. {_get_memory_log_line()}", "info")
 
         # Build validation description for frontend
         val_desc = "None (In-Sample)"
@@ -2968,13 +3036,20 @@ async def api_optimize(request: Request):
                 "engine": "numba_jit",
             },
         }
-        # Free optimizer caches after run to reduce memory (helps low-RAM PCs)
+        # Free optimizer caches and bar data after run to reduce memory (helps low-RAM PCs)
         try:
+            add_log(_get_memory_log_line(), "info")
             _opt_indicator_cache.clear()
             _opt_result_cache.clear()
+            # Clear large bar data (never cleared before — was major memory leak)
+            _opt_bar_arrays = None
+            _opt_bars = None
+            _opt_vix_array = None
+            _opt_vix_by_date = {}
             gc.collect()
-        except Exception:
-            pass
+            add_log(f"Freed optimizer caches and bar data. {_get_memory_log_line()}", "info")
+        except Exception as ex:
+            add_log(f"Warning: memory cleanup error: {ex}", "warning")
         return _sanitize_for_json(out)
 
     except Exception as e:
@@ -2984,11 +3059,16 @@ async def api_optimize(request: Request):
             optimizer_progress["status"] = "idle"
         except Exception:
             pass  # If optimizer_progress is not accessible, continue anyway
-        # Free optimizer caches on error so memory is released
+        # Free optimizer caches and bar data on error so memory is released
         try:
             _opt_indicator_cache.clear()
             _opt_result_cache.clear()
+            _opt_bar_arrays = None
+            _opt_bars = None
+            _opt_vix_array = None
+            _opt_vix_by_date = {}
             gc.collect()
+            print(f"[OPTIMIZER MEMORY] Freed caches and bar data after error: {_get_memory_log_line()}")
         except Exception:
             pass
         return JSONResponse(status_code=500, content={"error": str(e)})

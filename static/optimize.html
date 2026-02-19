@@ -1763,10 +1763,12 @@
       if (!name || !name.trim()) return;
 
       try {
+        const payload = { name: name.trim(), params: fullParams };
+        if (dataFile) payload.data_file = dataFile;
         const res = await fetch('/api/save-backtest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: name.trim(), params: fullParams }),
+          body: JSON.stringify(payload),
         });
         if (!res.ok) {
           const err = await res.json();
