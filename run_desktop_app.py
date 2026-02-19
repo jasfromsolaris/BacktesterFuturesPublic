@@ -167,7 +167,7 @@ def _update_splash_progress(window, progress, message):
 def _check_and_apply_updates():
     """Check for updates and apply them automatically in background."""
     try:
-        from updater import check_for_updates, apply_updates, IS_BUNDLED
+        from updater import check_for_updates, apply_updates, apply_bundled_update, get_latest_release_from_github, IS_BUNDLED
         
         # Wait a moment for server to be ready
         time.sleep(2)
@@ -184,13 +184,22 @@ def _check_and_apply_updates():
         if has_update:
             print(f"[UPDATE CHECK] Update available: {local} -> {remote}")
             
-            # For bundled exe, don't auto-apply (user needs to download manually)
+            # For bundled exe: download zip and apply (exit so batch script can replace exe)
             if IS_BUNDLED:
-                print("[UPDATE CHECK] Bundled executable detected - user must download update manually")
-                print("[UPDATE CHECK] Check the Settings page for download link")
+                _tag, download_url, _ = get_latest_release_from_github()
+                if download_url:
+                    print("[UPDATE CHECK] Downloading and applying update...")
+                    success, message = apply_bundled_update(download_url)
+                    if success:
+                        print(f"[UPDATE CHECK] ✓ {message}")
+                        os._exit(0)  # exit process so post-exit script can replace exe and restart
+                    else:
+                        print(f"[UPDATE CHECK] ✗ Auto-update failed: {message}. Check Settings for manual download.")
+                else:
+                    print("[UPDATE CHECK] No download URL for release. Check Settings for manual download.")
                 return False
             
-            # For dev mode, auto-apply
+            # For dev mode, auto-apply via git
             print("[UPDATE CHECK] Applying updates...")
             success, message, new_commit = apply_updates()
             
@@ -277,6 +286,14 @@ def main():
     # Update API with window reference now that window is created
     window_control_api.set_window(splash_window)
     
+    # When window is closed (X button, Alt+F4, taskbar, etc.), exit the whole process so app and console shut down
+    def _on_window_closing():
+        os._exit(0)
+    try:
+        splash_window.events.closing += _on_window_closing
+    except Exception:
+        pass
+    
     # Center the window on screen after creation (disabled for now to ensure window appears)
     # TODO: Re-enable centering once window creation is stable
     # def center_window():
@@ -312,6 +329,7 @@ def main():
         try:
             splash_window.resize(1400, 900)
             splash_window.title = "BananaAlgo"
+            splash_window.on_top = False  # Stop always-on-top so other windows can go in front
             # Navigate to main app using JavaScript
             safe_url = URL.replace("'", "\\'")
             splash_window.evaluate_js(f"window.location.href = '{safe_url}';")
@@ -459,7 +477,8 @@ def main():
     # Shows splash first, then main window when data is ready
     webview.start(debug=False)
     
-    # Window closed — server thread exits when process ends
+    # Window closed — force process exit so app and console (if any) fully shut down
+    os._exit(0)
 
 
 if __name__ == "__main__":

@@ -1,15 +1,15 @@
 # Create Distribution Package Script
 # Packages the built executable for distribution.
-# For public releases repo: pass -Version "v1.0.0" so VERSION.txt matches the GitHub Release tag.
+# For public releases repo: pass -Version "v1.3.0" so VERSION.txt matches the GitHub Release tag.
 
 param(
-    [string]$Version = ""   # e.g. "v1.0.0" - write this to VERSION.txt in the package (must match release tag on GitHub)
+    [string]$Version = ""   # e.g. "v1.3.0" - write this to VERSION.txt in the package (must match release tag on GitHub)
 )
 
 $ErrorActionPreference = "Stop"
 
 $distDir = "dist"
-$packageName = if ($Version) { "BananaAlgo_$Version" } else { "BananaAlgo_v1.0" }
+$packageName = if ($Version) { "BananaAlgo_$Version" } else { "BananaAlgo_v1.3.0" }
 $exeName = "BananaAlgo.exe"
 
 Write-Host "=" * 60 -ForegroundColor Cyan
@@ -51,7 +51,7 @@ if ($Version) {
         Copy-Item $versionFile $packageDir
         Write-Host "  Copied version file: $versionFile" -ForegroundColor Green
     } else {
-        Write-Host "  WARNING: VERSION.txt not found. For release updates, run with -Version 'v1.0.0'" -ForegroundColor Yellow
+        Write-Host "  WARNING: VERSION.txt not found. For release updates, run with -Version 'v1.3.0'" -ForegroundColor Yellow
     }
 }
 

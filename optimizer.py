@@ -295,8 +295,8 @@ def _expected_improvement(mu, sigma, best_y, xi=0.01):
 
 
 def bayesian_search(space, eval_fn, budget=100, n_initial=None,
-                    progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
-    """Bayesian optimisation with GP-EI."""
+                    progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+    """Bayesian optimisation with GP-EI. When batch_size > 1, eval_fn(list_of_combos) is used for GPU."""
     if n_initial is None:
         n_initial = max(10, 2 * space.dim)
     n_initial = min(n_initial, budget)
@@ -304,6 +304,7 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
     results = []
     X_obs, y_obs = [], []
     gp = _GaussianProcess()
+    use_batch = batch_size is not None and batch_size > 1
 
     # Phase 1: random warm-up (parallel when n_workers > 1 or executor)
     phase1_pts = [space.random_point() for _ in range(n_initial)]
@@ -347,32 +348,41 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
             if progress_cb:
                 progress_cb(i + 1, budget)
 
-    # Phase 2: GP-guided
-    for i in range(n_initial, budget):
+    # Phase 2: GP-guided (batch when batch_size > 1 for GPU)
+    completed = n_initial
+    n_cand = max(2000, 200 * space.dim)
+
+    while completed < budget:
         if cancel_fn and cancel_fn():
             break
 
+        take = min(batch_size if use_batch else 1, budget - completed)
         gp.fit(np.array(X_obs), np.array(y_obs))
         best_y = max(y_obs)
 
-        # Maximize acquisition by sampling many candidates
-        n_cand = max(2000, 200 * space.dim)
         cands = np.random.uniform(0, 1, (n_cand, space.dim))
         mu, sigma = gp.predict(cands)
         ei = _expected_improvement(mu, sigma, best_y)
+        top_idx = np.argsort(ei)[::-1][:take]
+        next_norms = cands[top_idx]
 
-        next_norm = cands[np.argmax(ei)]
-        next_pt = space.snap(space.denormalize(next_norm))
+        next_pts = [space.snap(space.denormalize(next_norms[j])) for j in range(len(top_idx))]
+        combos = [space.to_dict(pt) for pt in next_pts]
 
-        combo = space.to_dict(next_pt)
-        r = eval_fn(combo)
-        r['params'] = combo
-        results.append(r)
-        X_obs.append(space.normalize(next_pt))
-        y_obs.append(r.get('score', 0))
+        if use_batch:
+            results_batch = eval_fn(combos)
+        else:
+            results_batch = [eval_fn(c) for c in combos]
 
+        for r, pt, combo in zip(results_batch, next_pts, combos):
+            r['params'] = combo
+            results.append(r)
+            X_obs.append(space.normalize(pt))
+            y_obs.append(r.get('score', 0))
+
+        completed += len(results_batch)
         if progress_cb:
-            progress_cb(i + 1, budget)
+            progress_cb(completed, budget)
 
     return results
 
@@ -413,23 +423,25 @@ class _KDE1D:
 
 
 def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
-               progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
-    """Tree-Parzen Estimator optimization."""
+               progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+    """Tree-Parzen Estimator optimization. When batch_size > 1, eval_fn(list_of_combos) is used for GPU."""
     if n_initial is None:
         n_initial = max(20, 3 * space.dim)
     n_initial = min(n_initial, budget)
 
     results = []
     X_obs, y_obs = [], []
+    use_batch = batch_size is not None and batch_size > 1
 
-    # Phase 1: random (parallel when n_workers > 1 or executor)
+    # Phase 1: random (parallel when n_workers > 1 or executor; report in completion order)
     phase1_pts = [space.random_point() for _ in range(n_initial)]
     if n_workers > 1 or executor is not None:
         done = [0]
         lock = threading.Lock()
-        def _eval_one(pt):
+        def _eval_one(idx_pt):
+            idx, pt = idx_pt
             if cancel_fn and cancel_fn():
-                return None
+                return (idx, None)
             combo = space.to_dict(pt)
             r = eval_fn(combo)
             r['params'] = combo
@@ -437,13 +449,20 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
                 done[0] += 1
                 if progress_cb:
                     progress_cb(done[0], budget)
-            return (pt, r)
+            return (idx, (pt, r))
         pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
         own_pool = executor is None
         try:
-            for out in pool.map(_eval_one, phase1_pts):
+            futures = [pool.submit(_eval_one, (i, pt)) for i, pt in enumerate(phase1_pts)]
+            by_idx = {}
+            for f in as_completed(futures):
+                idx, out = f.result()
                 if out is not None:
                     pt, r = out
+                    by_idx[idx] = (pt, r)
+            for i in range(n_initial):
+                if i in by_idx:
+                    pt, r = by_idx[i]
                     results.append(r)
                     X_obs.append(space.normalize(pt))
                     y_obs.append(r.get('score', 0))
@@ -464,26 +483,26 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
             if progress_cb:
                 progress_cb(i + 1, budget)
 
-    # Phase 2: TPE-guided
-    for i in range(n_initial, budget):
+    # Phase 2: TPE-guided (batch when batch_size > 1 for GPU)
+    completed = n_initial
+    n_cand = max(200, 25 * space.dim)
+
+    while completed < budget:
         if cancel_fn and cancel_fn():
             break
 
+        take = min(batch_size if use_batch else 1, budget - completed)
         X = np.array(X_obs)
         y = np.array(y_obs)
-
         n_good = max(1, int(gamma * len(y)))
         ranked = np.argsort(y)[::-1]
         good_idx = ranked[:n_good]
         bad_idx = ranked[n_good:] if len(ranked) > n_good else ranked
-
         X_good = X[good_idx]
         X_bad = X[bad_idx]
 
-        best_ei = -np.inf
-        best_cand = None
-        n_cand = max(200, 25 * space.dim)
-
+        # Collect top `take` candidates by EI (same surrogate for whole batch)
+        cands_ei = []
         for _ in range(n_cand):
             cand = np.zeros(space.dim)
             l_dens = 1.0
@@ -495,20 +514,27 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
                 l_dens *= max(kde_l.pdf(np.array([cand[d]]))[0], 1e-30)
                 g_dens *= max(kde_g.pdf(np.array([cand[d]]))[0], 1e-30)
             ei = l_dens / g_dens
-            if ei > best_ei:
-                best_ei = ei
-                best_cand = cand
+            cands_ei.append((ei, cand.copy()))
+        cands_ei.sort(key=lambda x: x[0], reverse=True)
+        top_cands = [cands_ei[i][1] for i in range(min(take, len(cands_ei)))]
 
-        next_pt = space.snap(space.denormalize(best_cand))
-        combo = space.to_dict(next_pt)
-        r = eval_fn(combo)
-        r['params'] = combo
-        results.append(r)
-        X_obs.append(space.normalize(next_pt))
-        y_obs.append(r.get('score', 0))
+        next_pts = [space.snap(space.denormalize(c)) for c in top_cands]
+        combos = [space.to_dict(pt) for pt in next_pts]
 
+        if use_batch:
+            results_batch = eval_fn(combos)
+        else:
+            results_batch = [eval_fn(c) for c in combos]
+
+        for r, pt, combo in zip(results_batch, next_pts, combos):
+            r['params'] = combo
+            results.append(r)
+            X_obs.append(space.normalize(pt))
+            y_obs.append(r.get('score', 0))
+
+        completed += len(results_batch)
         if progress_cb:
-            progress_cb(i + 1, budget)
+            progress_cb(completed, budget)
 
     return results
 
@@ -518,9 +544,10 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
 # ════════════════════════════════════════════════════════════
 
 def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
-                 progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
-    """Standard (μ/μ_w, λ)-CMA-ES in normalised [0,1]^d space."""
+                 progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+    """Standard (μ/μ_w, λ)-CMA-ES in normalised [0,1]^d space. When batch_size is set, eval_fn(list) used for GPU."""
     dim = space.dim
+    use_batch = batch_size is not None and batch_size > 1
 
     # Population parameters
     lam = population_size or (4 + int(3 * math.log(max(dim, 1))))
@@ -571,7 +598,7 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
         arx = mean + sigma * (arz @ sqrt_C.T)
         arx = np.clip(arx, 0, 1)
 
-        # Evaluate (parallel when n_workers > 1)
+        # Evaluate (batch on GPU when use_batch, else parallel or serial)
         n_to_eval = min(lam, budget - evals)
         if cancel_fn and cancel_fn():
             break
@@ -581,43 +608,55 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
         gen_results = [None] * n_to_eval
         gen_scores = [0.0] * n_to_eval
 
-        def _eval_pop_item(args):
-            j, arx_j = args
-            if evals >= budget or (cancel_fn and cancel_fn()):
-                return (j, None, 0.0)
-            pt = space.snap(space.denormalize(arx_j))
-            combo = space.to_dict(pt)
-            r = eval_fn(combo)
-            r['params'] = combo
-            sc = r.get('score', 0)
-            return (j, r, sc)
+        if use_batch:
+            combos = [space.to_dict(space.snap(space.denormalize(arx[j]))) for j in range(n_to_eval)]
+            results_batch = eval_fn(combos)
+            for j in range(n_to_eval):
+                r = results_batch[j]
+                r['params'] = combos[j]
+                gen_results[j] = r
+                gen_scores[j] = r.get('score', 0)
+                evals += 1
+                if progress_cb:
+                    progress_cb(evals, budget)
+        else:
+            def _eval_pop_item(args):
+                j, arx_j = args
+                if evals >= budget or (cancel_fn and cancel_fn()):
+                    return (j, None, 0.0)
+                pt = space.snap(space.denormalize(arx_j))
+                combo = space.to_dict(pt)
+                r = eval_fn(combo)
+                r['params'] = combo
+                sc = r.get('score', 0)
+                return (j, r, sc)
 
-        if n_workers > 1 or executor is not None:
-            eval_args = [(j, arx[j]) for j in range(n_to_eval)]
-            pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
-            own_pool = executor is None
-            try:
-                for j, r, sc in pool.map(_eval_pop_item, eval_args):
+            if n_workers > 1 or executor is not None:
+                eval_args = [(j, arx[j]) for j in range(n_to_eval)]
+                pool = executor if executor is not None else ThreadPoolExecutor(max_workers=n_workers)
+                own_pool = executor is None
+                try:
+                    for j, r, sc in pool.map(_eval_pop_item, eval_args):
+                        if r is not None:
+                            gen_results[j] = r
+                            gen_scores[j] = sc
+                            evals += 1
+                            if progress_cb:
+                                progress_cb(evals, budget)
+                finally:
+                    if own_pool:
+                        pool.shutdown(wait=True)
+            else:
+                for j in range(n_to_eval):
+                    if evals >= budget or (cancel_fn and cancel_fn()):
+                        break
+                    _, r, sc = _eval_pop_item((j, arx[j]))
                     if r is not None:
                         gen_results[j] = r
                         gen_scores[j] = sc
                         evals += 1
                         if progress_cb:
                             progress_cb(evals, budget)
-            finally:
-                if own_pool:
-                    pool.shutdown(wait=True)
-        else:
-            for j in range(n_to_eval):
-                if evals >= budget or (cancel_fn and cancel_fn()):
-                    break
-                _, r, sc = _eval_pop_item((j, arx[j]))
-                if r is not None:
-                    gen_results[j] = r
-                    gen_scores[j] = sc
-                    evals += 1
-                    if progress_cb:
-                        progress_cb(evals, budget)
 
         # Filter out None (cancelled)
         valid = [(j, gen_results[j], gen_scores[j]) for j in range(n_to_eval) if gen_results[j] is not None]
@@ -798,8 +837,8 @@ def _nelder_mead(eval_fn_norm, x0, max_iter=50, tol=1e-6):
 
 
 def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
-                       n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
-    """Sobol quasi-random exploration → Nelder-Mead local refinement."""
+                       n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+    """Sobol quasi-random exploration → Nelder-Mead local refinement. When batch_size > 1, Phase 1 uses eval_fn(list) for GPU."""
     if n_sobol is None:
         n_sobol = max(budget * 2 // 3, 10)
     n_sobol = min(n_sobol, budget)
@@ -808,10 +847,29 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
     evals = [0]
     X_exp, y_exp = [], []
     lock = threading.Lock()
+    use_batch = batch_size is not None and batch_size > 1
 
-    # Phase 1: Sobol exploration (parallel when n_workers > 1 or executor)
+    # Phase 1: Sobol exploration (batched when use_batch, else parallel or serial)
     sobol_pts = _generate_sobol(n_sobol, space.dim, skip=1)
-    if n_workers > 1 or executor is not None:
+    if use_batch:
+        i = 0
+        while i < n_sobol and evals[0] < budget:
+            if cancel_fn and cancel_fn():
+                break
+            chunk_size = min(batch_size, n_sobol - i, budget - evals[0])
+            chunk_pts = [space.snap(space.denormalize(sobol_pts[i + j])) for j in range(chunk_size)]
+            combos = [space.to_dict(pt) for pt in chunk_pts]
+            results_batch = eval_fn(combos)
+            for j, r in enumerate(results_batch):
+                r['params'] = combos[j]
+                results.append(r)
+                X_exp.append(sobol_pts[i + j])
+                y_exp.append(r.get('score', 0))
+                evals[0] += 1
+                if progress_cb:
+                    progress_cb(evals[0], budget)
+            i += chunk_size
+    elif n_workers > 1 or executor is not None:
         def _eval_sobol(i):
             if evals[0] >= budget or (cancel_fn and cancel_fn()):
                 return None
@@ -1185,9 +1243,16 @@ def run_optimization(method, space, eval_fn, *,
     if not maximize:
         _orig = eval_fn
         def eval_fn(params):
+            if isinstance(params, list):
+                out = _orig(params)
+                for r in out:
+                    r['score'] = -r.get('score', 0)
+                return out
             r = _orig(params)
             r['score'] = -r.get('score', 0)
             return r
+
+    batch_size = kwargs.get('batch_size')  # When set (e.g. GPU), optimizers call eval_fn(list_of_combos)
 
     if method == 'grid':
         out = grid_search(space, eval_fn, progress_cb, cancel_fn, n_workers, executor)
@@ -1195,19 +1260,23 @@ def run_optimization(method, space, eval_fn, *,
         out = random_search(space, eval_fn, budget, progress_cb, cancel_fn, n_workers, executor)
     elif method == 'bayesian':
         out = bayesian_search(space, eval_fn, budget,
-                              kwargs.get('n_initial'), progress_cb, cancel_fn, n_workers, executor)
+                              kwargs.get('n_initial'), progress_cb, cancel_fn, n_workers, executor,
+                              batch_size=batch_size)
     elif method == 'tpe':
         out = tpe_search(space, eval_fn, budget,
                          kwargs.get('n_initial'), kwargs.get('gamma', 0.25),
-                         progress_cb, cancel_fn, n_workers, executor)
+                         progress_cb, cancel_fn, n_workers, executor,
+                         batch_size=batch_size)
     elif method == 'cmaes':
         out = cmaes_search(space, eval_fn, budget,
                            kwargs.get('population_size'), kwargs.get('sigma0', 0.3),
-                           progress_cb, cancel_fn, n_workers, executor)
+                           progress_cb, cancel_fn, n_workers, executor,
+                           batch_size=batch_size)
     elif method == 'sobol':
         out = sobol_local_search(space, eval_fn, budget,
                                  kwargs.get('n_sobol'), kwargs.get('n_local_starts', 5),
-                                 progress_cb, cancel_fn, n_workers, executor)
+                                 progress_cb, cancel_fn, n_workers, executor,
+                                 batch_size=batch_size)
     else:
         raise ValueError(f"Unknown method: {method}")
 

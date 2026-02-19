@@ -116,6 +116,9 @@ def simulate_qualification(
     
     target_balance = params.starting_balance + params.profit_target
     
+    # Record starting balance so chart "Trading Day 0" shows $50k
+    result.balance_history.append(balance)
+    
     for day in range(1, params.max_qualification_days + 1):
         # Sample a random day's PnL
         day_pnl = random.choice(daily_pnl_list)
@@ -199,6 +202,9 @@ def simulate_master_account(
     best_day_profit = 0.0
     
     max_days = params.max_simulation_days or params.master_account_sim_length_days
+    
+    # Record starting balance so chart day 0 shows starting equity
+    result.balance_history.append(balance)
     
     for day in range(1, max_days + 1):
         # Sample a random day's PnL

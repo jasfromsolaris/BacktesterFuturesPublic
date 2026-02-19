@@ -32,7 +32,7 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host ""
     Write-Host "Your executable is ready:" -ForegroundColor Cyan
     Write-Host "  - Executable: dist\BananaAlgo.exe" -ForegroundColor White
-    Write-Host "  - Package: dist\BananaAlgo_v1.0.zip" -ForegroundColor White
+    Write-Host "  - Package: dist\BananaAlgo_v1.3.0.zip" -ForegroundColor White
     Write-Host ""
     Write-Host "You can now distribute the ZIP file to users!" -ForegroundColor Yellow
 } else {

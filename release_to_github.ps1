@@ -4,10 +4,10 @@
 # One-time: gh auth login. Repo: https://github.com/jasfromsolaris/BacktesterFuturesPublic (releases only; can be empty).
 #
 # Usage:
-#   .\release_to_github.ps1 -Version "v1.0.0"           # Build, package, then create release and upload zip
-#   .\release_to_github.ps1 -Version "v1.0.0" -SkipBuild # Only create release + upload (zip must already exist)
+#   .\release_to_github.ps1 -Version "v1.3.0"           # Build, package, then create release and upload zip
+#   .\release_to_github.ps1 -Version "v1.3.0" -SkipBuild # Only create release + upload (zip must already exist)
 #
-# Version must be the exact tag you want on GitHub (e.g. v1.0.0). Same value is written to VERSION.txt in the
+# Version must be the exact tag you want on GitHub (e.g. v1.3.0). Same value is written to VERSION.txt in the
 # package so the in-app updater can compare and show "Update available" when a newer release exists.
 
 param(
@@ -24,6 +24,18 @@ $zipName = "BananaAlgo_$Version.zip"
 $zipPath = Join-Path "dist" $zipName
 
 if (-not $SkipBuild) {
+    # Try to remove previous build artifacts (avoids "file in use" if nothing has the folder open)
+    foreach ($dir in @("build", "dist")) {
+        $path = Join-Path $scriptDir $dir
+        if (Test-Path $path) {
+            try {
+                Remove-Item -Recurse -Force $path -ErrorAction Stop
+                Write-Host "Cleaned $dir" -ForegroundColor Gray
+            } catch {
+                Write-Host "Note: could not remove $dir (may be in use). If build fails, close Cursor/terminals and retry." -ForegroundColor Yellow
+            }
+        }
+    }
     Write-Host "Building executable..." -ForegroundColor Cyan
     python build_exe.py
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

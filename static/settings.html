@@ -116,6 +116,24 @@
             </div>
           </div>
         </div>
+
+        <!-- Optimizer memory limit: max RAM (optional cap) -->
+        <div class="bg-slate-900 border border-slate-800 p-6">
+          <h2 class="text-xl font-semibold text-slate-100 mb-4">Optimizer memory limit</h2>
+          <p class="text-sm text-slate-400 mb-4">Optional caps so the optimizer doesn’t max out system RAM. Leave blank for defaults. The app will limit cache sizes to stay under this value.</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label for="opt-max-ram-gb" class="block text-sm font-medium text-slate-300 mb-1">Max RAM used (GB)</label>
+              <input type="number" id="opt-max-ram-gb" min="0" step="0.5" placeholder="Default (auto)"
+                class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-blue-500 focus:outline-none">
+              <p class="text-xs text-slate-500 mt-1">Cap system RAM used by the optimizer (e.g. 8). Blank = use app defaults</p>
+            </div>
+          </div>
+          <div class="mt-3 flex items-center gap-2">
+            <button type="button" id="opt-limits-reset" class="px-3 py-1.5 text-sm bg-slate-700 hover:bg-slate-600 text-slate-200 rounded transition-colors">Reset to defaults</button>
+            <span id="opt-limits-saved" class="text-xs text-slate-500 hidden">Saved</span>
+          </div>
+        </div>
         
         <!-- System Information Section -->
         <div class="bg-slate-900 border border-slate-800 p-6">
@@ -711,7 +729,59 @@
       });
 
       initThemeSelector();
+      initOptimizerLimits();
       initUpdateSection();
+    }
+
+    const OPTIMIZER_LIMITS_KEY = 'bananaalgo-optimizer-limits';
+
+    function getOptimizerLimits() {
+      try {
+        const raw = localStorage.getItem(OPTIMIZER_LIMITS_KEY);
+        if (!raw) return {};
+        return JSON.parse(raw);
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function saveOptimizerLimits(limits) {
+      try {
+        localStorage.setItem(OPTIMIZER_LIMITS_KEY, JSON.stringify(limits));
+        const el = document.getElementById('opt-limits-saved');
+        if (el) {
+          el.classList.remove('hidden');
+          setTimeout(() => el.classList.add('hidden'), 1500);
+        }
+      } catch (e) {
+        console.warn('Failed to save optimizer limits:', e);
+      }
+    }
+
+    function initOptimizerLimits() {
+      const limits = getOptimizerLimits();
+      const ramEl = document.getElementById('opt-max-ram-gb');
+      if (ramEl) ramEl.value = limits.maxRamGb != null ? limits.maxRamGb : '';
+
+      function persist() {
+        const maxRamGb = ramEl && ramEl.value.trim() !== '' ? parseFloat(ramEl.value) : null;
+        saveOptimizerLimits({
+          maxRamGb: maxRamGb != null && !Number.isNaN(maxRamGb) ? maxRamGb : null,
+        });
+      }
+
+      if (ramEl) {
+        ramEl.addEventListener('change', persist);
+        ramEl.addEventListener('blur', persist);
+      }
+
+      const resetBtn = document.getElementById('opt-limits-reset');
+      if (resetBtn) {
+        resetBtn.addEventListener('click', () => {
+          if (ramEl) ramEl.value = '';
+          saveOptimizerLimits({});
+        });
+      }
     }
 
     // ── Saved Backtests Management ──

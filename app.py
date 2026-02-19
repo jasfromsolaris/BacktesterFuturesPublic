@@ -95,7 +95,7 @@ from optimizer import (
 from backtester_numba import (
     bars_to_arrays, indicators_to_arrays,
     params_to_arrays, run_fast_backtest, warmup_kernel,
-    is_gpu_available, get_gpu_info, run_gpu_batch_backtest,
+    is_gpu_available, get_gpu_info,
 )
 
 # ── Import VIX data for optimizer VIX-adaptation ──
@@ -198,26 +198,15 @@ def _sanitize_for_json(obj):
 _DATA_FILE_EXCLUDE = {"requirements.txt", "readme.txt", ".gitignore"}
 
 
-def _data_search_dirs():
-    """Return list of directories to search for data files (in order of precedence)."""
-    if _EXE_DIR:
-        return [BASE_DIR / "data", DATA_DIR, _EXE_DIR]
-    return [DATA_DIR, BASE_DIR]
-
-
 def _discover_data_files():
-    """Find all .txt bar-export candidates in data search dirs. Returns list of Path, sorted by name (first = default)."""
-    seen = set()
+    """Find all .txt bar-export candidates in DATA_DIR only. Returns list of Path, sorted by name (first = default)."""
     out = []
-    for d in _data_search_dirs():
-        if not d.exists():
+    if not DATA_DIR.exists():
+        return out
+    for f in sorted(DATA_DIR.glob("*.txt")):
+        if f.name.lower() in _DATA_FILE_EXCLUDE:
             continue
-        for f in sorted(d.glob("*.txt")):
-            if f.name.lower() in _DATA_FILE_EXCLUDE:
-                continue
-            if f.name not in seen:
-                seen.add(f.name)
-                out.append(f)
+        out.append(f)
     return sorted(out, key=lambda p: p.name)
 
 
@@ -235,11 +224,10 @@ def _load_data_background():
         # Discover any .txt bar export files in data folder(s); use first (sorted by name) as default
         candidates = _discover_data_files()
         if not candidates:
-            search_dirs = _data_search_dirs()
             error_msg = (
                 "CRITICAL ERROR: No data file found.\n\n"
-                "Put one or more bar export .txt files (e.g. NT Bar Export format) in a 'data' folder.\n"
-                f"Searched: {[str(d) for d in search_dirs]}\n\n"
+                "Put one or more bar export .txt files (e.g. NT Bar Export format) in the 'data' folder.\n"
+                f"Folder: {DATA_DIR}\n\n"
                 "Excluded: README.txt, requirements.txt"
             )
             print(error_msg)
@@ -907,11 +895,15 @@ async def delete_saved_backtest(backtest_id: str):
 
 
 # ── Community Presets (Supabase) ─────────────────────────────────────────────
+# Defaults so community tab works for all users (exe, dev, third-party); env can override.
+_SUPABASE_DEFAULT_URL = "https://gvxjvbxrblhmheewweqk.supabase.co"
+_SUPABASE_DEFAULT_ANON_KEY = "sb_publishable_MGAChMAH7l_2zC-XsYHnuA_2lUXgBhO"
+
 
 def _get_supabase_client():
-    """Return Supabase client if configured, else None."""
-    url = os.environ.get("SUPABASE_URL", "").strip()
-    key = os.environ.get("SUPABASE_ANON_KEY", "").strip()
+    """Return Supabase client; uses env vars or built-in defaults so sharing works for all users."""
+    url = (os.environ.get("SUPABASE_URL", "") or _SUPABASE_DEFAULT_URL).strip()
+    key = (os.environ.get("SUPABASE_ANON_KEY", "") or _SUPABASE_DEFAULT_ANON_KEY).strip()
     if not url or not key:
         return None
     try:
@@ -1185,15 +1177,9 @@ def _run_backtest_sync(params_dict: dict, data_file: str = None) -> dict:
     # Load data file if specified, otherwise use global bars
     test_bars = bars
     if data_file:
-        # Try data directory first, then fallback to base directory
         data_path = DATA_DIR / data_file
         if not data_path.exists():
-            if _EXE_DIR:
-                data_path = _EXE_DIR / data_file  # Check next to executable in bundle mode
-            else:
-                data_path = BASE_DIR / data_file  # Check base dir in source mode
-        if not data_path.exists():
-            raise ValueError(f"Data file not found: {data_file}")
+            raise ValueError(f"Data file not found: {data_file}. Expected in: {DATA_DIR}")
         print(f"Loading data from {data_file}...")
         test_bars = load_data(str(data_path))
         if not test_bars:
@@ -1590,6 +1576,14 @@ _opt_cpcv_test = 2
 _opt_cpcv_purge = 0.01
 _opt_cpcv_embargo = 0.01
 
+# Objectives that require Monte Carlo; WFA/CPCV fold metrics don't include these, so use in-sample MC score
+_opt_mc_only_objectives = frozenset({
+    "mc_pass_rate", "mc_avg_days_to_pass", "mc_pct_getting_payout",
+    "mc_avg_first_payout", "mc_total_avg_gross", "mc_total_avg_net",
+    "mc_survival_rate", "mc_drawdown_lock_rate", "mc_blow_rate_inv",
+    "mc_roi", "mc_cost_efficiency",
+})
+
 # Caches (reset per optimization run)
 _opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
 _opt_result_cache = {}       # combo_key → result dict
@@ -1598,9 +1592,15 @@ _opt_result_cache = {}       # combo_key → result dict
 _mc_logged_reasons = set()
 
 # Memory safeguards: cap caches so long runs don't exhaust RAM (e.g. old CPU fallback or huge grids)
-MAX_RESULT_CACHE_SIZE = 30_000   # result dicts hold trades/stats; evict oldest when over (lowered to reduce memory on low-RAM PCs)
-MAX_INDICATOR_CACHE_SIZE = 1_000  # each entry = full indicator arrays over bars; evict oldest when over
+# When running as frozen exe, use smaller caps: exe has higher base memory and users often have less headroom
+_is_frozen_exe = getattr(sys, "frozen", False)
+MAX_RESULT_CACHE_SIZE = 12_000 if _is_frozen_exe else 30_000   # result dicts hold trades/stats; evict oldest when over
+MAX_INDICATOR_CACHE_SIZE = 400 if _is_frozen_exe else 1_000    # each entry = full indicator arrays over bars
 LARGE_RUN_WARNING_THRESHOLD = 50_000  # warn when budget/grid exceeds this
+
+# Per-run limits from Settings (optional). Set at start of each optimize run from request body.
+_opt_run_max_result_cache = None
+_opt_run_max_indicator_cache = None
 
 
 def _get_memory_log_line():
@@ -1645,15 +1645,19 @@ def _get_combo_key(combo_dict):
 
 
 def _trim_result_cache_if_needed():
-    """Evict oldest result cache entries to stay under MAX_RESULT_CACHE_SIZE (memory safeguard)."""
-    while len(_opt_result_cache) > MAX_RESULT_CACHE_SIZE:
+    """Evict oldest result cache entries to stay under limit (Settings or default)."""
+    global _opt_run_max_result_cache
+    limit = _opt_run_max_result_cache if _opt_run_max_result_cache is not None else MAX_RESULT_CACHE_SIZE
+    while len(_opt_result_cache) > limit:
         first_key = next(iter(_opt_result_cache))
         del _opt_result_cache[first_key]
 
 
 def _trim_indicator_cache_if_needed():
-    """Evict oldest indicator cache entries to stay under MAX_INDICATOR_CACHE_SIZE (memory safeguard)."""
-    while len(_opt_indicator_cache) > MAX_INDICATOR_CACHE_SIZE:
+    """Evict oldest indicator cache entries to stay under limit (Settings or default)."""
+    global _opt_run_max_indicator_cache
+    limit = _opt_run_max_indicator_cache if _opt_run_max_indicator_cache is not None else MAX_INDICATOR_CACHE_SIZE
+    while len(_opt_indicator_cache) > limit:
         first_key = next(iter(_opt_indicator_cache))
         del _opt_indicator_cache[first_key]
 
@@ -1666,6 +1670,7 @@ def _optimizer_process_pool_init(init_data):
     global _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_indicator_cache, _opt_result_cache
+    global _opt_run_max_result_cache, _opt_run_max_indicator_cache
     _opt_bar_arrays = init_data.get("bar_arrays")
     _opt_bars = init_data.get("bars")
     _opt_vix_by_date = init_data.get("vix_by_date", {})
@@ -1683,372 +1688,10 @@ def _optimizer_process_pool_init(init_data):
     _opt_cpcv_test = init_data.get("cpcv_test", 2)
     _opt_cpcv_purge = init_data.get("cpcv_purge", 0.01)
     _opt_cpcv_embargo = init_data.get("cpcv_embargo", 0.01)
+    _opt_run_max_result_cache = init_data.get("max_result_cache")
+    _opt_run_max_indicator_cache = init_data.get("max_indicator_cache")
     _opt_indicator_cache.clear()
     _opt_result_cache.clear()
-
-
-def create_gpu_batch_evaluator(space, progress_cb, cancel_fn):
-    """
-    Create a GPU batch evaluator that batches multiple parameter combinations
-    and evaluates them on GPU in parallel.
-    
-    This wrapper intercepts individual evaluate_combo calls, batches them,
-    and processes them on GPU when the batch is full.
-    """
-    from numba import cuda
-    batch = []
-    batch_results = {}
-    batch_lock = threading.Lock()  # protect batch/batch_results when n_workers > 1
-    # Auto-size batch from VRAM: 2GB->2048, 4GB->4096, 8GB+->8192
-    try:
-        gpu_info = get_gpu_info()
-        total_mb = gpu_info.get("total_memory_mb") or 0
-        if total_mb >= 8192:
-            BATCH_SIZE = 8192
-        elif total_mb >= 4096:
-            BATCH_SIZE = 4096
-        elif total_mb >= 2048:
-            BATCH_SIZE = 2048
-        else:
-            BATCH_SIZE = 1024
-    except Exception:
-        BATCH_SIZE = 2048
-    
-    # Process partial batches when we have at least this many (avoids 1-by-1 GPU launches)
-    MIN_PARTIAL_BATCH = min(32, BATCH_SIZE)
-    
-    def gpu_batch_eval(combo_dict):
-        nonlocal batch, batch_results
-        
-        combo_key = _get_combo_key(combo_dict)
-        
-        # Check cache first (no lock needed; cache is read-only for this key)
-        if combo_key in _opt_result_cache:
-            return _opt_result_cache[combo_key]
-        
-        with batch_lock:
-            # Already processed in a previous batch
-            if combo_key in batch_results:
-                return batch_results[combo_key]
-            
-            # Add to batch
-            batch.append((combo_key, combo_dict))
-            
-            # Decide whether to process this batch (hold lock only for this)
-            to_process = None
-            if len(batch) >= BATCH_SIZE or len(batch) >= MIN_PARTIAL_BATCH:
-                to_process = list(batch)
-                batch.clear()
-            elif combo_key not in batch_results:
-                # Partial batch: process now so we can return
-                to_process = list(batch)
-                batch.clear()
-        
-        if to_process:
-            _process_batch_on_gpu(to_process, batch_results, progress_cb, cancel_fn)
-        
-        return batch_results[combo_key]
-    
-    # Cache device arrays (bar + ind) to avoid re-copying each batch
-    gpu_bar_device = [None]  # mutable for closure
-    gpu_ind_device_cache = {}
-
-    def _process_batch_on_gpu(combos, results_dict, progress_cb, cancel_fn):
-        """Process a batch of parameter combinations on GPU."""
-        if not combos or (cancel_fn and cancel_fn()):
-            return
-        
-        # Group by indicator key (same indicators can share computation)
-        ind_groups = {}
-        for combo_key, combo_dict in combos:
-            test_params = dict(_opt_base_params)
-            test_params.update(combo_dict)
-            ind_key = _get_indicator_key(test_params)
-            if ind_key not in ind_groups:
-                ind_groups[ind_key] = []
-            ind_groups[ind_key].append((combo_key, combo_dict))
-        
-        # Process each indicator group
-        for ind_key, group_combos in ind_groups.items():
-            # Get or compute indicators
-            if ind_key in _opt_indicator_cache:
-                ind, ind_arrays = _opt_indicator_cache[ind_key]
-            else:
-                test_params = dict(_opt_base_params)
-                test_params.update(group_combos[0][1])
-                sp = StrategyParams(**test_params)
-                ind = compute_indicators(_opt_bars, sp)
-                ind_arrays = indicators_to_arrays(ind)
-                _opt_indicator_cache[ind_key] = (ind, ind_arrays)
-                _trim_indicator_cache_if_needed()
-            
-            # Keep bar/ind resident on GPU (copy once, reuse)
-            if gpu_bar_device[0] is None:
-                bar_arr = _opt_bar_arrays
-                gpu_bar_device[0] = {
-                    'open': cuda.to_device(bar_arr['open']), 'high': cuda.to_device(bar_arr['high']),
-                    'low': cuda.to_device(bar_arr['low']), 'close': cuda.to_device(bar_arr['close']),
-                    'volume': cuda.to_device(bar_arr['volume']), 'hour': cuda.to_device(bar_arr['hour']),
-                    'minute': cuda.to_device(bar_arr['minute']), 'second': cuda.to_device(bar_arr['second']),
-                    'date_int': cuda.to_device(bar_arr['date_int']), 'session_id': cuda.to_device(bar_arr['session_id']),
-                    'epoch': cuda.to_device(bar_arr['epoch']),
-                }
-            if ind_key not in gpu_ind_device_cache:
-                gpu_ind_device_cache[ind_key] = {
-                    'fast_ema': cuda.to_device(ind_arrays['fast_ema']), 'slow_ema': cuda.to_device(ind_arrays['slow_ema']),
-                    'range_ema': cuda.to_device(ind_arrays['range_ema']), 'atr': cuda.to_device(ind_arrays['atr']),
-                    'atr_smooth': cuda.to_device(ind_arrays['atr_smooth']), 'adx': cuda.to_device(ind_arrays['adx']),
-                    'adx_smooth': cuda.to_device(ind_arrays['adx_smooth']), 'rsi': cuda.to_device(ind_arrays['rsi']),
-                }
-            d_bar = gpu_bar_device[0]
-            d_ind = gpu_ind_device_cache[ind_key]
-            
-            # Convert combos to parameter arrays
-            int_params_list = []
-            float_params_list = []
-            bool_params_list = []
-            combo_keys_list = []
-            min_bars_list = []
-            
-            for combo_key, combo_dict in group_combos:
-                test_params = dict(_opt_base_params)
-                test_params.update(combo_dict)
-                sp = StrategyParams(**test_params)
-                int_p, float_p, bool_p = params_to_arrays(sp)
-                int_params_list.append(int_p)
-                float_params_list.append(float_p)
-                bool_params_list.append(bool_p)
-                combo_keys_list.append(combo_key)
-                
-                lookbacks = [sp.FastEMAPeriod, sp.SlowEMAPeriod, sp.ATRPeriod,
-                           sp.ATRSmoothPeriod, sp.RangeEMAPeriod, sp.ADXPeriod,
-                           sp.ADXSmoothPeriod, 5]
-                min_bars_list.append(max(lookbacks) + 10)
-            
-            # Convert to numpy arrays
-            n_evals = len(int_params_list)
-            int_batch_arr = np.array(int_params_list)
-            float_batch_arr = np.array(float_params_list)
-            bool_batch_arr = np.array(bool_params_list)
-            min_bars_val = max(min_bars_list)
-            
-            # Run GPU batch backtest (bar/ind already on device)
-            try:
-                gpu_results = run_gpu_batch_backtest(
-                    _opt_bar_arrays, ind_arrays,
-                    int_batch_arr, float_batch_arr, bool_batch_arr,
-                    min_bars_val, d_bar_arrays=d_bar, d_ind_arrays=d_ind
-                )
-                
-                # Convert GPU results to evaluate_combo format
-                for i, gpu_result in enumerate(gpu_results):
-                    combo_key = combo_keys_list[i]
-                    # Process result same way as evaluate_combo does
-                    result = _process_gpu_result_to_eval_format(
-                        gpu_result, group_combos[i][1]
-                    )
-                    results_dict[combo_key] = result
-                    _opt_result_cache[combo_key] = result
-                _trim_result_cache_if_needed()
-                    
-            except Exception as e:
-                # Fallback to CPU for this batch
-                err_str = str(e)
-                print(f"GPU batch failed, using CPU: {e}")
-                if "nvvm" in err_str.lower() or "dynlib" in err_str.lower() or "dll" in err_str.lower():
-                    print("  → For GPU support: install NVIDIA CUDA Toolkit (https://developer.nvidia.com/cuda-downloads).")
-                    if getattr(sys, "frozen", False):
-                        print("  → If using the .exe: add CUDA's 'bin' folder to your PATH, or set CUDA_PATH to the CUDA install (e.g. C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v12.6). Restart the app.")
-                    else:
-                        print("  → Ensure CUDA is on PATH. The app will continue on CPU.")
-                for combo_key, combo_dict in group_combos:
-                    result = evaluate_combo(combo_dict)
-                    results_dict[combo_key] = result
-        
-        # Update progress
-        if progress_cb:
-            progress_cb(len(results_dict), len(results_dict))
-    
-    # Flush remaining batch when done (in chunks to avoid one huge GPU batch that can hang)
-    def flush_batch():
-        while True:
-            with batch_lock:
-                if not batch:
-                    break
-                chunk = batch[:BATCH_SIZE]
-                del batch[:BATCH_SIZE]
-            _process_batch_on_gpu(chunk, batch_results, progress_cb, cancel_fn)
-    
-    # Store flush function for later call
-    gpu_batch_eval.flush = flush_batch
-    
-    return gpu_batch_eval
-
-
-def _process_gpu_result_to_eval_format(gpu_result, combo_dict):
-    """Convert GPU batch result to evaluate_combo format."""
-    stats = gpu_result.get("stats", {})
-    bt_pnl = stats.get("total_pnl", 0)
-    bt_trades = stats.get("total_trades", 0)
-    
-    metrics = {
-        "profit_factor": stats.get("profit_factor", 0),
-        "total_pnl": bt_pnl,
-        "win_rate": stats.get("win_rate", 0),
-        "max_drawdown": stats.get("max_drawdown", 0),
-        "avg_win": stats.get("avg_win", 0),
-        "avg_loss": stats.get("avg_loss", 0),
-        "total_trades": bt_trades,
-        "avg_trade": bt_pnl / bt_trades if bt_trades > 0 else 0,
-        "max_win_streak": stats.get("max_win_streak", 0),
-        "max_loss_streak": stats.get("max_loss_streak", 0),
-    }
-    
-    # Sharpe / Sortino / Calmar
-    trade_pnls = [t["pnl"] for t in gpu_result.get("trades", [])]
-    if len(trade_pnls) > 1:
-        mean_pnl = _stat.mean(trade_pnls)
-        std_pnl = _stat.stdev(trade_pnls)
-        metrics["sharpe"] = (mean_pnl / std_pnl * (252 ** 0.5)) if std_pnl > 0 else 0
-        down = [p for p in trade_pnls if p < 0]
-        d_std = _stat.stdev(down) if len(down) > 1 else 1
-        metrics["sortino"] = (mean_pnl / d_std * (252 ** 0.5)) if d_std > 0 else 0
-        md = stats.get("max_drawdown", 0)
-        metrics["calmar"] = bt_pnl / md if md > 0 else 0
-    else:
-        metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
-    
-    # MC simulation (if needed) - use fast Numba path when available
-    global _mc_logged_reasons
-    if _opt_needs_mc and bt_trades > 0:
-        daily_pnl = _aggregate_trades_json_to_daily_pnl(gpu_result.get("trades", []))
-        if not daily_pnl:
-            if "daily_pnl_empty_gpu" not in _mc_logged_reasons:
-                _mc_logged_reasons.add("daily_pnl_empty_gpu")
-                print("[OPTIMIZER MC] GPU: MC skipped — daily_pnl empty (trades missing exit_time or pnl?)")
-        else:
-            from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
-            mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            if mc_r is None:
-                mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
-            if mc_r is None:
-                if "mc_r_none_gpu" not in _mc_logged_reasons:
-                    _mc_logged_reasons.add("mc_r_none_gpu")
-                    print("[OPTIMIZER MC] GPU: MC failed — run_monte_carlo returned None (Numba unavailable or error)")
-            else:
-                q, p, m = mc_r.qualification, mc_r.payouts, mc_r.master_survival
-                metrics.update({
-                    "mc_pass_rate": q.get("pass_rate", 0),
-                    "mc_avg_days_to_pass": q.get("avg_days_to_pass", 0),
-                    "mc_pct_getting_payout": p.get("pct_accounts_with_1_payouts", 0),
-                    "mc_avg_first_payout": p.get("avg_amount_1_payout", 0),
-                    "mc_total_avg_gross": p.get("total_avg_gross_payouts", 0),
-                    "mc_total_avg_net": p.get("total_avg_net_to_trader", 0),
-                    "mc_survival_rate": m.get("survival_rate", 0),
-                    "mc_drawdown_lock_rate": m.get("drawdown_lock_rate", 0),
-                    "mc_blow_rate_inv": 100.0 - m.get("blow_rate_without_payout", 0),
-                    "mc_roi": p.get("first_payout_roi", 0),
-                    "mc_cost_efficiency": p.get("cost_to_first_payout", 9999),
-                })
-    elif _opt_needs_mc and bt_trades == 0:
-        if "0_trades_gpu" not in _mc_logged_reasons:
-            _mc_logged_reasons.add("0_trades_gpu")
-            print("[OPTIMIZER MC] GPU: MC skipped — 0 trades (need at least 1 trade for Monte Carlo)")
-    if _opt_needs_mc and "mc_pass_rate" not in metrics:
-        metrics.update({k: 0.0 for k in CUSTOM_FORMULA_DEFAULT_NAMESPACE if k.startswith("mc_")})
-    
-    # Compute score (reuse logic from evaluate_combo)
-    objective = _opt_objective
-    direction = _opt_direction
-    custom_formula = _opt_custom_formula
-    validation = _opt_validation
-    
-    def _compute_in_sample_score(m):
-        if objective == "custom" and custom_formula:
-            try:
-                ns = {"__builtins__": {}, "math": math, "min": min, "max": max, "abs": abs}
-                ns.update(CUSTOM_FORMULA_DEFAULT_NAMESPACE)
-                ns.update(m)
-                return float(eval(custom_formula, ns))
-            except Exception:
-                return float('-inf') if direction == 'maximize' else float('inf')
-        elif objective == "max_drawdown_inv":
-            return m.get("max_drawdown", 0)
-        elif objective == "mc_blow_rate_inv":
-            return m.get("mc_survival_rate", 0) if _opt_needs_mc else 0
-        else:
-            score_val = m.get(objective, None)
-            if score_val is None:
-                # Objective key not found in metrics - this shouldn't happen
-                # Return 0 as fallback, but this indicates a bug
-                print(f"[WARNING] Objective '{objective}' not found in metrics. Available keys: {list(m.keys())}")
-                return 0
-            return score_val
-    
-    trade_list = gpu_result.get("trades", [])
-    val_info = {}
-    
-    if validation == "wfa" and len(trade_list) >= _opt_wfa_splits * 2:
-        from optimizer import walk_forward_score
-        score_key = objective
-        if objective == "max_drawdown_inv":
-            score_key = "max_drawdown"
-        elif objective == "mc_blow_rate_inv":
-            score_key = "mc_survival_rate"
-        wfa_result = walk_forward_score(
-            trade_list, n_splits=_opt_wfa_splits,
-            anchored=_opt_wfa_anchored, score_key=score_key,
-        )
-        if objective == "custom" and custom_formula:
-            from optimizer import compute_fold_metrics
-            fold_scores = []
-            for detail in wfa_result.get("fold_details", []):
-                fold_idx = detail["fold"] - 1
-                sorted_t = sorted(trade_list, key=lambda t: t.get("exit_time", ""))
-                gs = len(sorted_t) // _opt_wfa_splits
-                start_i = fold_idx * gs
-                end_i = (fold_idx + 1) * gs if fold_idx < _opt_wfa_splits - 1 else len(sorted_t)
-                oos_trades = sorted_t[start_i:end_i]
-                oos_m = compute_fold_metrics(oos_trades)
-                fold_scores.append(_compute_in_sample_score(oos_m))
-            score = sum(fold_scores) / len(fold_scores) if fold_scores else 0
-        else:
-            score = wfa_result["oos_score"]
-        val_info = {
-            "validation": "wfa",
-            "fold_scores": wfa_result["fold_scores"],
-            "fold_details": wfa_result["fold_details"],
-        }
-    elif validation == "cpcv" and len(trade_list) >= _opt_cpcv_groups * 2:
-        from optimizer import cpcv_score
-        score_key = objective
-        if objective == "max_drawdown_inv":
-            score_key = "max_drawdown"
-        elif objective == "mc_blow_rate_inv":
-            score_key = "mc_survival_rate"
-        cpcv_result = cpcv_score(
-            trade_list, n_groups=_opt_cpcv_groups,
-            n_test_groups=_opt_cpcv_test,
-            purge_pct=_opt_cpcv_purge, embargo_pct=_opt_cpcv_embargo,
-            score_key=score_key,
-        )
-        score = cpcv_result["oos_score"]
-        val_info = {
-            "validation": "cpcv",
-            "n_paths": cpcv_result["n_paths"],
-            "fold_scores": cpcv_result["fold_scores"],
-        }
-    else:
-        score = _compute_in_sample_score(metrics)
-    
-    final_result = {
-        "score": round(score, 4) if isinstance(score, (float, int)) else score,
-        "pnl": round(bt_pnl, 2),
-        "trades": bt_trades,
-        "metrics": {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()},
-        **val_info,
-    }
-    return final_result
 
 
 def evaluate_combo(combo_dict):
@@ -2092,14 +1735,8 @@ def evaluate_combo(combo_dict):
                      sp.ADXSmoothPeriod, 5]
         min_bars = max(lookbacks) + 10
 
-        # ── Build bar_vix for VIX filter (when UseVIXFilter) ──
-        # Use pre-computed array for performance (no per-evaluation overhead)
+        # VIX filter removed; VIX data kept for analysis only (e.g. VIX Relationship Analysis)
         bar_vix = None
-        if sp.UseVIXFilter:
-            if _opt_vix_array is not None:
-                bar_vix = _opt_vix_array  # Reuse pre-computed array
-            else:
-                bar_vix = np.full(len(_opt_bar_arrays["open"]), np.nan, dtype=np.float64)
 
         # ── Run Numba kernel (VWAP computed inline) ──
         result = run_fast_backtest(
@@ -2158,6 +1795,7 @@ def evaluate_combo(combo_dict):
         metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
 
     # MC simulation (if needed) - use fast Numba path when available
+    mc_ran = False
     global _mc_logged_reasons
     if _opt_needs_mc and bt_trades > 0:
         daily_pnl = _aggregate_trades_json_to_daily_pnl(result.get("trades", []))
@@ -2175,12 +1813,18 @@ def evaluate_combo(combo_dict):
                     _mc_logged_reasons.add("mc_r_none_cpu")
                     print("[OPTIMIZER MC] CPU: MC failed — run_monte_carlo returned None (Numba unavailable or error)")
             else:
+                mc_ran = True
                 q = mc_r.qualification
                 p = mc_r.payouts
                 m = mc_r.master_survival
-                metrics["mc_pass_rate"]         = q.get("pass_rate", 0)
-                metrics["mc_avg_days_to_pass"]  = q.get("avg_days_to_pass", 0)
+                metrics["mc_pass_rate"]         = float(q.get("pass_rate", 0) or 0)
+                metrics["mc_avg_days_to_pass"]  = float(q.get("avg_days_to_pass", 0) or 0)
                 metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
+                # Debug: one-time log when mc_pass_rate is 0 to inspect raw MC result
+                if _opt_objective == "mc_pass_rate" and (metrics["mc_pass_rate"] == 0 or metrics["mc_pass_rate"] == 0.0):
+                    if "mc_pass_rate_debug" not in _mc_logged_reasons:
+                        _mc_logged_reasons.add("mc_pass_rate_debug")
+                        print(f"[OPTIMIZER MC DEBUG] CPU: qualification keys={list(q.keys())!r}, q['pass_rate']={q.get('pass_rate')!r} (type={type(q.get('pass_rate')).__name__})")
                 metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
                 metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
                 metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
@@ -2237,7 +1881,14 @@ def evaluate_combo(combo_dict):
     trade_list = result.get("trades", [])
     val_info = {}
 
-    if validation == "wfa" and len(trade_list) >= _opt_wfa_splits * 2:
+    # WFA/CPCV use compute_fold_metrics which has no MC metrics; for MC objectives use in-sample score
+    use_mc_in_sample = validation in ("wfa", "cpcv") and (
+        objective in _opt_mc_only_objectives or (objective == "custom" and _opt_needs_mc)
+    )
+
+    if use_mc_in_sample:
+        score = _compute_in_sample_score(metrics)
+    elif validation == "wfa" and len(trade_list) >= _opt_wfa_splits * 2:
         score_key = _resolve_score_key()
         wfa_result = walk_forward_score(
             trade_list, n_splits=_opt_wfa_splits,
@@ -2280,11 +1931,19 @@ def evaluate_combo(combo_dict):
     else:
         score = _compute_in_sample_score(metrics)
 
+    # Debug: one-time log when Eval Pass Rate objective yields 0 despite MC running (CPU path)
+    if _opt_objective == "mc_pass_rate" and mc_ran and (score == 0 or score == 0.0):
+        if "mc_pass_rate_score_debug" not in _mc_logged_reasons:
+            _mc_logged_reasons.add("mc_pass_rate_score_debug")
+            pr = metrics.get("mc_pass_rate")
+            print(f"[OPTIMIZER MC DEBUG] CPU path: score={score!r}, metrics['mc_pass_rate']={pr!r} (type={type(pr).__name__})")
+
     final_result = {
         "score": round(score, 4) if isinstance(score, (float, int)) else score,
         "pnl": round(bt_pnl, 2),
         "trades": bt_trades,
         "metrics": {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()},
+        "mc_ran": mc_ran if _opt_needs_mc else False,
         **val_info,
     }
     _opt_result_cache[combo_key] = final_result
@@ -2617,6 +2276,9 @@ async def api_optimize(request: Request):
         opt_params  = body.get("params", [])
         base_params = body.get("baseParams", {})
         data_file   = body.get("DataFile", None)  # Optional data file override
+        # Optional session filter: only keep bars in [session_start_hour, session_end_hour) (data timezone, e.g. CT)
+        session_start_hour = body.get("sessionStartHour")  # int or None
+        session_end_hour   = body.get("sessionEndHour")    # int or None
 
         # Validation parameters
         validation   = body.get("validation", "none")       # "none" | "wfa" | "cpcv"
@@ -2627,13 +2289,25 @@ async def api_optimize(request: Request):
         cpcv_test    = val_params.get("n_test_groups", 2)
         cpcv_purge   = val_params.get("purge_pct", 1.0) / 100.0   # UI sends %, we need fraction
         cpcv_embargo  = val_params.get("embargo_pct", 1.0) / 100.0
-        gpu_mode    = body.get("gpuMode", False)
-        
-        # Initialize use_gpu early to avoid UnboundLocalError
-        use_gpu = False
+        # Optional memory limit from Settings: max RAM (GB). We convert to cache caps.
+        max_ram_gb = body.get("maxRamGb")  # float or None
 
         if not opt_params:
             return JSONResponse(status_code=400, content={"error": "No parameters to optimize."})
+
+        # Apply optional memory limit from Settings (convert GB to result/indicator cache caps)
+        global _opt_run_max_result_cache, _opt_run_max_indicator_cache
+        _opt_run_max_result_cache = None
+        _opt_run_max_indicator_cache = None
+        try:
+            if max_ram_gb is not None:
+                r = float(max_ram_gb)
+                if r > 0:
+                    # Heuristic: ~60% of RAM budget for result cache (~200 KB/entry), ~40% for indicator cache (~8 MB/entry)
+                    _opt_run_max_result_cache = min(MAX_RESULT_CACHE_SIZE, max(1000, int(r * 0.6 * 1024 / 0.2)))
+                    _opt_run_max_indicator_cache = min(MAX_INDICATOR_CACHE_SIZE, max(50, int(r * 0.4 * 1024 / 8)))
+        except (TypeError, ValueError):
+            pass
 
         def on_progress(done, total):
             optimizer_progress["evals_done"]  = done
@@ -2659,6 +2333,37 @@ async def api_optimize(request: Request):
 
         def is_cancelled():
             return optimizer_cancel_flag
+
+        def make_logging_eval_fn(inner_fn, total, log_fn, needs_mc):
+            """Wrap eval_fn to log each trial: run index, score, trades, MC ran. Handles batch (list) calls."""
+            counter = [0]  # mutable for closure
+            lock = threading.Lock()
+
+            def logging_fn(combo_or_combos):
+                result_or_list = inner_fn(combo_or_combos)
+                if isinstance(combo_or_combos, list):
+                    with lock:
+                        counter[0] += len(result_or_list)
+                        n = counter[0]
+                        log_fn(f"  Batch: {n}/{total} evals completed", "info")
+                    return result_or_list
+                result = result_or_list
+                with lock:
+                    counter[0] += 1
+                    n = counter[0]
+                    score = result.get("score", 0)
+                    trades = result.get("trades", 0)
+                    mc_ran = result.get("mc_ran", False)
+                    if needs_mc:
+                        mc_str = "MC=yes" if mc_ran else "MC=no"
+                    else:
+                        mc_str = "MC=n/a"
+                    log_fn(f"  Trial {n}/{total}  score={score}  trades={trades}  {mc_str}", "info")
+                return result
+
+            if hasattr(inner_fn, "flush"):
+                logging_fn.flush = inner_fn.flush
+            return logging_fn
 
         # Update method in progress now that we know it
         optimizer_progress["method"] = method
@@ -2735,28 +2440,26 @@ async def api_optimize(request: Request):
         opt_bar_arrays_local = bar_arrays
         if data_file:
             add_log(f"Custom data file requested: {data_file}", "info")
-            # Try data directory first, then fallback to executable/base directory
-            data_path = DATA_DIR / data_file
-            if not data_path.exists():
-                if _EXE_DIR:
-                    add_log(f"  Not found in data/ directory, trying executable directory...", "info")
-                    data_path = _EXE_DIR / data_file
-                else:
-                    add_log(f"  Not found in data/ directory, trying base directory...", "info")
-                    data_path = BASE_DIR / data_file
-            if not data_path.exists():
-                add_log(f"ERROR: Data file not found: {data_file}", "error")
-                return JSONResponse(status_code=400, content={"error": f"Data file not found: {data_file}"})
-            add_log(f"  Found at: {data_path}", "info")
-            add_log(f"  Loading data file...", "info")
-            opt_bars = load_data(str(data_path))
-            if not opt_bars:
-                add_log(f"ERROR: Failed to load data from {data_file}", "error")
-                return JSONResponse(status_code=400, content={"error": f"Failed to load data from {data_file}"})
-            add_log(f"  Loaded {len(opt_bars):,} bars from {data_file}", "success")
-            add_log(f"  Converting to arrays for optimizer...", "info")
-            opt_bar_arrays_local = bars_to_arrays(opt_bars)
-            add_log(f"  Data arrays prepared", "success")
+            # Reuse startup-loaded data if it's the same file (avoids loading and converting again)
+            if _loaded_data_file == data_file and data_ready and bars is not None and bar_arrays is not None:
+                opt_bars = bars
+                opt_bar_arrays_local = bar_arrays
+                add_log(f"  Using already-loaded data: {data_file} ({len(opt_bars):,} bars)", "success")
+            else:
+                data_path = DATA_DIR / data_file
+                if not data_path.exists():
+                    add_log(f"ERROR: Data file not found: {data_file}. Expected in: {DATA_DIR}", "error")
+                    return JSONResponse(status_code=400, content={"error": f"Data file not found: {data_file}. Expected in: {DATA_DIR}"})
+                add_log(f"  Found at: {data_path}", "info")
+                add_log(f"  Loading data file...", "info")
+                opt_bars = load_data(str(data_path))
+                if not opt_bars:
+                    add_log(f"ERROR: Failed to load data from {data_file}", "error")
+                    return JSONResponse(status_code=400, content={"error": f"Failed to load data from {data_file}"})
+                add_log(f"  Loaded {len(opt_bars):,} bars from {data_file}", "success")
+                add_log(f"  Converting to arrays for optimizer...", "info")
+                opt_bar_arrays_local = bars_to_arrays(opt_bars)
+                add_log(f"  Data arrays prepared", "success")
         else:
             if opt_bars is None:
                 add_log("ERROR: No data loaded and no data file specified", "error")
@@ -2766,6 +2469,25 @@ async def api_optimize(request: Request):
                 add_log("  Converting to arrays...", "info")
                 opt_bar_arrays_local = bars_to_arrays(opt_bars)
                 add_log("  Data arrays prepared", "success")
+
+        # ── Optional session filter: user supplies EST; data is CT → convert EST to CT and keep bars in that range ──
+        if session_start_hour is not None and session_end_hour is not None:
+            try:
+                start_est = int(session_start_hour)
+                end_est   = int(session_end_hour)
+                if 0 <= start_est <= 23 and 0 <= end_est <= 23 and start_est != end_est:
+                    # EST is 1 hour ahead of CT (e.g. 9:30 EST = 8:30 CT)
+                    start_h = (start_est - 1) % 24
+                    end_h   = (end_est - 1) % 24
+                    n_before = len(opt_bars)
+                    if start_h < end_h:
+                        opt_bars = [b for b in opt_bars if start_h <= b.dt.hour < end_h]
+                    else:
+                        opt_bars = [b for b in opt_bars if b.dt.hour >= start_h or b.dt.hour < end_h]
+                    opt_bar_arrays_local = bars_to_arrays(opt_bars)
+                    add_log(f"Session filter: {start_est}:00–{end_est}:00 EST (→ {start_h}–{end_h} CT in data) → {len(opt_bars):,} bars (was {n_before:,})", "success")
+            except (TypeError, ValueError):
+                pass
 
         # ── Load VIX data for date range (used for VIX analysis + optional VIX filter in backtest) ──
         vix_by_date = {}
@@ -2850,56 +2572,29 @@ async def api_optimize(request: Request):
         # ── Run optimizer ──
         maximize = (direction == "maximize")
         
-        # GPU mode: use GPU batch processing if available
-        if gpu_mode:
-            add_log("GPU mode requested - checking GPU availability...", "info")
-            try:
-                gpu_info = get_gpu_info()
-                add_log(f"  GPU Info: {gpu_info.get('name', 'Unknown')}", "info")
-                use_gpu = is_gpu_available()
-                if use_gpu:
-                    total_mb = gpu_info.get("total_memory_mb", 0)
-                    add_log(f"  GPU detected: {gpu_info.get('name', 'Unknown')} ({total_mb} MB VRAM)", "success")
-                else:
-                    add_log("  GPU not available, falling back to CPU", "info")
-                    use_gpu = False
-            except Exception as e:
-                add_log(f"  GPU check failed: {e}", "warning")
-                use_gpu = False
-        else:
-            add_log("GPU mode not requested - using CPU", "info")
-            use_gpu = False
+        # Optimization runs on CPU only (GPU-based optimization removed)
+        n_cpu = os.cpu_count() or 1
+        n_opt_workers = max(1, n_cpu - 1)
+        add_log(f"CPU mode: {n_cpu} CPU cores detected, using {n_opt_workers} worker thread(s)", "info")
+        eval_fn = evaluate_combo
         
         add_log(f"Preparing to start {method.upper()} optimization with budget of {budget:,} evaluations", "info")
+        if getattr(sys, "frozen", False):
+            add_log("Installed app (exe): using reduced cache limits to avoid high memory use.", "info")
+        if _opt_run_max_result_cache is not None or _opt_run_max_indicator_cache is not None:
+            add_log(f"Using Settings limit: max RAM → result cache ≤{_opt_run_max_result_cache or 0:,}, indicator cache ≤{_opt_run_max_indicator_cache or 0:,}", "info")
         if budget > LARGE_RUN_WARNING_THRESHOLD:
             add_log(f"Large run ({budget:,} evals): caches are capped to limit memory use. If the app slows down, reduce budget or grid size.", "warning")
-        if use_gpu:
-            # Use several workers so eval_fn is called in parallel and GPU batch fills quickly.
-            # Applies to all optimization types: grid, random, Bayesian, TPE, CMA-ES, Sobol.
-            n_opt_workers = min(8, (os.cpu_count() or 1))
-            add_log(f"GPU acceleration enabled - batch processing with {n_opt_workers} worker(s) (all methods: grid, random, Bayesian, TPE, CMA-ES, Sobol)", "success")
-            # Create GPU batch evaluator wrapper (used by every method's eval_fn calls)
-            add_log("Setting up GPU batch evaluator wrapper...", "info")
-            try:
-                eval_fn = create_gpu_batch_evaluator(space, on_progress, is_cancelled)
-                add_log("GPU batch evaluator wrapper created successfully", "success")
-            except Exception as e:
-                add_log(f"ERROR creating GPU batch evaluator: {e}", "error")
-                add_log("Falling back to CPU evaluation", "warning")
-                use_gpu = False
-                n_cpu = os.cpu_count() or 1
-                n_opt_workers = max(1, n_cpu - 1)
-                eval_fn = evaluate_combo
-        else:
-            # CPU mode: use all available CPU cores (leave 1 for the main thread)
-            n_cpu = os.cpu_count() or 1
-            n_opt_workers = max(1, n_cpu - 1)
-            add_log(f"CPU mode: {n_cpu} CPU cores detected, using {n_opt_workers} worker thread(s)", "info")
-            eval_fn = evaluate_combo
-
-        # Capture use_gpu in closure for _run function
-        use_gpu_flag = use_gpu
-        eval_fn_ref = eval_fn
+        
+        use_processes = (
+            n_opt_workers > 1
+            and os.environ.get("USE_PROCESS_POOL", "").lower() in ("1", "true", "yes")
+        )
+        eval_fn_ref = (
+            eval_fn
+            if use_processes
+            else make_logging_eval_fn(eval_fn, budget, add_log, needs_mc)
+        )
 
         def _run():
             add_log("=" * 50, "info")
@@ -2908,8 +2603,7 @@ async def api_optimize(request: Request):
             add_log(f"Background thread started at {datetime.now().strftime('%H:%M:%S')}", "info")
             executor = None
             use_processes = (
-                not use_gpu_flag
-                and n_opt_workers > 1
+                n_opt_workers > 1
                 and os.environ.get("USE_PROCESS_POOL", "").lower() in ("1", "true", "yes")
             )
             add_log(f"Execution mode: {'ProcessPool' if use_processes else 'ThreadPool' if n_opt_workers > 1 else 'Single-threaded'}", "info")
@@ -2933,8 +2627,11 @@ async def api_optimize(request: Request):
                         "cpcv_test": cpcv_test,
                         "cpcv_purge": cpcv_purge,
                         "cpcv_embargo": cpcv_embargo,
+                        "max_result_cache": _opt_run_max_result_cache,
+                        "max_indicator_cache": _opt_run_max_indicator_cache,
                     }
                     add_log(f"Initializing ProcessPoolExecutor with {n_opt_workers} worker processes...", "info")
+                    add_log("  (Per-trial logs are not shown in ProcessPool mode; use ThreadPool or single-threaded for detailed logs.)", "info")
                     add_log("  This may take a few seconds to spawn processes...", "info")
                     try:
                         with ProcessPoolExecutor(
@@ -2955,11 +2652,6 @@ async def api_optimize(request: Request):
                     except Exception as e:
                         add_log(f"  ERROR in ProcessPoolExecutor: {e}", "error")
                         raise
-                    # Flush any remaining GPU batch if using GPU mode
-                    if use_gpu_flag and hasattr(eval_fn_ref, 'flush'):
-                        add_log("Flushing remaining GPU batch...", "info")
-                        eval_fn_ref.flush()
-                        add_log("GPU batch flushed", "success")
                     return results
                 except Exception as e:
                     add_log(f"ProcessPool failed ({e}), falling back to threads", "warning")
@@ -2984,11 +2676,6 @@ async def api_optimize(request: Request):
                 except Exception as e:
                     add_log(f"  ERROR in run_optimization: {e}", "error")
                     raise
-            # Flush any remaining GPU batch if using GPU mode
-            if use_gpu_flag and hasattr(eval_fn_ref, 'flush'):
-                add_log("Flushing remaining GPU batch...", "info")
-                eval_fn_ref.flush()
-                add_log("GPU batch flushed", "success")
             return results
 
         add_log("=" * 50, "info")

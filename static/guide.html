@@ -466,7 +466,7 @@
           <!-- Filters -->
           <section id="filters" class="mb-10 scroll-mt-6">
             <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">Filters (on/off)</h3>
-            <p class="text-slate-400 mb-4">Boolean toggles that add or remove conditions. The full entry logic is: ORB (if required) → range/price conditions → ADX → VWAP → VWAP 2σ → EMA slope → zone → RSI → VIX. Reverse-on-opposite uses the same filters for the opposite direction.</p>
+            <p class="text-slate-400 mb-4">Boolean toggles that add or remove conditions. The full entry logic is: ORB (if required) → range/price conditions → ADX → VWAP → VWAP 2σ → EMA slope → zone → RSI. Reverse-on-opposite uses the same filters for the opposite direction.</p>
 
             <div class="space-y-4">
               <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
@@ -505,22 +505,10 @@
             </div>
           </section>
 
-          <!-- VIX -->
+          <!-- VIX (analysis only) -->
           <section id="vix" class="mb-10 scroll-mt-6">
-            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">VIX Adaptation</h3>
-            <p class="text-slate-400 mb-4">Filter trades by the CBOE Volatility Index. VIX data: place <code class="text-slate-400 bg-slate-800 px-1 rounded">data/VIX.csv</code> (format: date,close) or the Optimizer/backtester will auto-fetch from Yahoo Finance for the date range. VIX is daily; each bar uses the VIX for that bar's date. <strong>If no VIX data exists for a bar, the filter passes</strong> (no blocking).</p>
-
-            <div class="space-y-4">
-              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
-                <h4 class="font-medium text-slate-200 mb-2">Use VIX Filter <span class="text-slate-500 font-normal">(default: false)</span></h4>
-                <p class="text-slate-400 text-sm mb-2">When on: vix_ok = (VIXMin ≤ VIX ≤ VIXMax) for the bar's date. Only when bar has VIX data; otherwise vix_ok = true. Checked for new entries and reverse-on-opposite.</p>
-              </div>
-              <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
-                <h4 class="font-medium text-slate-200 mb-2">VIX Min / VIX Max <span class="text-slate-500 font-normal">(defaults: 0, 999)</span></h4>
-                <p class="text-slate-400 text-sm mb-2">Range [VIXMin, VIXMax] inclusive. 0 = no floor; 999 = no ceiling. Use the Optimizer's <strong>VIX Relationship Analysis</strong> (after a run) to see performance stratified by VIX buckets (e.g. Low 0–15, Med 15–20, High 20+). If your strategy loses in VIX &gt; 25, set VIXMax=25 to avoid those days.</p>
-                <p class="text-slate-500 text-xs"><strong>Typical regimes:</strong> VIX &lt; 12 = complacency, often chop. 12–20 = normal. 20–30 = elevated fear. &gt; 30 = crisis. Strategy-dependent.</p>
-              </div>
-            </div>
+            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">VIX Data (Analysis Only)</h3>
+            <p class="text-slate-400 mb-4">VIX (CBOE Volatility Index) is loaded for <strong>analysis only</strong> — there is no VIX-based trade filter. Place <code class="text-slate-400 bg-slate-800 px-1 rounded">data/VIX.csv</code> (format: date,close) or the Optimizer/backtester will auto-fetch from Yahoo Finance for the date range. In the Optimizer, after a run you can use <strong>VIX Relationship Analysis</strong> to see performance stratified by VIX level (e.g. Low 0–15, Med 15–20, High 20+).</p>
           </section>
 
           <!-- Instrument -->
@@ -557,7 +545,6 @@
               <li><strong>ORB conditions:</strong> If ORB required, must have range_locked and has_broken_out.</li>
               <li><strong>Last Entry:</strong> Bar time ≤ LastEntryHour:LastEntryMinute.</li>
               <li><strong>Delay After Loss:</strong> Enough minutes since last loss.</li>
-              <li><strong>VIX:</strong> If Use VIX Filter, VIX in [VIXMin, VIXMax].</li>
               <li><strong>can_trade:</strong> If ORB required and not AllowTradingInRangeAfterBreak → price &gt; range_high (long) or &lt; range_low (short). Else can_trade = true.</li>
               <li><strong>ADX:</strong> adx_smooth ≥ ADXMinimum (if Use ADX Filter).</li>
               <li><strong>VWAP:</strong> price &gt; VWAP for long (or bypass if Allow Reversal Trades).</li>
@@ -588,7 +575,7 @@
               </div>
               <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
                 <h4 class="font-medium text-slate-200 mb-2">Filters Are Additive</h4>
-                <p class="text-slate-400 text-sm mb-2">Each filter removes trades. Adding ADX + RSI + VIX + VWAP 2σ can over-filter — too few trades. Start with fewer filters, add one at a time. Use Walk-Forward or CPCV in the Optimizer to avoid overfitting.</p>
+                <p class="text-slate-400 text-sm mb-2">Each filter removes trades. Adding ADX + RSI + VWAP 2σ can over-filter — too few trades. Start with fewer filters, add one at a time. Use Walk-Forward or CPCV in the Optimizer to avoid overfitting.</p>
               </div>
               <div class="p-4 bg-slate-800/30 rounded border border-slate-700">
                 <h4 class="font-medium text-slate-200 mb-2">Break-Even + Trailing</h4>

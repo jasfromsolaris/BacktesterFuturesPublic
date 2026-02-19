@@ -18,8 +18,12 @@ def clean_build():
     print("Cleaning previous build...")
     for dir_path in [BUILD_DIR, DIST_DIR]:
         if dir_path.exists():
-            shutil.rmtree(dir_path)
-            print(f"  Removed {dir_path}")
+            try:
+                shutil.rmtree(dir_path)
+                print(f"  Removed {dir_path}")
+            except PermissionError as e:
+                print(f"  Warning: could not remove {dir_path} (in use): {e}")
+                print("  Build will continue; PyInstaller may overwrite files.")
     
     if SPEC_FILE.exists():
         # Keep spec file, just clean build artifacts

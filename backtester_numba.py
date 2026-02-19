@@ -18,7 +18,9 @@ data representation:
 import numpy as np
 import math as _math
 import os
+import warnings
 from numba import njit, types, cuda
+from numba.core.errors import NumbaPerformanceWarning
 from numba.typed import List as NumbaList
 from typing import List, Dict, Optional, Tuple
 from datetime import datetime, timedelta
@@ -422,7 +424,7 @@ def backtest_kernel(
     use_adx_filter = bool_p[B_USE_ADX_FILTER] != 0
     use_rsi_filter = bool_p[B_USE_RSI_FILTER] != 0
     enable_consec_loss_stop = bool_p[B_ENABLE_CONSEC_LOSS_STOP] != 0
-    use_vix_filter = bool_p[B_USE_VIX_FILTER] != 0
+    use_vix_filter = False  # VIX filter removed; VIX data kept for analysis only
     vix_min = float_p[F_VIX_MIN]
     vix_max = float_p[F_VIX_MAX]
     
@@ -3364,8 +3366,11 @@ def run_gpu_batch_backtest(bar_arrays, ind_arrays,
     # Launch kernel
     threads_per_block = 256
     blocks_per_grid = (n_evals + threads_per_block - 1) // threads_per_block
-    
-    backtest_kernel_cuda[blocks_per_grid, threads_per_block](
+    # TPE/Bayesian/CMA-ES/Sobol submit one combo at a time, so n_evals=1 and grid size 1 is expected
+    with warnings.catch_warnings():
+        if n_evals == 1:
+            warnings.simplefilter("ignore", NumbaPerformanceWarning)
+        backtest_kernel_cuda[blocks_per_grid, threads_per_block](
         d_bar_open, d_bar_high, d_bar_low, d_bar_close, d_bar_volume,
         d_bar_hour, d_bar_minute, d_bar_second, d_bar_date_int, d_session_id, d_bar_epoch,
         d_ind_fast_ema, d_ind_slow_ema, d_ind_range_ema,

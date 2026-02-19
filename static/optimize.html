@@ -232,6 +232,17 @@
               <option value="">Loading...</option>
             </select>
           </label>
+          <div class="grid grid-cols-2 gap-3 mt-3">
+            <div>
+              <label for="opt-session-start-hour" class="block text-[11px] text-slate-500 mb-0.5">Session start hour (EST)</label>
+              <input type="number" id="opt-session-start-hour" min="0" max="23" step="1" placeholder="all" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none">
+            </div>
+            <div>
+              <label for="opt-session-end-hour" class="block text-[11px] text-slate-500 mb-0.5">Session end hour (EST, excl.)</label>
+              <input type="number" id="opt-session-end-hour" min="0" max="23" step="1" placeholder="all" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none">
+            </div>
+          </div>
+          <p class="text-[10px] text-slate-600 mt-1">e.g. 8 and 17 = 8:00 AM–5:00 PM EST (converted to CT for your data). Leave blank to use all bars.</p>
         </div>
         
         <div class="bg-slate-900 border border-slate-800 p-6">
@@ -365,13 +376,6 @@
                   <input type="number" id="opt-budget" value="200" min="10" step="10" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
                   <p class="text-[10px] text-slate-600 mt-0.5">Max number of parameter evaluations</p>
                 </div>
-                <div>
-                  <label class="flex items-center justify-between">
-                    <span class="text-sm text-slate-400">GPU Acceleration</span>
-                    <input type="checkbox" id="opt-gpu-mode" class="toggle">
-                  </label>
-                  <p class="text-[10px] text-slate-600 mt-0.5" id="opt-gpu-status">Checking GPU availability...</p>
-                </div>
                 <!-- MC Simulation Settings -->
                 <div id="opt-mc-settings">
                   <label class="block text-[11px] text-slate-500 mb-1">MC Sims per eval (funded objectives)</label>
@@ -483,7 +487,7 @@
             <div id="opt-progress-section" class="hidden bg-slate-900 border border-slate-800 p-4 space-y-4">
               <div>
                 <div class="flex items-center justify-between mb-2">
-                  <span class="text-sm text-slate-300 font-semibold">Optimizing…</span>
+                  <span id="opt-progress-title" class="text-sm text-slate-300 font-semibold">Optimizing…</span>
                   <span id="opt-progress-pct" class="text-sm text-slate-400">0%</span>
                 </div>
                 <div class="w-full bg-slate-800 h-2">
@@ -618,7 +622,6 @@
   <script>
     // ── State ──
     let defaults = {};
-    let gpuInfoCache = null; // Cached GPU info (fetched once)
 
     // ── DOM refs ──
     let $alertModal, $alertTitle, $alertMessage, $alertOkBtn;
@@ -787,68 +790,6 @@
       return params;
     }
 
-    // ── GPU Info (fetched once, cached) ──
-    function updateOptimizerGpuStatus(data) {
-      const statusEl = document.getElementById('opt-gpu-status');
-      if (!statusEl) return;
-      if (data && data.available && data.name) {
-        statusEl.textContent = `✓ ${data.name} (${data.compute_capability || 'N/A'})`;
-        statusEl.className = 'text-[10px] text-emerald-400 mt-0.5';
-      } else {
-        statusEl.textContent = '✗ GPU not available';
-        statusEl.className = 'text-[10px] text-red-400 mt-0.5';
-      }
-    }
-
-    async function fetchGpuInfoOnce() {
-      const cached = getCachedData('gpuInfoCache');
-      if (cached) {
-        gpuInfoCache = cached;
-        updateOptimizerGpuStatus(cached);
-        return cached;
-      }
-      if (gpuInfoCache !== null) return gpuInfoCache;
-      try {
-        const res = await fetch('/api/gpu-check');
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        gpuInfoCache = data;
-        setCachedData('gpuInfoCache', data);
-        updateOptimizerGpuStatus(data);
-        return data;
-      } catch (e) {
-        gpuInfoCache = { available: false, compatible: false, compatibility_reason: `Error: ${e.message}` };
-        setCachedData('gpuInfoCache', gpuInfoCache);
-        updateOptimizerGpuStatus(gpuInfoCache);
-        return gpuInfoCache;
-      }
-    }
-    
-    function updateOptimizerGpuStatus(data) {
-      const statusEl = document.getElementById('opt-gpu-status');
-      const gpuCheckbox = document.getElementById('opt-gpu-mode');
-      if (!statusEl || !gpuCheckbox) return;
-      if (data.available && data.compatible) {
-        let infoText = `${data.device_name || 'NVIDIA GPU'}`;
-        if (data.compute_capability) infoText += ` (Compute ${data.compute_capability[0]}.${data.compute_capability[1]})`;
-        if (data.total_memory_mb) infoText += ` • ${(data.total_memory_mb / 1024).toFixed(1)} GB VRAM`;
-        if (data.cuda_version) infoText += ` • CUDA ${data.cuda_version}`;
-        statusEl.innerHTML = `<span class="text-green-400">✓ ${infoText}</span>`;
-        statusEl.className = 'text-[10px] mt-0.5';
-        gpuCheckbox.disabled = false;
-      } else if (data.available && !data.compatible) {
-        statusEl.innerHTML = `<span class="text-yellow-400">⚠ ${data.device_name || 'NVIDIA GPU'}: ${data.compatibility_reason || 'GPU not compatible'}</span>`;
-        statusEl.className = 'text-[10px] mt-0.5';
-        gpuCheckbox.disabled = true;
-        gpuCheckbox.checked = false;
-      } else {
-        statusEl.innerHTML = `<span class="text-slate-500">✗ ${data.compatibility_reason || 'No CUDA GPU detected'}</span>`;
-        statusEl.className = 'text-[10px] mt-0.5';
-        gpuCheckbox.disabled = true;
-        gpuCheckbox.checked = false;
-      }
-    }
-    
     // ── Cache helpers ──
     function getCachedData(key) {
       try {
@@ -928,9 +869,6 @@
       { name: 'UseRSIFilter',               label: 'RSI Filter',                  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
       { name: 'EnableConsecutiveLossStop',   label: 'Consecutive Loss Stop',       group: 'Filters (on/off)', type: 'bool', default: true,  min: 0, max: 1, step: 1 },
       { name: 'ReverseOnOppositeSignal',     label: 'Reverse On Opposite Signal',  group: 'Filters (on/off)', type: 'bool', default: false, min: 0, max: 1, step: 1 },
-      { name: 'UseVIXFilter',               label: 'VIX Filter',                  group: 'VIX Adaptation', type: 'bool', default: false, min: 0, max: 1, step: 1 },
-      { name: 'VIXMin',                     label: 'VIX Min (trade only when VIX >=)', group: 'VIX Adaptation', type: 'float', default: 0,   min: 0,  max: 50, step: 1 },
-      { name: 'VIXMax',                     label: 'VIX Max (trade only when VIX <=)', group: 'VIX Adaptation', type: 'float', default: 999, min: 10, max: 999, step: 1 },
     ];
 
     // Objectives that auto-set direction
@@ -1030,7 +968,6 @@
 
       const needsMC = MC_OBJECTIVES.has(config.objective);
       const methodLabel = document.getElementById('opt-method').selectedOptions[0].text;
-      const gpuMode = config.gpuMode;
       const mcSims = config.mcSims || 2000; // Default 2000 if not set
       const validation = config.validation || 'none';
       
@@ -1058,42 +995,11 @@
         secPerEval += 0.35 + (nPaths * 0.02); // ~0.35s base + 0.02s per path
       }
       
-      // GPU acceleration can provide significant speedups, especially for batch processing
-      // GPU is most effective for grid search and large batches
-      // MC simulation time scales with number of sims, but GPU provides consistent speedup
-      if (gpuMode) {
-        if (config.method === 'grid') {
-          // Grid search benefits most from GPU batch processing
-          // Base GPU time of 0.2s is for 2000 MC sims, scale proportionally
-          // GPU provides ~5x speedup for MC simulations
-          secPerEval = needsMC ? (0.2 * mcSims / 2000) : 0.08; // ~5x speedup for MC, ~3x for regular
-          // Validation overhead is reduced on GPU but still present
-          // GPU helps with backtest, but validation is still CPU-bound
-          if (validation === 'wfa') {
-            secPerEval += 0.08; // Reduced overhead on GPU
-          } else if (validation === 'cpcv') {
-            secPerEval += 0.3; // Reduced overhead on GPU (validation still CPU-bound)
-          }
-        } else {
-          // Other methods still benefit but less dramatically (smaller batches)
-          // Base GPU time of 0.6s is for 2000 MC sims, scale proportionally
-          // GPU provides ~1.7x speedup for MC simulations in non-grid mode
-          secPerEval = needsMC ? (0.6 * mcSims / 2000) : 0.15; // ~1.7x speedup for MC, ~1.7x for regular
-          // Validation overhead is reduced on GPU but still present
-          if (validation === 'wfa') {
-            secPerEval += 0.1;
-          } else if (validation === 'cpcv') {
-            secPerEval += 0.4; // Less benefit for smaller batches, validation still CPU-bound
-          }
-        }
-      }
-      
       const estMin = Math.ceil(evalCount * secPerEval / 60);
 
-      const gpuStatus = gpuMode ? ' (GPU accelerated)' : '';
       const ok = await showConfirm(
         `Run optimizer?\n\n` +
-        `Method: ${methodLabel}${gpuStatus}\n` +
+        `Method: ${methodLabel}\n` +
         `Evaluations: ~${evalCount.toLocaleString()}\n` +
         `Objective: ${document.getElementById('opt-objective').selectedOptions[0].text}\n` +
         `Direction: ${config.direction}\n` +
@@ -1102,8 +1008,8 @@
       );
       if (!ok) return;
 
-      // Clear previous results from sessionStorage (will be saved again when new results arrive)
-      sessionStorage.removeItem('optimizerResults');
+      // Keep previous results in sessionStorage until this run completes (so they persist if user navigates away)
+      // New results will overwrite when renderOptimizerResults is called.
       
       // Clear any existing progress interval from previous optimization
       if (_optProgressInterval) {
@@ -1163,6 +1069,15 @@
       }, 500);
 
       try {
+        // Apply optional memory limits from Settings (localStorage)
+        try {
+          const raw = localStorage.getItem('bananaalgo-optimizer-limits');
+          if (raw) {
+            const limits = JSON.parse(raw);
+            if (limits.maxRamGb != null) config.maxRamGb = limits.maxRamGb;
+          }
+        } catch (e) {}
+
         const res = await fetch('/api/optimize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1495,7 +1410,6 @@
       const direction = document.getElementById('opt-direction').value;
       const customFormula = objective === 'custom' ? document.getElementById('opt-custom-formula').value : null;
       const mcSims = parseInt(document.getElementById('opt-mc-sims').value) || 2000;
-
       // Validation
       const validation = document.getElementById('opt-validation').value;
       const validationParams = {};
@@ -1537,10 +1451,17 @@
       });
 
       const baseParams = { ...readForm(), ...boolOverrides };
-      const gpuMode = document.getElementById('opt-gpu-mode').checked;
       const dataFile = document.getElementById('opt-data-file-select')?.value || '';
 
-      return { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, gpuMode, DataFile: dataFile };
+      const sessionStartEl = document.getElementById('opt-session-start-hour');
+      const sessionEndEl = document.getElementById('opt-session-end-hour');
+      const sessionStartHour = (sessionStartEl && sessionStartEl.value.trim() !== '') ? parseInt(sessionStartEl.value) : null;
+      const sessionEndHour = (sessionEndEl && sessionEndEl.value.trim() !== '') ? parseInt(sessionEndEl.value) : null;
+      const sessionFilterValid = sessionStartHour != null && !Number.isNaN(sessionStartHour) && sessionEndHour != null && !Number.isNaN(sessionEndHour) && sessionStartHour >= 0 && sessionStartHour <= 23 && sessionEndHour >= 0 && sessionEndHour <= 23 && sessionStartHour !== sessionEndHour;
+
+      const config = { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, DataFile: dataFile };
+      if (sessionFilterValid) { config.sessionStartHour = sessionStartHour; config.sessionEndHour = sessionEndHour; }
+      return config;
     }
 
     // ── Responsive chart resize ──
@@ -1583,7 +1504,7 @@
         'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
         'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
         'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
-        'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit', 'UseVIXFilter', 'VIXMin', 'VIXMax'],
+        'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit'],
         'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
         'Costs': ['TickSize', 'PointValue', 'SlippageTicks', 'CommissionPerContract']
       };
@@ -2030,6 +1951,8 @@
         method: document.getElementById('opt-method').value,
         budget: parseInt(document.getElementById('opt-budget').value) || 200,
         mcSims: parseInt(document.getElementById('opt-mc-sims').value) || 2000,
+        sessionStartHour: (() => { const el = document.getElementById('opt-session-start-hour'); const v = el && el.value.trim() !== '' ? parseInt(el.value) : null; return (v != null && !Number.isNaN(v) && v >= 0 && v <= 23) ? v : null; })(),
+        sessionEndHour: (() => { const el = document.getElementById('opt-session-end-hour'); const v = el && el.value.trim() !== '' ? parseInt(el.value) : null; return (v != null && !Number.isNaN(v) && v >= 0 && v <= 23) ? v : null; })(),
         validation: document.getElementById('opt-validation').value,
         wfa: {
           splits: parseInt(document.getElementById('opt-wfa-splits')?.value) || 5,
@@ -2071,6 +1994,8 @@
       setVal('opt-method', state.method);
       setVal('opt-budget', state.budget);
       setVal('opt-mc-sims', state.mcSims);
+      if (state.sessionStartHour != null) setVal('opt-session-start-hour', state.sessionStartHour);
+      if (state.sessionEndHour != null) setVal('opt-session-end-hour', state.sessionEndHour);
       setVal('opt-validation', state.validation);
       if (state.wfa) {
         setVal('opt-wfa-splits', state.wfa.splits);
@@ -2195,9 +2120,63 @@
       } catch (e) { await showAlert('Error loading settings: ' + e.message); }
     }
 
-    async function checkGPUAvailability() {
-      const data = await fetchGpuInfoOnce();
-      updateOptimizerGpuStatus(data);
+    // If user left the tab and came back, reattach to a run that's still in progress
+    async function attachToRunningOptimizationIfNeeded() {
+      try {
+        const res = await fetch('/api/optimizer-progress');
+        const pg = await res.json();
+        if (pg.status !== 'running') return;
+
+        const runBtn = document.getElementById('opt-run-btn');
+        const cancelBtn = document.getElementById('opt-cancel-btn');
+        const progressSection = document.getElementById('opt-progress-section');
+        const logsSection = document.getElementById('opt-logs-section');
+        if (!runBtn || !cancelBtn || !progressSection) return;
+
+        _optimizationRunning = true;
+        runBtn.disabled = true;
+        runBtn.classList.add('opacity-50');
+        cancelBtn.classList.remove('hidden');
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = 'Cancel Optimization';
+        progressSection.classList.remove('hidden');
+        if (document.getElementById('opt-logs-section')) document.getElementById('opt-logs-section').classList.remove('hidden');
+        if (document.getElementById('opt-live-top20')) document.getElementById('opt-live-top20').classList.remove('hidden');
+        document.getElementById('opt-results').classList.remove('hidden');
+
+        const config = readOptimizerConfig();
+        function updateUI(p) {
+          const pct = p.evals_total > 0 ? Math.round(p.evals_done / p.evals_total * 100) : 0;
+          document.getElementById('opt-progress-bar').style.width = pct + '%';
+          document.getElementById('opt-progress-pct').textContent = pct + '%';
+          document.getElementById('opt-progress-detail').textContent =
+            `${p.evals_done.toLocaleString()} / ${p.evals_total.toLocaleString()} evaluations · ${p.elapsed_sec || 0}s elapsed · Method: ${p.method || '—'}`;
+          if (p.logs && p.logs.length > 0) renderOptimizerLogs(p.logs);
+          if (p.top_results && p.top_results.length > 0) renderLiveTop20(p.top_results, config);
+        }
+        updateUI(pg);
+
+        _optProgressInterval = setInterval(async () => {
+          try {
+            const r = await fetch('/api/optimizer-progress');
+            const p = await r.json();
+            updateUI(p);
+            if (p.status === 'done' || p.status === 'cancelled') {
+              clearInterval(_optProgressInterval);
+              _optProgressInterval = null;
+              _optimizationRunning = false;
+              runBtn.disabled = false;
+              runBtn.classList.remove('opacity-50');
+              cancelBtn.classList.add('hidden');
+              const titleEl = document.getElementById('opt-progress-title');
+              if (titleEl) titleEl.textContent = p.status === 'cancelled' ? 'Optimization cancelled' : 'Optimization completed (you were on another tab)';
+              if (p.status === 'done' && p.top_results && p.top_results.length > 0) {
+                document.getElementById('opt-empty').classList.add('hidden');
+              }
+            }
+          } catch (e) {}
+        }, 500);
+      } catch (e) {}
     }
 
     // ── Init ──
@@ -2215,9 +2194,6 @@
           console.error('[OPTIMIZE] Failed to fetch defaults:', e);
         }
       }
-      
-      // Load GPU info and update status
-      await checkGPUAvailability();
       
       // Load optimizer templates
       await renderOptimizerTemplateDropdown();
@@ -2276,7 +2252,7 @@
       // Wire up optimizer event handlers
       document.getElementById('opt-run-btn')?.addEventListener('click', runOptimizer);
       document.getElementById('opt-cancel-btn')?.addEventListener('click', () => {
-        fetch('/api/cancel-optimizer', { method: 'POST' }).catch(() => {});
+        fetch('/api/optimizer-cancel', { method: 'POST' }).catch(() => {});
         // Reset running flag
         _optimizationRunning = false;
         if (_optProgressInterval) {
@@ -2288,6 +2264,9 @@
         document.getElementById('opt-run-btn').classList.remove('opacity-50');
         document.getElementById('opt-cancel-btn').classList.add('hidden');
       });
+
+      // If user navigated away and came back, reattach to a run still in progress
+      attachToRunningOptimizationIfNeeded();
       
       document.getElementById('opt-method')?.addEventListener('change', (e) => {
         const method = e.target.value;
