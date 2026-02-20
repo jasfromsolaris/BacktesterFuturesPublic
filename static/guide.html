@@ -590,48 +590,6 @@
           </div>
         </div>
 
-        <!-- Guide: GPU / CUDA Toolkit Setup -->
-        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mb-6">
-          <button class="guide-toggle w-full flex items-center justify-between text-left cursor-pointer hover:bg-slate-800/50 rounded-lg p-2 -m-2 transition-colors" data-guide="cuda-setup">
-            <h2 class="text-2xl font-semibold text-slate-100 mb-0">Install NVIDIA CUDA Toolkit (for GPU optimization)</h2>
-            <svg class="guide-chevron w-6 h-6 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-            </svg>
-          </button>
-          <div class="guide-content hidden mt-4">
-            <p class="text-slate-400 mb-6">If you see <strong class="text-slate-300">"libNVVM cannot be found"</strong> or <strong class="text-slate-300">"nvvm.dll not found"</strong> when using GPU acceleration in the Optimizer, the app is falling back to CPU. To use your NVIDIA GPU, install the NVIDIA CUDA Toolkit on Windows (the app does not bundle it).</p>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">1. Check your GPU</h3>
-            <p class="text-slate-300 text-sm mb-2">You need an <strong>NVIDIA</strong> GPU with CUDA support (most GPUs from 2014 onward). AMD or Intel integrated graphics are not supported. In BananaAlgo, open <strong>Settings</strong> and check the GPU section to see if a GPU is detected.</p>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">2. Download the CUDA Toolkit</h3>
-            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
-              <li>Go to <a href="https://developer.nvidia.com/cuda-downloads" target="_blank" rel="noopener" class="text-blue-400 hover:text-blue-300">NVIDIA CUDA Toolkit Download</a>.</li>
-              <li>Select <strong>Windows</strong> → your architecture (usually <strong>x86_64</strong>) → your Windows version → <strong>exe (local)</strong> or <strong>exe (network)</strong>.</li>
-              <li>Download and run the installer. The default install path is <code class="bg-slate-800 px-1 rounded text-slate-300">C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.x</code> (version number may vary).</li>
-            </ul>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">3. Add CUDA to PATH (if needed)</h3>
-            <p class="text-slate-300 text-sm mb-2">The installer usually adds the CUDA <code class="bg-slate-800 px-1 rounded text-slate-300">bin</code> folder to your system PATH. If GPU still doesn’t work after install:</p>
-            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
-              <li>Open <strong>Windows Settings</strong> → <strong>System</strong> → <strong>About</strong> → <strong>Advanced system settings</strong> → <strong>Environment Variables</strong>.</li>
-              <li>Under <strong>System variables</strong>, select <strong>Path</strong> → <strong>Edit</strong> → <strong>New</strong>.</li>
-              <li>Add: <code class="bg-slate-800 px-1 rounded text-slate-300">C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.x\bin</code> (replace <code class="bg-slate-800 px-1 rounded">v12.x</code> with your installed version, e.g. <code class="bg-slate-800 px-1 rounded">v12.4</code>).</li>
-              <li>OK out and <strong>restart BananaAlgo</strong> (or reboot if needed).</li>
-            </ul>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">4. Verify</h3>
-            <p class="text-slate-300 text-sm mb-4">Restart the app, open <strong>Settings</strong> and check the GPU section. If CUDA is detected, you can enable <strong>GPU Acceleration</strong> on the <strong>Optimize</strong> page. If you still see nvvm errors, the app will continue to use CPU—optimization still works, just slower.</p>
-
-            <div class="bg-slate-800/50 border border-slate-700 rounded-lg p-4">
-              <h4 class="text-sm font-semibold text-slate-200 mb-2">Summary</h4>
-              <p class="text-slate-400 text-sm">
-                <strong class="text-slate-300">Required for GPU:</strong> NVIDIA GPU + NVIDIA CUDA Toolkit installed (download from link above). Add CUDA <code class="bg-slate-800 px-1 rounded">bin</code> to PATH if the app can’t find <code class="bg-slate-800 px-1 rounded">nvvm.dll</code>. Restart the app after installing.
-              </p>
-            </div>
-          </div>
-        </div>
-
         <!-- Guide: Optimizer -->
         <div class="bg-slate-900 border border-slate-800 p-6 mb-6">
           <button class="guide-toggle w-full flex items-center justify-between text-left cursor-pointer hover:bg-slate-800/50 rounded-lg p-2 -m-2 transition-colors" data-guide="optimizer">
@@ -653,8 +611,7 @@
               <li><a href="#optimization-models" class="hover:text-blue-400 transition-colors">4. Optimization Models (Search Algorithms)</a></li>
               <li><a href="#validation" class="hover:text-blue-400 transition-colors">5. In-Sample vs Walk-Forward vs CPCV</a></li>
               <li><a href="#why-worse-robust" class="hover:text-blue-400 transition-colors">6. Why WFA/CPCV Results May Be Worse (But More Reliable)</a></li>
-              <li><a href="#cpu-gpu" class="hover:text-blue-400 transition-colors">7. CPU vs GPU: When to Use GPU</a></li>
-              <li><a href="#pitfalls" class="hover:text-blue-400 transition-colors">8. Common Pitfalls and Best Practices</a></li>
+              <li><a href="#pitfalls" class="hover:text-blue-400 transition-colors">7. Common Pitfalls and Best Practices</a></li>
             </ul>
           </nav>
 
@@ -717,7 +674,7 @@
             <ol class="list-decimal list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
               <li>Merges the combo with your base params (non-optimized settings).</li>
               <li>Checks the <strong>indicator cache</strong> — indicators (EMA, ATR, etc.) depend on strategy params. If this combo's indicator set was already computed, it's reused. Otherwise, indicators are computed and cached.</li>
-              <li>Runs the <strong>backtest kernel</strong> (Numba JIT on CPU, or CUDA on GPU). Produces trades with entry/exit, PnL, etc.</li>
+              <li>Runs the <strong>backtest kernel</strong> (Numba JIT on CPU). Produces trades with entry/exit, PnL, etc.</li>
               <li>If the objective is a <strong>funded-account metric</strong> (pass rate, payout %, etc.), runs <strong>Monte Carlo</strong> — typically 1000–2000 simulations that randomize trade order to simulate eval outcomes. This is the slowest part.</li>
               <li>Applies <strong>validation</strong> — in-sample uses all trades for the score; WFA/CPCV split trades chronologically and score only on out-of-sample folds.</li>
               <li>Returns a single <strong>score</strong> used to rank combinations.</li>
@@ -763,7 +720,7 @@
               <li><strong>mc_blow_rate_inv</strong> — Minimizes blow rate; equivalent to maximizing survival rate without payout.</li>
             </ul>
             <p class="text-slate-300 text-sm mb-4 leading-relaxed">
-              MC objectives are <strong>slower</strong> — each eval runs 1000–2000+ simulations. GPU helps significantly here.
+              MC objectives are <strong>slower</strong> — each eval runs 1000–2000+ simulations.
             </p>
 
             <h3 class="text-slate-200 font-semibold mt-6 mb-2">Custom Formula</h3>
@@ -939,60 +896,9 @@
             </div>
           </section>
 
-          <!-- Section 7: CPU vs GPU -->
-          <section id="cpu-gpu" class="mb-10">
-            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">7. CPU vs GPU: When to Use GPU</h2>
-            <p class="text-slate-300 mb-4 leading-relaxed">
-              BananaAlgo supports both <strong class="text-slate-200">CPU</strong> and <strong class="text-slate-200">GPU</strong> execution. GPU acceleration can speed things up, but it requires compatible hardware and isn't always beneficial.
-            </p>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">What Runs on GPU</h3>
-            <p class="text-slate-300 text-sm mb-2 leading-relaxed">
-              When GPU mode is enabled and a compatible NVIDIA GPU is detected:
-            </p>
-            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
-              <li><strong>Backtest kernel</strong> — The Numba CUDA kernel runs one backtest per GPU thread. Many backtests can run in parallel within a single kernel launch.</li>
-              <li><strong>Monte Carlo simulations</strong> — Thousands of MC paths are computed in parallel on the GPU. This is where the biggest speedup comes from (often ~5× for 2000 sims).</li>
-            </ul>
-            <p class="text-slate-300 text-sm mb-4 leading-relaxed">
-              <strong>What stays on CPU:</strong> Indicator computation, validation (WFA/CPCV splits, purge, embargo), result aggregation. These add overhead that GPU doesn't reduce.
-            </p>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">Hardware Requirements</h3>
-            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
-              <li><strong>NVIDIA GPU</strong> with CUDA support. AMD/Intel integrated GPUs are not supported.</li>
-              <li><strong>Compute capability ≥ 3.5</strong> (Maxwell and newer). Most GPUs from 2014 onward qualify.</li>
-              <li><strong>NVIDIA CUDA Toolkit</strong> installed (provides <code class="bg-slate-800 px-1 rounded">nvvm.dll</code>). The app does not bundle it. If you see "libNVVM cannot be found" or "nvvm.dll not found", see the <strong>Install NVIDIA CUDA Toolkit</strong> section above on this page.</li>
-              <li><strong>NUMBA_ENABLE_CUDASIM</strong> — If this env var is set to 1, Numba runs a CPU-based CUDA simulator. The optimizer treats this as "no GPU" and disables GPU mode. Unset it to use a real GPU.</li>
-            </ul>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">When GPU Helps Most</h3>
-            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
-              <li><strong>Grid Search</strong> — GPU batch processing runs many evals in parallel. Expect ~5× speedup for MC-heavy objectives.</li>
-              <li><strong>Monte Carlo objectives</strong> — Pass rate, payout %, survival rate, etc. Each eval runs 1000–2000+ MC sims; GPU parallelizes them.</li>
-              <li><strong>Large budgets</strong> — More evals = more benefit from GPU throughput.</li>
-            </ul>
-
-            <h3 class="text-slate-200 font-semibold mt-6 mb-2">When CPU Is Fine (or Required)</h3>
-            <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-1">
-              <li><strong>TPE, Bayesian, CMA-ES, Sobol</strong> — Sequential eval; GPU runs one backtest at a time. Still ~1.7× faster for MC, but not the 5× grid sees.</li>
-              <li><strong>Backtest-only objectives</strong> — No MC; each eval is ~0.2–0.3s on CPU. GPU helps less.</li>
-              <li><strong>WFA/CPCV</strong> — Validation runs on CPU. CPCV adds ~0.4s per eval; GPU doesn't reduce that. Net speedup is still positive but smaller.</li>
-              <li><strong>Mac / no NVIDIA</strong> — GPU mode disabled. CPU is the only option.</li>
-            </ul>
-
-            <div class="bg-slate-800/50 border border-slate-700 rounded-lg p-4">
-              <h4 class="text-sm font-semibold text-slate-200 mb-2">Summary</h4>
-              <p class="text-slate-400 text-sm">
-                <strong class="text-slate-300">Use GPU when:</strong> NVIDIA GPU available, Grid Search or large budgets, MC objectives. Biggest gains.<br><br>
-                <strong class="text-slate-300">Stick with CPU when:</strong> No GPU, small runs, backtest-only. The optimizer works fine on CPU; GPU is an optional speedup.
-              </p>
-            </div>
-          </section>
-
-          <!-- Section 8: Pitfalls and Best Practices -->
+          <!-- Section 7: Pitfalls and Best Practices -->
           <section id="pitfalls" class="mb-10">
-            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">8. Common Pitfalls and Best Practices</h2>
+            <h2 class="text-xl font-semibold text-slate-100 mb-4 border-b border-slate-700 pb-2">7. Common Pitfalls and Best Practices</h2>
 
             <h3 class="text-slate-200 font-semibold mt-6 mb-2">Pitfalls</h3>
             <ul class="list-disc list-inside text-slate-300 text-sm mb-4 ml-2 space-y-2">
@@ -1002,7 +908,7 @@
               <li><strong>Too few trades for WFA/CPCV</strong> — Need at least n_splits×2 (WFA) or n_groups×2 (CPCV) trades. Low-frequency strategies may not have enough; consider longer data or different validation.</li>
               <li><strong>Optimizing for the wrong objective</strong> — Maximizing profit factor may yield a strategy that blows up on drawdown. Use Calmar, max_drawdown_inv, or MC survival rate if risk matters.</li>
               <li><strong>Ignoring fold variance</strong> — WFA/CPCV return per-fold scores. If fold scores vary wildly, the strategy may be regime-dependent. Inspect fold details before trusting the average.</li>
-              <li><strong>Expecting GPU to fix everything</strong> — GPU speeds backtest/MC; it doesn't reduce validation or indicator overhead. TPE+CPCV+MC is still slow per eval; GPU helps but won't make it instant.</li>
+              <li><strong>Expecting optimization to be instant</strong> — Each eval runs a full backtest and optionally Monte Carlo. TPE+CPCV+MC is slow per eval; use session filtering or lower MC sims for faster runs.</li>
             </ul>
 
             <h3 class="text-slate-200 font-semibold mt-6 mb-2">Best Practices</h3>
