@@ -493,12 +493,17 @@ def calculate_statistics(
     for r in master_results:
         total_withdrawn = sum(p["amount"] for p in r.payouts)
         total_net_profit += total_withdrawn - params.pass_fee
-    
+
+    num_attempts = len(qual_results)
+    expected_per_attempt = total_net_profit / num_attempts if num_attempts else 0
+
     results.breakeven_roi = {
         "cost_to_fund_avg": cost_to_fund,
         "total_investment": total_investment,
         "first_payout_roi": first_payout_roi,
-        "expected_net_profit_per_attempt": total_net_profit / len(qual_results) if qual_results else 0,
+        "expected_net_profit_per_attempt": expected_per_attempt,
+        "total_net_profit": total_net_profit,
+        "num_qualification_attempts": num_attempts,
     }
     
     # ── Section 3: Master Account Survival ──

@@ -166,26 +166,30 @@
       position: fixed;
       background: #1e293b;
       color: #e2e8f0;
-      padding: 12px;
+      padding: 12px 16px;
       border-radius: 4px;
       border: 1px solid #334155;
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-      font-size: 10px;
-      line-height: 1.6;
+      font-size: 9px;
+      line-height: 1.4;
       white-space: pre-line;
-      max-width: 400px;
-      max-height: 500px;
+      max-width: 1150px;
+      width: max-content;
+      max-height: 90vh;
       overflow-y: auto;
       z-index: 99999;
       pointer-events: none;
       transition: opacity 0.2s, visibility 0.2s;
+      column-count: 3;
+      column-gap: 20px;
     }
     .saved-settings-tooltip-content strong {
       color: #60a5fa;
       font-weight: 600;
       display: block;
-      margin-top: 8px;
-      margin-bottom: 4px;
+      margin-top: 6px;
+      margin-bottom: 2px;
+      break-after: avoid;
     }
     .saved-settings-tooltip-content strong:first-child {
       margin-top: 0;
@@ -725,11 +729,11 @@
               </div>
             </div>
             
-            <!-- GPU Stats -->
+            <!-- Compute -->
             <div>
-              <h3 class="text-sm font-semibold text-slate-300 mb-3">GPU</h3>
+              <h3 class="text-sm font-semibold text-slate-300 mb-3">Compute</h3>
               <div id="gpu-info" class="text-sm">
-                <div class="text-slate-400">Loading GPU information...</div>
+                <div class="text-slate-400">CPU only</div>
               </div>
             </div>
           </div>
@@ -773,7 +777,7 @@
     let currentEquityCurve = null;
     let currentDrawdownCurve = null;
     let currentTrades = null;
-    let gpuInfoCache = null; // Cached GPU info (fetched once)
+    let gpuInfoCache = null; // Cached compute info
 
     // ── DOM refs (will be set after DOM loads) ──
     let $loadingModal, $statsResults, $runBtn, $resetBtn, $loadMsg, $progressFill, $progressPercent, $progressDetails, $fundedLoading, $fundedResults;
@@ -1101,8 +1105,7 @@
         // Initialize empty displays for Stats and Funded Stats tabs
         initializeEmptyDisplays();
         
-        // Check GPU availability once (cached for both Settings and Optimizer tabs)
-        fetchGpuInfoOnce();
+        fetchGpuInfoOnce();  // Cache compute info for Settings tab
         
         // Pre-load settings data to cache (non-blocking, for faster Settings page load)
         preloadSettingsData();
@@ -1145,37 +1148,21 @@
       }).catch(e => console.warn('[PRELOAD] Failed to cache system info:', e));
     }
 
-    // ── GPU Info (fetched once, cached for all tabs) ──
     async function fetchGpuInfoOnce() {
-      // Check sessionStorage first (shared across pages); used by Settings tab only.
       const cached = getCachedData('gpuInfoCache');
       if (cached) {
         gpuInfoCache = cached;
         return cached;
       }
-
-      if (gpuInfoCache !== null) {
-        return gpuInfoCache;
-      }
-      
+      if (gpuInfoCache !== null) return gpuInfoCache;
       try {
-        console.log('[GPU] Fetching GPU info (one-time check)...');
         const res = await fetch('/api/gpu-check');
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-        }
-        const data = await res.json();
+        const data = res.ok ? await res.json() : { available: false, compatibility_reason: 'CPU only' };
         gpuInfoCache = data;
         setCachedData('gpuInfoCache', data);
-        console.log('[GPU] GPU info cached:', data);
         return data;
       } catch (e) {
-        console.error('[GPU] Error fetching GPU info:', e);
-        gpuInfoCache = {
-          available: false,
-          compatible: false,
-          compatibility_reason: `Error: ${e.message}`,
-        };
+        gpuInfoCache = { available: false, compatibility_reason: 'CPU only' };
         setCachedData('gpuInfoCache', gpuInfoCache);
         return gpuInfoCache;
       }
@@ -1263,43 +1250,11 @@
         return;
       }
       
-      if (data.available && data.compatible) {
-        const memGb = data.total_memory_mb ? (data.total_memory_mb / 1024).toFixed(2) : '—';
-        const freeGb = data.free_memory_mb ? (data.free_memory_mb / 1024).toFixed(2) : '—';
-        
-        gpuInfoEl.innerHTML = `
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-            <div>
-              <div class="text-slate-500 text-xs mb-1">Device</div>
-              <div class="text-slate-200 font-mono text-xs">${data.device_name || '—'}</div>
-            </div>
-            <div>
-              <div class="text-slate-500 text-xs mb-1">Total VRAM</div>
-              <div class="text-slate-200 font-mono">${memGb} GB</div>
-            </div>
-            <div>
-              <div class="text-slate-500 text-xs mb-1">Free VRAM</div>
-              <div class="text-slate-200 font-mono">${freeGb} GB</div>
-            </div>
-            <div>
-              <div class="text-slate-500 text-xs mb-1">CUDA Version</div>
-              <div class="text-slate-200 font-mono">${data.cuda_version || '—'}</div>
-            </div>
-          </div>
-          ${data.compute_capability ? `
-            <div class="mt-3">
-              <div class="text-slate-500 text-xs mb-1">Compute Capability</div>
-              <div class="text-slate-300 text-sm">${data.compute_capability[0]}.${data.compute_capability[1]}</div>
-            </div>
-          ` : ''}
-        `;
-      } else {
-        gpuInfoEl.innerHTML = `
-          <div class="text-sm text-slate-400">
-            ${data.compatibility_reason || 'GPU not available'}
-          </div>
-        `;
-      }
+      gpuInfoEl.innerHTML = `
+        <div class="text-sm text-slate-400">
+          ${data.compatibility_reason || 'CPU only'}
+        </div>
+      `;
     }
     
     async function loadDataFiles() {
@@ -2581,7 +2536,10 @@
       const pctWith1PayoutDecimal = pctWith1Payout / 100;
       const avg1stPayout = (data.payouts && data.payouts.avg_amount_1_payout) || 0;
       const costToFirstPayout = pctWith1PayoutDecimal > 0 ? calcTotalInvestment / pctWith1PayoutDecimal : 0;
-      
+      const numAttempts = data.breakeven_roi.num_qualification_attempts ?? data.num_simulations ?? 0;
+      const totalNetProfit = data.breakeven_roi.total_net_profit ?? ((data.breakeven_roi.expected_net_profit_per_attempt || 0) * numAttempts);
+      const expectedNetProfitTooltip = `<strong>Expected Net Profit/Attempt = Total Net Profit ÷ # Qualification Attempts</strong><br><br>Total Net Profit = Σ(withdrawals - pass fee) per funded account<br># Attempts = ${numAttempts.toLocaleString()} simulations<br><br>= $${totalNetProfit.toFixed(2)} ÷ ${numAttempts.toLocaleString()}<br>= $${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}<br><br>Positive = profitable long-term across many attempts.`;
+
       html.push(`
         <div class="bg-slate-900  border border-slate-800 p-4">
           <h3 class="text-sm font-semibold text-slate-300 mb-3">3. Breakeven & ROI Analysis</h3>
@@ -2589,7 +2547,7 @@
             ${statCard('Cost to Fund', `$${calcTotalInvestment.toFixed(2)}`, 'text-blue-400', `<strong>Cost to Fund = (Eval Cost / Pass Rate) + Pass Fee</strong><br><br>= ($${evalCost} / ${passRateDecimal.toFixed(3)}) + $${passFee.toFixed(2)}<br>= $${costToFundBase.toFixed(2)} + $${passFee.toFixed(2)}<br>= $${calcTotalInvestment.toFixed(2)}<br><br>Total upfront cost to get a funded account.`)}
             ${statCard('Cost to First Payout', `$${costToFirstPayout.toFixed(2)}`, 'text-amber-400', `<strong>Cost to First Payout = Cost to Fund / % Getting Payout</strong><br><br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1Payout.toFixed(1)}%<br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1PayoutDecimal.toFixed(3)}<br>= $${costToFirstPayout.toFixed(2)}<br><br>Accounts for funded accounts that blow out before first payout.`)}
             ${statCard('First Payout ROI', `$${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`, 'text-emerald-400', `<strong>First Payout ROI = Avg First Payout Amount - Cost to First Payout</strong><br><br>Avg First Payout = $${avg1stPayout.toFixed(2)}<br>Cost to First Payout = $${costToFirstPayout.toFixed(2)}<br><br>ROI = $${avg1stPayout.toFixed(2)} - $${costToFirstPayout.toFixed(2)}<br>= $${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`)}
-            ${statCard('Expected Net Profit/Attempt', `$${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}`, 'text-emerald-400', 'Expected profit per qualification attempt. Positive means profitable long-term. Calculated from pass rate and average account profits.')}
+            ${statCard('Expected Net Profit/Attempt', `$${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}`, 'text-emerald-400', expectedNetProfitTooltip)}
           </div>
         </div>
       `);
@@ -3111,7 +3069,10 @@
       'mc_pass_rate': 'maximize',
       'mc_avg_days_to_pass': 'minimize',
       'mc_pct_getting_payout': 'maximize',
+      'mc_pct_getting_4th_payout': 'maximize',
       'mc_avg_first_payout': 'maximize',
+      'mc_avg_days_to_first_payout': 'minimize',
+      'mc_avg_days_to_4th_payout': 'minimize',
       'mc_total_avg_gross': 'maximize',
       'mc_total_avg_net': 'maximize',
       'mc_survival_rate': 'maximize',
@@ -3124,7 +3085,9 @@
     // Objectives that require MC simulation
     const MC_OBJECTIVES = new Set([
       'mc_pass_rate', 'mc_avg_days_to_pass', 'mc_pct_getting_payout',
-      'mc_avg_first_payout', 'mc_total_avg_gross', 'mc_total_avg_net',
+      'mc_avg_first_payout', 'mc_avg_days_to_first_payout',
+      'mc_pct_getting_4th_payout', 'mc_avg_days_to_4th_payout',
+      'mc_total_avg_gross', 'mc_total_avg_net',
       'mc_survival_rate', 'mc_drawdown_lock_rate', 'mc_blow_rate_inv',
       'mc_roi', 'mc_cost_efficiency', 'custom',
     ]);
@@ -3919,7 +3882,10 @@
         { key: 'calmar',                label: 'Calmar',       fmt: v => v.toFixed(2) },
         { key: 'mc_pass_rate',          label: 'Pass%',        fmt: v => v.toFixed(1) + '%' },
         { key: 'mc_pct_getting_payout', label: 'Payout%',      fmt: v => v.toFixed(1) + '%' },
+        { key: 'mc_pct_getting_4th_payout', label: '4th Payout%', fmt: v => v.toFixed(1) + '%' },
         { key: 'mc_avg_first_payout',   label: '1st Payout',   fmt: v => '$' + Math.round(v).toLocaleString() },
+        { key: 'mc_avg_days_to_first_payout', label: 'Days to 1st', fmt: v => v.toFixed(1) },
+        { key: 'mc_avg_days_to_4th_payout', label: 'Days to 4th', fmt: v => v.toFixed(1) },
         { key: 'mc_survival_rate',      label: 'Survival%',    fmt: v => v.toFixed(1) + '%' },
       ];
 
@@ -4186,17 +4152,16 @@
          const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
          const tooltipText = bt.params ? formatParamsForTooltip(bt.params) : 'No parameters available';
          const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
-         const checkmark = bt.hasBacktestData 
-           ? '<span class="text-emerald-400 text-xs ml-1" title="Has backtest data">✓</span>' 
-           : '';
+         const statusIcon = bt.hasBacktestData 
+           ? '<span class="settings-status-icon text-emerald-400 text-xs mr-1.5 shrink-0" title="Has backtest data — Right-click to rename">✓</span>' 
+           : '<span class="settings-status-icon text-amber-500/90 text-xs mr-1.5 shrink-0" title="No backtest data — Right-click to run">×</span>';
          return `
-           <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}">
+           <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}" data-name="${(bt.name || '').replace(/"/g, '&quot;')}" title="Right-click for options">
              <div class="flex items-center justify-between">
                <div class="flex-1 min-w-0 flex items-center">
+                 ${statusIcon}
                  <div class="flex-1 min-w-0">
-                   <div class="text-xs font-medium text-slate-200 truncate flex items-center">
-                     ${bt.name}${checkmark}
-                   </div>
+                   <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
                    <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
                  </div>
                </div>
@@ -4234,37 +4199,66 @@
           loadSettings(id);
         });
         
-        // Position tooltip on hover (for fixed positioning)
+        // Position tooltip on hover (keep within viewport)
         const tooltip = el.querySelector('.saved-settings-tooltip-content');
         if (tooltip) {
-          el.addEventListener('mouseenter', (e) => {
+          el.addEventListener('mouseenter', () => {
             const rect = el.getBoundingClientRect();
-            tooltip.style.left = (rect.right + 8) + 'px';
-            tooltip.style.top = rect.top + 'px';
+            const gap = 8;
+            const pad = 8;
+            let left = rect.right + gap;
+            let top = rect.top;
+            if (left + 1150 + pad > window.innerWidth) left = rect.left - 1150 - gap;
+            if (left < pad) left = pad;
+            if (top + 350 > window.innerHeight - pad) top = Math.max(pad, window.innerHeight - 380);
+            if (top < pad) top = pad;
+            tooltip.style.left = left + 'px';
+            tooltip.style.top = top + 'px';
           });
         }
         
-        // Trigger background backtest if no backtest data exists
-        const hasBacktest = el.dataset.hasBacktest === 'true';
-        if (!hasBacktest && el.dataset.id) {
-          // Run backtest in background (slowly, with delay to avoid overwhelming the system)
+        // Right-click: run backtest (if none) or rename (if has backtest)
+        el.addEventListener('contextmenu', async (e) => {
+          e.preventDefault();
           const backtestId = el.dataset.id;
-          setTimeout(async () => {
+          const hasBacktest = el.dataset.hasBacktest === 'true';
+          const currentName = (el.dataset.name || '').replace(/&quot;/g, '"');
+          if (!hasBacktest) {
+            const run = await showConfirm('Run a backtest on this preset?', 'Run Backtest');
+            if (!run) return;
+            const statusSpan = el.querySelector('.settings-status-icon');
+            if (statusSpan) statusSpan.textContent = '…';
             try {
-              console.log(`[BACKGROUND BACKTEST] Starting backtest for ${backtestId}`);
-              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, {
-                method: 'POST',
-              });
-              if (res.ok) {
-                console.log(`[BACKGROUND BACKTEST] Completed backtest for ${backtestId}`);
-                // Refresh the list to show the checkmark
+              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, { method: 'POST' });
+              if (res.ok) renderSavedBacktestsList();
+              else {
+                const err = await res.json();
+                await showAlert('Backtest failed: ' + (err.error || res.statusText), 'Error');
                 renderSavedBacktestsList();
               }
-            } catch (e) {
-              console.error(`[BACKGROUND BACKTEST] Error for ${backtestId}:`, e);
+            } catch (err) {
+              await showAlert('Error running backtest: ' + err.message, 'Error');
+              renderSavedBacktestsList();
             }
-          }, Math.random() * 5000 + 2000); // Random delay between 2-7 seconds to spread out requests
-        }
+          } else {
+            const newName = await showPrompt('Enter a new name for this preset:', currentName, 'Rename Preset');
+            if (!newName || !newName.trim() || newName.trim() === currentName) return;
+            try {
+              const res = await fetch(`/api/saved-backtest/${backtestId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: newName.trim() }),
+              });
+              if (res.ok) renderSavedBacktestsList();
+              else {
+                const err = await res.json();
+                await showAlert('Error renaming: ' + (err.error || res.statusText), 'Error');
+              }
+            } catch (err) {
+              await showAlert('Error renaming: ' + err.message, 'Error');
+            }
+          }
+        });
       });
       
       // Also refresh the funded stats source dropdowns

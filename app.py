@@ -5,56 +5,12 @@ FastAPI backend serving backtest API + static dashboard.
 import os
 import sys
 
-# ── When frozen (PyInstaller exe), add CUDA bin to DLL search path before numba loads nvvm.dll ──
-def _setup_cuda_dll_path_if_frozen():
-    if not getattr(sys, "frozen", False) or sys.platform != "win32":
-        return
-    if not hasattr(os, "add_dll_directory"):
-        return
-    candidates = []
-    cuda_path_env = os.environ.get("CUDA_PATH", "").strip()
-    cuda_root = cuda_path_env or "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA"
-    if os.path.isdir(cuda_root):
-        bin_dir = os.path.join(cuda_root, "bin")
-        if os.path.isfile(os.path.join(bin_dir, "nvvm.dll")):
-            candidates.append(bin_dir)
-        else:
-            try:
-                vers = sorted(os.listdir(cuda_root), reverse=True)
-                for v in vers:
-                    b = os.path.join(cuda_root, v, "bin")
-                    if os.path.isfile(os.path.join(b, "nvvm.dll")):
-                        candidates.append(b)
-                        break
-            except OSError:
-                pass
-    for part in os.environ.get("PATH", "").split(os.pathsep):
-        d = os.path.abspath(part)
-        if os.path.isdir(d) and os.path.isfile(os.path.join(d, "nvvm.dll")):
-            candidates.append(d)
-            break
-    for d in candidates:
-        try:
-            os.add_dll_directory(d)
-        except OSError:
-            pass
-
-
-if getattr(sys, "frozen", False):
-    _setup_cuda_dll_path_if_frozen()
-
 # ── Load environment variables from .env file if it exists ──
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
     pass  # python-dotenv not installed, skip
-
-# ── Auto-disable CUDA simulator mode if enabled (must be before numba imports) ──
-if os.environ.get('NUMBA_ENABLE_CUDASIM') == '1':
-    print("WARNING: NUMBA_ENABLE_CUDASIM=1 detected. Disabling simulator mode to use real GPU...")
-    os.environ.pop('NUMBA_ENABLE_CUDASIM', None)
-    print("  Simulator mode disabled. Real GPU will be used.")
 
 import time
 import asyncio
@@ -95,7 +51,6 @@ from optimizer import (
 from backtester_numba import (
     bars_to_arrays, indicators_to_arrays,
     params_to_arrays, run_fast_backtest, warmup_kernel,
-    is_gpu_available, get_gpu_info,
 )
 
 # ── Import VIX data for optimizer VIX-adaptation ──
@@ -231,12 +186,23 @@ def _load_data_background():
                 "Excluded: README.txt, requirements.txt"
             )
             print(error_msg)
-            if _EXE_DIR and sys.platform == 'win32':
-                try:
-                    import ctypes
-                    ctypes.windll.user32.MessageBoxW(0, error_msg, "BananaAlgo - Data File Missing", 0x10)  # MB_ICONERROR
-                except:
-                    pass
+            if _EXE_DIR:
+                if sys.platform == 'win32':
+                    try:
+                        import ctypes
+                        ctypes.windll.user32.MessageBoxW(0, error_msg, "BananaAlgo - Data File Missing", 0x10)  # MB_ICONERROR
+                    except Exception:
+                        pass
+                elif sys.platform == 'darwin':
+                    try:
+                        import tkinter as tk
+                        from tkinter import messagebox
+                        root = tk.Tk()
+                        root.withdraw()
+                        messagebox.showerror("BananaAlgo - Data File Missing", error_msg)
+                        root.destroy()
+                    except Exception:
+                        pass
             raise FileNotFoundError(error_msg)
         
         data_path = candidates[0]
@@ -275,17 +241,6 @@ def _load_data_background():
                 print("  Monte Carlo Numba warmup done")
             except Exception:
                 pass
-            
-            # Check GPU status
-            try:
-                gpu_info = get_gpu_info()
-                if gpu_info.get("available") and gpu_info.get("compatible"):
-                    mem_gb = gpu_info.get('total_memory_mb', 0) // 1024
-                    print(f"  GPU: {gpu_info.get('device_name')} ({mem_gb} GB VRAM)")
-                elif gpu_info.get("compatibility_reason"):
-                    print(f"  GPU: {gpu_info.get('compatibility_reason')}")
-            except:
-                pass  # GPU check failed, continue anyway
         
         print(f"  Range: {data_info.get('start_date')} -> {data_info.get('end_date')}")
         print("  Ready.")
@@ -860,6 +815,36 @@ async def save_backtest(request: Request):
         return JSONResponse(status_code=400, content={"error": f"Invalid JSON in request: {str(e)}"})
     except Exception as e:
         print(f"[SAVE SETTINGS] ✗ Unexpected error in save_backtest: {e}")
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.patch("/api/saved-backtest/{backtest_id}")
+async def rename_saved_backtest(backtest_id: str, request: Request):
+    """Rename a saved backtest preset (updates the name field in the JSON file)."""
+    if _EXE_DIR:
+        saved_dir = _EXE_DIR / "saved_backtests"
+    else:
+        saved_dir = BASE_DIR / "saved_backtests"
+
+    file_path = saved_dir / f"{backtest_id}.json"
+    if not file_path.exists():
+        return JSONResponse(status_code=404, content={"error": "Backtest not found"})
+
+    try:
+        body = await request.json()
+        new_name = (body.get("name") or "").strip()
+        if not new_name:
+            return JSONResponse(status_code=400, content={"error": "Name cannot be empty"})
+
+        with open(file_path, 'r') as f:
+            data = json.load(f)
+        data["name"] = new_name
+        with open(file_path, 'w') as f:
+            json.dump(data, f, indent=2)
+        return {"success": True, "name": new_name}
+    except Exception as e:
         import traceback
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
@@ -1579,7 +1564,8 @@ _opt_cpcv_embargo = 0.01
 # Objectives that require Monte Carlo; WFA/CPCV fold metrics don't include these, so use in-sample MC score
 _opt_mc_only_objectives = frozenset({
     "mc_pass_rate", "mc_avg_days_to_pass", "mc_pct_getting_payout",
-    "mc_avg_first_payout", "mc_total_avg_gross", "mc_total_avg_net",
+    "mc_avg_first_payout", "mc_avg_days_to_first_payout", "mc_pct_getting_4th_payout",
+    "mc_avg_days_to_4th_payout", "mc_total_avg_gross", "mc_total_avg_net",
     "mc_survival_rate", "mc_drawdown_lock_rate", "mc_blow_rate_inv",
     "mc_roi", "mc_cost_efficiency",
 })
@@ -1622,7 +1608,9 @@ CUSTOM_FORMULA_DEFAULT_NAMESPACE = {
     "avg_win": 0.0, "avg_loss": 0.0, "total_trades": 0, "avg_trade": 0.0,
     "max_win_streak": 0, "max_loss_streak": 0, "sharpe": 0.0, "sortino": 0.0, "calmar": 0.0,
     "mc_pass_rate": 0.0, "mc_avg_days_to_pass": 0.0, "mc_pct_getting_payout": 0.0,
-    "mc_avg_first_payout": 0.0, "mc_total_avg_gross": 0.0, "mc_total_avg_net": 0.0,
+    "mc_avg_first_payout": 0.0, "mc_avg_days_to_first_payout": 0.0,
+    "mc_pct_getting_4th_payout": 0.0, "mc_avg_days_to_4th_payout": 0.0,
+    "mc_total_avg_gross": 0.0, "mc_total_avg_net": 0.0,
     "mc_survival_rate": 0.0, "mc_drawdown_lock_rate": 0.0, "mc_blow_rate_inv": 0.0,
     "mc_blow_rate": 0.0, "mc_roi": 0.0, "mc_cost_efficiency": 0.0,
 }
@@ -1826,7 +1814,10 @@ def evaluate_combo(combo_dict):
                         _mc_logged_reasons.add("mc_pass_rate_debug")
                         print(f"[OPTIMIZER MC DEBUG] CPU: qualification keys={list(q.keys())!r}, q['pass_rate']={q.get('pass_rate')!r} (type={type(q.get('pass_rate')).__name__})")
                 metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
+                metrics["mc_pct_getting_4th_payout"] = p.get("pct_accounts_with_4_payouts", 0)
                 metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
+                metrics["mc_avg_days_to_first_payout"] = p.get("avg_days_to_1_payout", 0)
+                metrics["mc_avg_days_to_4th_payout"] = p.get("avg_days_to_4_payout", 0)
                 metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
                 metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
                 metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
@@ -1952,23 +1943,19 @@ def evaluate_combo(combo_dict):
 
 
 # ═══════════════════════════════════════════════════════════
-# GPU check endpoint
+# GPU check endpoint (stub - CPU only)
 # ═══════════════════════════════════════════════════════════
 
 @app.get("/api/gpu-check")
 async def api_gpu_check():
-    """Check if CUDA GPU is available and get detailed info."""
-    try:
-        from backtester_numba import get_gpu_info
-        info = get_gpu_info()
-        return JSONResponse(info)
-    except Exception as e:
-        return JSONResponse({
-            "available": False,
-            "compatible": False,
-            "compatibility_reason": f"Error: {str(e)}",
-            "error": str(e),
-        })
+    """Return CPU-only status (GPU/CUDA support removed)."""
+    return JSONResponse({
+        "available": False,
+        "compatible": False,
+        "compatibility_reason": "CPU only",
+        "device_name": None,
+        "cuda_version": None,
+    })
 
 
 @app.get("/api/data-files")
@@ -2382,7 +2369,9 @@ async def api_optimize(request: Request):
             "win_rate": "Win Rate (%)", "max_drawdown_inv": "Min Max Drawdown",
             "calmar": "Calmar Ratio", "avg_trade": "Avg Trade PnL",
             "mc_pass_rate": "Eval Pass Rate (%)", "mc_avg_days_to_pass": "Avg Days to Pass",
-            "mc_pct_getting_payout": "% Getting Payout", "mc_avg_first_payout": "Avg 1st Payout ($)",
+            "mc_pct_getting_payout": "% Getting Payout", "mc_pct_getting_4th_payout": "% Getting 4th Payout",
+            "mc_avg_first_payout": "Avg 1st Payout ($)", "mc_avg_days_to_first_payout": "Avg Days to First Payout",
+            "mc_avg_days_to_4th_payout": "Avg Days to 4th Payout",
             "mc_total_avg_gross": "Avg Gross Payouts ($)", "mc_total_avg_net": "Avg Net to Trader ($)",
             "mc_survival_rate": "Survival Rate (%)", "mc_drawdown_lock_rate": "DD Lock Rate (%)",
             "mc_blow_rate_inv": "Blow Rate (w/o payout)", "mc_roi": "First Payout ROI",
@@ -2422,7 +2411,9 @@ async def api_optimize(request: Request):
         # MC needed?
         mc_objectives = {
             "mc_pass_rate", "mc_avg_days_to_pass", "mc_pct_getting_payout",
-            "mc_avg_first_payout", "mc_total_avg_gross", "mc_total_avg_net",
+            "mc_avg_first_payout", "mc_avg_days_to_first_payout",
+            "mc_pct_getting_4th_payout", "mc_avg_days_to_4th_payout",
+            "mc_total_avg_gross", "mc_total_avg_net",
             "mc_survival_rate", "mc_drawdown_lock_rate", "mc_blow_rate_inv",
             "mc_roi", "mc_cost_efficiency", "custom",
         }
@@ -2572,7 +2563,7 @@ async def api_optimize(request: Request):
         # ── Run optimizer ──
         maximize = (direction == "maximize")
         
-        # Optimization runs on CPU only (GPU-based optimization removed)
+        # Optimization runs on CPU only
         n_cpu = os.cpu_count() or 1
         n_opt_workers = max(1, n_cpu - 1)
         add_log(f"CPU mode: {n_cpu} CPU cores detected, using {n_opt_workers} worker thread(s)", "info")
@@ -2702,6 +2693,15 @@ async def api_optimize(request: Request):
             add_log(f"Best score: {results[0].get('score', 0):.4f}", "success")
         add_log(f"Optimization finished. {_get_memory_log_line()}", "info")
 
+        ind_cache_size = len(_opt_indicator_cache)
+        # Free caches immediately (before VIX analysis and response build) to reduce memory pressure
+        try:
+            _opt_indicator_cache.clear()
+            _opt_result_cache.clear()
+            gc.collect()
+        except Exception:
+            pass
+
         # Build validation description for frontend
         val_desc = "None (In-Sample)"
         if validation == "wfa":
@@ -2713,7 +2713,6 @@ async def api_optimize(request: Request):
             val_desc = f"CPCV ({cpcv_groups} groups, {cpcv_test} test, {n_paths} paths)"
 
         elapsed_total = round(time.time() - t0, 1)
-        ind_cache_size = len(_opt_indicator_cache)
 
         # ── VIX analysis: discover relationships between VIX and performance ──
         vix_analysis = None
@@ -2744,8 +2743,17 @@ async def api_optimize(request: Request):
             except Exception as e:
                 vix_analysis = {"error": str(e)}
 
+        # Build lightweight results for response: replace full trade lists with count only
+        # (2781 results × ~800 trades each = huge payload; frontend only needs count for table)
+        results_light = []
+        for r in results:
+            rl = dict(r)
+            trades_list = rl.pop("trades", [])
+            rl["trades"] = len(trades_list) if isinstance(trades_list, list) else (trades_list or 0)
+            results_light.append(rl)
+
         out = {
-            "results": results,
+            "results": results_light,
             "param_names": param_names,
             "objective_label": objective_labels.get(objective, objective),
             "validation": validation,
@@ -2760,18 +2768,16 @@ async def api_optimize(request: Request):
                 "engine": "numba_jit",
             },
         }
-        # Free optimizer caches and bar data after run to reduce memory (helps low-RAM PCs)
+        # Free bar data and run aggressive GC (caches already cleared above)
         try:
-            add_log(_get_memory_log_line(), "info")
-            _opt_indicator_cache.clear()
-            _opt_result_cache.clear()
-            # Clear large bar data (never cleared before — was major memory leak)
             _opt_bar_arrays = None
             _opt_bars = None
             _opt_vix_array = None
             _opt_vix_by_date = {}
-            gc.collect()
-            add_log(f"Freed optimizer caches and bar data. {_get_memory_log_line()}", "info")
+            gc.collect(2)
+            gc.collect(1)
+            gc.collect(0)
+            add_log(f"Freed bar data. {_get_memory_log_line()}", "info")
         except Exception as ex:
             add_log(f"Warning: memory cleanup error: {ex}", "warning")
         return _sanitize_for_json(out)

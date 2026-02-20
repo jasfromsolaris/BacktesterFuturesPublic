@@ -725,7 +725,7 @@
 
             <h3 class="text-slate-200 font-semibold mt-6 mb-2">Custom Formula</h3>
             <p class="text-slate-300 text-sm mb-2 leading-relaxed">
-              Combine multiple metrics: e.g. <code class="bg-slate-800 px-1 rounded text-emerald-400">mc_pass_rate * 0.5 + profit_factor * 10</code>. Available variables include backtest metrics (profit_factor, sharpe, total_pnl, win_rate, max_drawdown, etc.) and MC metrics (mc_pass_rate, mc_avg_days_to_pass, mc_blow_rate, etc.). Supports +, -, *, /, **, Math.min, Math.max, Math.abs.
+              Combine multiple metrics: e.g. <code class="bg-slate-800 px-1 rounded text-emerald-400">mc_pass_rate * 0.5 + profit_factor * 10</code>. Available variables include backtest metrics (profit_factor, sharpe, total_pnl, win_rate, max_drawdown, etc.) and MC metrics (mc_pass_rate, mc_avg_days_to_pass, mc_blow_rate, mc_survival_rate, mc_pct_getting_payout, etc.). Supports operators <code>+ - * / ** ( )</code>; builtins <code>min</code>, <code>max</code>, <code>abs</code>; and the full <code>math</code> module: <code>math.exp</code>, <code>math.log</code>, <code>math.log10</code>, <code>math.sqrt</code>, <code>math.floor</code>, <code>math.ceil</code>, <code>math.pow</code>, <code>math.sin</code>, <code>math.cos</code>, <code>math.tan</code>, <code>math.tanh</code>, <code>math.isnan</code>, <code>math.isinf</code>, etc.
             </p>
           </section>
 

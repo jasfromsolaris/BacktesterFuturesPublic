@@ -53,26 +53,30 @@
       position: fixed;
       background: #1e293b;
       color: #e2e8f0;
-      padding: 12px;
+      padding: 12px 16px;
       border-radius: 4px;
       border: 1px solid #334155;
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-      font-size: 10px;
-      line-height: 1.6;
+      font-size: 9px;
+      line-height: 1.4;
       white-space: pre-line;
-      max-width: 400px;
-      max-height: 500px;
+      max-width: 1150px;
+      width: max-content;
+      max-height: 90vh;
       overflow-y: auto;
       z-index: 99999;
       pointer-events: none;
       transition: opacity 0.2s, visibility 0.2s;
+      column-count: 3;
+      column-gap: 20px;
     }
     .saved-settings-tooltip-content strong {
       color: #60a5fa;
       font-weight: 600;
       display: block;
-      margin-top: 8px;
-      margin-bottom: 4px;
+      margin-top: 6px;
+      margin-bottom: 2px;
+      break-after: avoid;
     }
     .saved-settings-tooltip-content strong:first-child {
       margin-top: 0;
@@ -1400,17 +1404,16 @@
         const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
         const tooltipText = bt.params ? formatParamsForTooltip(bt.params) : 'No parameters available';
         const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
-        const checkmark = bt.hasBacktestData 
-          ? '<span class="text-emerald-400 text-xs ml-1" title="Has backtest data">✓</span>' 
-          : '';
+        const statusIcon = bt.hasBacktestData 
+          ? '<span class="settings-status-icon text-emerald-400 text-xs mr-1.5 shrink-0" title="Has backtest data — Right-click to rename">✓</span>' 
+          : '<span class="settings-status-icon text-amber-500/90 text-xs mr-1.5 shrink-0" title="No backtest data — Right-click to run">×</span>';
         return `
-          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}">
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}" data-name="${(bt.name || '').replace(/"/g, '&quot;')}" title="Right-click for options">
             <div class="flex items-center justify-between">
               <div class="flex-1 min-w-0 flex items-center">
+                ${statusIcon}
                 <div class="flex-1 min-w-0">
-                  <div class="text-xs font-medium text-slate-200 truncate flex items-center">
-                    ${bt.name}${checkmark}
-                  </div>
+                  <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
                   <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
                 </div>
               </div>
@@ -1436,37 +1439,66 @@
           loadSavedBacktest(id);
         });
         
-        // Position tooltip on hover (for fixed positioning)
+        // Position tooltip on hover (keep within viewport)
         const tooltip = el.querySelector('.saved-settings-tooltip-content');
         if (tooltip) {
-          el.addEventListener('mouseenter', (e) => {
+          el.addEventListener('mouseenter', () => {
             const rect = el.getBoundingClientRect();
-            tooltip.style.left = (rect.right + 8) + 'px';
-            tooltip.style.top = rect.top + 'px';
+            const gap = 8;
+            const pad = 8;
+            let left = rect.right + gap;
+            let top = rect.top;
+            if (left + 1150 + pad > window.innerWidth) left = rect.left - 1150 - gap;
+            if (left < pad) left = pad;
+            if (top + 350 > window.innerHeight - pad) top = Math.max(pad, window.innerHeight - 380);
+            if (top < pad) top = pad;
+            tooltip.style.left = left + 'px';
+            tooltip.style.top = top + 'px';
           });
         }
         
-        // Trigger background backtest if no backtest data exists
-        const hasBacktest = el.dataset.hasBacktest === 'true';
-        if (!hasBacktest && el.dataset.id) {
-          // Run backtest in background (slowly, with delay to avoid overwhelming the system)
+        // Right-click: run backtest (if none) or rename (if has backtest)
+        el.addEventListener('contextmenu', async (e) => {
+          e.preventDefault();
           const backtestId = el.dataset.id;
-          setTimeout(async () => {
+          const hasBacktest = el.dataset.hasBacktest === 'true';
+          const currentName = (el.dataset.name || '').replace(/&quot;/g, '"');
+          if (!hasBacktest) {
+            const run = await showConfirm('Run a backtest on this preset?', 'Run Backtest');
+            if (!run) return;
+            const statusSpan = el.querySelector('.settings-status-icon');
+            if (statusSpan) statusSpan.textContent = '…';
             try {
-              console.log(`[BACKGROUND BACKTEST] Starting backtest for ${backtestId}`);
-              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, {
-                method: 'POST',
-              });
-              if (res.ok) {
-                console.log(`[BACKGROUND BACKTEST] Completed backtest for ${backtestId}`);
-                // Refresh the list to show the checkmark
+              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, { method: 'POST' });
+              if (res.ok) renderSavedBacktestsList();
+              else {
+                const err = await res.json();
+                await showAlert('Backtest failed: ' + (err.error || res.statusText), 'Error');
                 renderSavedBacktestsList();
               }
-            } catch (e) {
-              console.error(`[BACKGROUND BACKTEST] Error for ${backtestId}:`, e);
+            } catch (err) {
+              await showAlert('Error running backtest: ' + err.message, 'Error');
+              renderSavedBacktestsList();
             }
-          }, Math.random() * 5000 + 2000); // Random delay between 2-7 seconds to spread out requests
-        }
+          } else {
+            const newName = await showPrompt('Enter a new name for this preset:', currentName, 'Rename Preset');
+            if (!newName || !newName.trim() || newName.trim() === currentName) return;
+            try {
+              const res = await fetch(`/api/saved-backtest/${backtestId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: newName.trim() }),
+              });
+              if (res.ok) renderSavedBacktestsList();
+              else {
+                const err = await res.json();
+                await showAlert('Error renaming: ' + (err.error || res.statusText), 'Error');
+              }
+            } catch (err) {
+              await showAlert('Error renaming: ' + err.message, 'Error');
+            }
+          }
+        });
       });
     }
 

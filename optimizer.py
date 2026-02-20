@@ -296,7 +296,7 @@ def _expected_improvement(mu, sigma, best_y, xi=0.01):
 
 def bayesian_search(space, eval_fn, budget=100, n_initial=None,
                     progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
-    """Bayesian optimisation with GP-EI. When batch_size > 1, eval_fn(list_of_combos) is used for GPU."""
+    """Bayesian optimisation with GP-EI. When batch_size > 1, eval_fn(list_of_combos) is used."""
     if n_initial is None:
         n_initial = max(10, 2 * space.dim)
     n_initial = min(n_initial, budget)
@@ -348,7 +348,7 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
             if progress_cb:
                 progress_cb(i + 1, budget)
 
-    # Phase 2: GP-guided (batch when batch_size > 1 for GPU)
+    # Phase 2: GP-guided (batch when batch_size > 1)
     completed = n_initial
     n_cand = max(2000, 200 * space.dim)
 
@@ -424,7 +424,7 @@ class _KDE1D:
 
 def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
                progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
-    """Tree-Parzen Estimator optimization. When batch_size > 1, eval_fn(list_of_combos) is used for GPU."""
+    """Tree-Parzen Estimator optimization. When batch_size > 1, eval_fn(list_of_combos) is used."""
     if n_initial is None:
         n_initial = max(20, 3 * space.dim)
     n_initial = min(n_initial, budget)
@@ -483,7 +483,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
             if progress_cb:
                 progress_cb(i + 1, budget)
 
-    # Phase 2: TPE-guided (batch when batch_size > 1 for GPU)
+    # Phase 2: TPE-guided (batch when batch_size > 1)
     completed = n_initial
     n_cand = max(200, 25 * space.dim)
 
@@ -545,7 +545,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
 
 def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
                  progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
-    """Standard (μ/μ_w, λ)-CMA-ES in normalised [0,1]^d space. When batch_size is set, eval_fn(list) used for GPU."""
+    """Standard (μ/μ_w, λ)-CMA-ES in normalised [0,1]^d space. When batch_size is set, eval_fn(list) is used."""
     dim = space.dim
     use_batch = batch_size is not None and batch_size > 1
 
@@ -598,7 +598,7 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
         arx = mean + sigma * (arz @ sqrt_C.T)
         arx = np.clip(arx, 0, 1)
 
-        # Evaluate (batch on GPU when use_batch, else parallel or serial)
+        # Evaluate (batch when use_batch, else parallel or serial)
         n_to_eval = min(lam, budget - evals)
         if cancel_fn and cancel_fn():
             break
@@ -838,7 +838,7 @@ def _nelder_mead(eval_fn_norm, x0, max_iter=50, tol=1e-6):
 
 def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
                        n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
-    """Sobol quasi-random exploration → Nelder-Mead local refinement. When batch_size > 1, Phase 1 uses eval_fn(list) for GPU."""
+    """Sobol quasi-random exploration → Nelder-Mead local refinement. When batch_size > 1, Phase 1 uses eval_fn(list)."""
     if n_sobol is None:
         n_sobol = max(budget * 2 // 3, 10)
     n_sobol = min(n_sobol, budget)
@@ -1252,7 +1252,7 @@ def run_optimization(method, space, eval_fn, *,
             r['score'] = -r.get('score', 0)
             return r
 
-    batch_size = kwargs.get('batch_size')  # When set (e.g. GPU), optimizers call eval_fn(list_of_combos)
+    batch_size = kwargs.get('batch_size')  # When set, optimizers call eval_fn(list_of_combos)
 
     if method == 'grid':
         out = grid_search(space, eval_fn, progress_cb, cancel_fn, n_workers, executor)

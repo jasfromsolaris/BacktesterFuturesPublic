@@ -189,11 +189,11 @@
             </div>
           </div>
           
-          <!-- GPU Stats -->
+          <!-- Compute -->
           <div>
-            <h3 class="text-sm font-semibold text-slate-300 mb-3">GPU</h3>
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">Compute</h3>
             <div id="gpu-info" class="text-sm">
-              <div class="text-slate-400">Loading GPU information...</div>
+              <div class="text-slate-400">CPU only</div>
             </div>
           </div>
         </div>
@@ -267,37 +267,18 @@
       }
     }
 
-    // ── GPU Info (fetched once, cached) ──
     async function fetchGpuInfoOnce() {
-      // Check sessionStorage first (shared across pages)
       const cached = getCachedData('gpuInfoCache');
-      if (cached) {
-        gpuInfoCache = cached;
-        return cached;
-      }
-
-      if (gpuInfoCache !== null) {
-        return gpuInfoCache;
-      }
-      
+      if (cached) { gpuInfoCache = cached; return cached; }
+      if (gpuInfoCache !== null) return gpuInfoCache;
       try {
-        console.log('[GPU] Fetching GPU info (one-time check)...');
         const res = await fetch('/api/gpu-check');
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-        }
-        const data = await res.json();
+        const data = res.ok ? await res.json() : { available: false, compatibility_reason: 'CPU only' };
         gpuInfoCache = data;
         setCachedData('gpuInfoCache', data);
-        console.log('[GPU] GPU info cached:', data);
         return data;
       } catch (e) {
-        console.error('[GPU] Error fetching GPU info:', e);
-        gpuInfoCache = {
-          available: false,
-          compatible: false,
-          compatibility_reason: `Error: ${e.message}`,
-        };
+        gpuInfoCache = { available: false, compatibility_reason: 'CPU only' };
         setCachedData('gpuInfoCache', gpuInfoCache);
         return gpuInfoCache;
       }
@@ -401,43 +382,11 @@
         return;
       }
       
-      if (data.available && data.compatible) {
-        const memGb = data.total_memory_mb ? (data.total_memory_mb / 1024).toFixed(2) : '—';
-        const freeGb = data.free_memory_mb ? (data.free_memory_mb / 1024).toFixed(2) : '—';
-        
-        gpuInfoEl.innerHTML = `
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-            <div>
-              <div class="text-slate-500 text-xs mb-1">Device</div>
-              <div class="text-slate-200 font-mono text-xs">${data.device_name || '—'}</div>
-            </div>
-            <div>
-              <div class="text-slate-500 text-xs mb-1">Total VRAM</div>
-              <div class="text-slate-200 font-mono">${memGb} GB</div>
-            </div>
-            <div>
-              <div class="text-slate-500 text-xs mb-1">Free VRAM</div>
-              <div class="text-slate-200 font-mono">${freeGb} GB</div>
-            </div>
-            <div>
-              <div class="text-slate-500 text-xs mb-1">CUDA Version</div>
-              <div class="text-slate-200 font-mono">${data.cuda_version || '—'}</div>
-            </div>
-          </div>
-          ${data.compute_capability ? `
-            <div class="mt-3">
-              <div class="text-slate-500 text-xs mb-1">Compute Capability</div>
-              <div class="text-slate-300 text-sm">${data.compute_capability[0]}.${data.compute_capability[1]}</div>
-            </div>
-          ` : ''}
-        `;
-      } else {
-        gpuInfoEl.innerHTML = `
-          <div class="text-sm text-slate-400">
-            ${data.compatibility_reason || 'GPU not available'}
-          </div>
-        `;
-      }
+      gpuInfoEl.innerHTML = `
+        <div class="text-sm text-slate-400">
+          ${data.compatibility_reason || 'CPU only'}
+        </div>
+      `;
     }
     
 
@@ -807,14 +756,37 @@
         return;
       }
       
-      const html = savedBacktests.map(bt => {
+      // Fetch full backtest data to check for backtest data
+      const backtestsWithParams = await Promise.all(
+        savedBacktests.map(async (bt) => {
+          try {
+            const res = await fetch(`/api/saved-backtest/${bt.id}`);
+            if (res.ok) {
+              const fullData = await res.json();
+              const hasBacktestData = fullData.data && fullData.data.stats && Object.keys(fullData.data.stats).length > 0;
+              return { ...bt, hasBacktestData };
+            }
+          } catch (e) {
+            console.error('Error fetching backtest:', e);
+          }
+          return { ...bt, hasBacktestData: false };
+        })
+      );
+      
+      const html = backtestsWithParams.map(bt => {
         const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+        const statusIcon = bt.hasBacktestData 
+          ? '<span class="settings-status-icon text-emerald-400 text-xs mr-1.5 shrink-0" title="Has backtest data — Right-click to rename">✓</span>' 
+          : '<span class="settings-status-icon text-amber-500/90 text-xs mr-1.5 shrink-0" title="No backtest data — Right-click to run">×</span>';
         return `
-          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}">
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}" data-name="${(bt.name || '').replace(/"/g, '&quot;')}" title="Right-click for options">
             <div class="flex items-center justify-between">
-              <div class="flex-1 min-w-0">
-                <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
-                <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+              <div class="flex-1 min-w-0 flex items-center">
+                ${statusIcon}
+                <div class="flex-1 min-w-0">
+                  <div class="text-xs font-medium text-slate-200 truncate">${bt.name}</div>
+                  <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+                </div>
               </div>
               <button class="ml-2 px-1.5 py-0.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all text-sm font-bold" onclick="deleteBacktest('${bt.id}', event)" title="Delete settings">
                 ×
@@ -832,7 +804,49 @@
         el.addEventListener('click', (e) => {
           if (e.target.tagName === 'BUTTON') return;
           const id = el.dataset.id;
-          window.location.href = '/'; // Redirect to backtest page to load settings
+          window.location.href = '/'; // Redirect to backtest page (user can load from there)
+        });
+        
+        // Right-click: run backtest (if none) or rename (if has backtest)
+        el.addEventListener('contextmenu', async (e) => {
+          e.preventDefault();
+          const backtestId = el.dataset.id;
+          const hasBacktest = el.dataset.hasBacktest === 'true';
+          const currentName = (el.dataset.name || '').replace(/&quot;/g, '"');
+          if (!hasBacktest) {
+            if (!confirm('Run a backtest on this preset?')) return;
+            const statusSpan = el.querySelector('.settings-status-icon');
+            if (statusSpan) statusSpan.textContent = '…';
+            try {
+              const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, { method: 'POST' });
+              if (res.ok) renderSavedBacktestsList();
+              else {
+                const err = await res.json();
+                alert('Backtest failed: ' + (err.error || res.statusText));
+                renderSavedBacktestsList();
+              }
+            } catch (err) {
+              alert('Error running backtest: ' + err.message);
+              renderSavedBacktestsList();
+            }
+          } else {
+            const newName = prompt('Enter a new name for this preset:', currentName);
+            if (!newName || !newName.trim() || newName.trim() === currentName) return;
+            try {
+              const res = await fetch(`/api/saved-backtest/${backtestId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: newName.trim() }),
+              });
+              if (res.ok) renderSavedBacktestsList();
+              else {
+                const err = await res.json();
+                alert('Error renaming: ' + (err.error || res.statusText));
+              }
+            } catch (err) {
+              alert('Error renaming: ' + err.message);
+            }
+          }
         });
       });
     }

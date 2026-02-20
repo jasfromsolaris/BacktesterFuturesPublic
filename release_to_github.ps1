@@ -6,6 +6,7 @@
 # Usage:
 #   .\release_to_github.ps1 -Version "v1.3.0"           # Build, package, then create release and upload zip
 #   .\release_to_github.ps1 -Version "v1.3.0" -SkipBuild # Only create release + upload (zip must already exist)
+#   .\release_to_github.ps1 -Version "v1.3.0" -MacZipPath "dist\BananaAlgo_v1.3.0-mac.zip"  # Upload Mac zip only (no build)
 #
 # Version must be the exact tag you want on GitHub (e.g. v1.3.0). Same value is written to VERSION.txt in the
 # package so the in-app updater can compare and show "Update available" when a newer release exists.
@@ -13,15 +14,37 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [string]$MacZipPath = ""   # If set, only upload this Mac zip to the existing release (no build, no Windows zip)
 )
 
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $scriptDir
 
+$repo = "jasfromsolaris/BacktesterFuturesPublic"
 $zipName = "BananaAlgo_$Version.zip"
 $zipPath = Join-Path "dist" $zipName
+
+# Upload Mac zip only (to existing release)
+if ($MacZipPath -and $MacZipPath.Trim() -ne "") {
+    $macPath = $MacZipPath
+    if (-not [System.IO.Path]::IsPathRooted($macPath)) { $macPath = Join-Path $scriptDir $macPath }
+    if (-not (Test-Path $macPath)) {
+        Write-Host "ERROR: Mac zip not found: $macPath" -ForegroundColor Red
+        exit 1
+    }
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if (-not $gh) {
+        Write-Host "ERROR: GitHub CLI (gh) not found. Install: winget install GitHub.cli" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "Uploading Mac build to release $Version on $repo..." -ForegroundColor Green
+    & gh release upload $Version $macPath --repo $repo --clobber
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "Done. Release: https://github.com/$repo/releases/tag/$Version" -ForegroundColor Green
+    exit 0
+}
 
 if (-not $SkipBuild) {
     # Try to remove previous build artifacts (avoids "file in use" if nothing has the folder open)
@@ -64,7 +87,6 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "WARNING: gh auth status failed. Run: gh auth login" -ForegroundColor Yellow
 }
 
-$repo = "jasfromsolaris/BacktesterFuturesPublic"
 Write-Host "Creating release $Version on $repo..." -ForegroundColor Green
 & gh release create $Version --repo $repo --title "BananaAlgo $Version" --notes "BananaAlgo $Version. Extract the zip and run BananaAlgo.exe." $zipPath
 if ($LASTEXITCODE -ne 0) {

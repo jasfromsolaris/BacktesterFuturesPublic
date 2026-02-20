@@ -105,13 +105,13 @@ def _simulate_master_one(
     consistency_rule_pct: float,
     pass_fee: float,
     seed: int,
-) -> Tuple[int, int, float, float, int, int]:
+) -> Tuple[int, int, float, int, int, float, int, int]:
     """
     Simulate one master account (simplified for optimizer metrics).
-    Returns: (blown_without_payout, n_payouts, first_payout_amt, total_withdrawn, days_simulated, drawdown_locked)
+    Returns: (blown_without_payout, n_payouts, first_payout_amt, first_payout_day, fourth_payout_day, total_withdrawn, days_simulated, drawdown_locked)
     """
     if len(daily_pnl_arr) == 0:
-        return (0, 0, 0.0, 0.0, 0, 0)
+        return (0, 0, 0.0, 0, 0.0, 0, 0)
 
     np.random.seed(seed)
     balance = starting_balance
@@ -121,6 +121,8 @@ def _simulate_master_one(
     total_profit = 0.0
     best_day_profit = 0.0
     last_payout_day = 0
+    first_payout_day = 0
+    fourth_payout_day = 0
     n_payouts = 0
     first_payout_amt = 0.0
     total_withdrawn = 0.0
@@ -146,7 +148,7 @@ def _simulate_master_one(
 
         if balance <= trailing_stop:
             blown_wo = 1 if n_payouts == 0 else 0
-            return (blown_wo, n_payouts, first_payout_amt, total_withdrawn, day, drawdown_locked)
+            return (blown_wo, n_payouts, first_payout_amt, first_payout_day, fourth_payout_day, total_withdrawn, day, drawdown_locked)
 
         # Consistency check
         max_allowed = total_profit * consistency_rule_pct
@@ -166,6 +168,9 @@ def _simulate_master_one(
                         n_payouts += 1
                         if n_payouts == 1:
                             first_payout_amt = payout_amt
+                            first_payout_day = day
+                        if n_payouts == 4:
+                            fourth_payout_day = day
                         last_payout_day = day
                         best_day_profit = 0.0
                         total_profit = 0.0
@@ -174,11 +179,15 @@ def _simulate_master_one(
                     total_withdrawn += payout_amt
                     balance -= payout_amt
                     n_payouts += 1
+                    if n_payouts == 1:
+                        first_payout_day = day
+                    if n_payouts == 4:
+                        fourth_payout_day = day
                     last_payout_day = day
                     best_day_profit = 0.0
                     total_profit = 0.0
 
-    return (0, n_payouts, first_payout_amt, total_withdrawn, max_days, drawdown_locked)
+    return (0, n_payouts, first_payout_amt, first_payout_day, fourth_payout_day, total_withdrawn, max_days, drawdown_locked)
 
 
 @njit(cache=True, fastmath=True, parallel=True)
@@ -195,17 +204,19 @@ def _run_master_parallel(
     consistency_rule_pct: float,
     pass_fee: float,
     seed_offset: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Run master account simulations in parallel."""
     blown_wo = np.zeros(n_accounts, dtype=np.int8)
     n_payouts_arr = np.zeros(n_accounts, dtype=np.int32)
     first_payout = np.zeros(n_accounts, dtype=np.float64)
+    first_payout_day = np.zeros(n_accounts, dtype=np.int32)
+    fourth_payout_day = np.zeros(n_accounts, dtype=np.int32)
     total_withdrawn = np.zeros(n_accounts, dtype=np.float64)
     days_sim = np.zeros(n_accounts, dtype=np.int32)
     dd_locked = np.zeros(n_accounts, dtype=np.int8)
 
     for i in prange(n_accounts):
-        b, n, f, t, d, dd = _simulate_master_one(
+        b, n, f, fpd, f4pd, t, d, dd = _simulate_master_one(
             daily_pnl_arr, max_days, starting_balance, trailing_drawdown,
             payout_threshold, locked_trailing_stop, min_payout, max_payout_first_3,
             consistency_rule_pct, pass_fee, seed_offset + i,
@@ -213,11 +224,13 @@ def _run_master_parallel(
         blown_wo[i] = b
         n_payouts_arr[i] = n
         first_payout[i] = f
+        first_payout_day[i] = fpd
+        fourth_payout_day[i] = f4pd
         total_withdrawn[i] = t
         days_sim[i] = d
         dd_locked[i] = dd
 
-    return blown_wo, n_payouts_arr, first_payout, total_withdrawn, days_sim, dd_locked
+    return blown_wo, n_payouts_arr, first_payout, first_payout_day, fourth_payout_day, total_withdrawn, days_sim, dd_locked
 
 
 def run_monte_carlo_fast(
@@ -261,7 +274,7 @@ def run_monte_carlo_fast(
 
     # Master phase (only for those who passed)
     if n_passed > 0:
-        blown_wo, n_payouts, first_payout, total_wd, days_sim, dd_locked = _run_master_parallel(
+        blown_wo, n_payouts, first_payout, first_payout_day, fourth_payout_day, total_wd, days_sim, dd_locked = _run_master_parallel(
             funded_arr, n_passed, master_account_sim_length_days,
             starting_balance, trailing_drawdown, payout_threshold, locked_trailing_stop,
             min_payout, max_payout_first_3, consistency_rule_pct, pass_fee,
@@ -271,6 +284,8 @@ def run_monte_carlo_fast(
         blown_wo = np.zeros(0)
         n_payouts = np.zeros(0)
         first_payout = np.zeros(0)
+        first_payout_day = np.zeros(0)
+        fourth_payout_day = np.zeros(0)
         total_wd = np.zeros(0)
         dd_locked = np.zeros(0)
 
@@ -283,7 +298,10 @@ def run_monte_carlo_fast(
 
     # Master stats (per passed account)
     pct_with_payout = (np.sum(n_payouts > 0) / n_passed * 100) if n_passed > 0 else 0
+    pct_with_4_payouts = (np.sum(n_payouts >= 4) / n_passed * 100) if n_passed > 0 else 0
     avg_first = float(np.mean(first_payout[n_payouts > 0])) if np.any(n_payouts > 0) else 0
+    avg_days_to_1_payout = float(np.mean(first_payout_day[n_payouts > 0])) if np.any(n_payouts > 0) else 0
+    avg_days_to_4_payout = float(np.mean(fourth_payout_day[n_payouts >= 4])) if np.any(n_payouts >= 4) else 0
     avg_gross = float(np.mean(total_wd)) if n_passed > 0 else 0
     avg_net = float(np.mean(total_wd - pass_fee)) if n_passed > 0 else 0
     survival_rate = 100 - (np.sum(blown_wo) / n_passed * 100) if n_passed > 0 else 0
@@ -307,7 +325,10 @@ def run_monte_carlo_fast(
         },
         "payouts": {
             "pct_accounts_with_1_payouts": pct_with_payout,
+            "pct_accounts_with_4_payouts": pct_with_4_payouts,
             "avg_amount_1_payout": avg_first,
+            "avg_days_to_1_payout": avg_days_to_1_payout,
+            "avg_days_to_4_payout": avg_days_to_4_payout,
             "total_avg_gross_payouts": avg_gross,
             "total_avg_net_to_trader": avg_net,
             "first_payout_roi": first_roi,

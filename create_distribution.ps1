@@ -99,11 +99,6 @@ SYSTEM REQUIREMENTS:
 - 4 GB RAM minimum
 - 500 MB free disk space
 
-OPTIONAL (for GPU acceleration in optimizer):
-- NVIDIA GPU with CUDA support
-- NVIDIA CUDA Toolkit installed (required for nvvm.dll; download: https://developer.nvidia.com/cuda-downloads). Add the CUDA bin folder to PATH if needed.
-- If you see "libNVVM cannot be found" or "nvvm.dll not found", install CUDA Toolkit; the app will fall back to CPU otherwise.
-
 USAGE:
 - Double-click the executable to start
 - The app will open in a native window

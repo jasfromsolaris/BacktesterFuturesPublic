@@ -807,7 +807,10 @@
       const pctWith1PayoutDecimal = pctWith1Payout / 100;
       const avg1stPayout = (data.payouts && data.payouts.avg_amount_1_payout) || 0;
       const costToFirstPayout = pctWith1PayoutDecimal > 0 ? calcTotalInvestment / pctWith1PayoutDecimal : 0;
-      
+      const numAttempts = data.breakeven_roi.num_qualification_attempts ?? data.num_simulations ?? 0;
+      const totalNetProfit = data.breakeven_roi.total_net_profit ?? ((data.breakeven_roi.expected_net_profit_per_attempt || 0) * numAttempts);
+      const expectedNetProfitTooltip = `<strong>Expected Net Profit/Attempt = Total Net Profit ÷ # Qualification Attempts</strong><br><br>Total Net Profit = Σ(withdrawals - pass fee) per funded account<br># Attempts = ${numAttempts.toLocaleString()} simulations<br><br>= $${totalNetProfit.toFixed(2)} ÷ ${numAttempts.toLocaleString()}<br>= $${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}<br><br>Positive = profitable long-term across many attempts.`;
+
       html.push(`
         <div class="bg-slate-900  border border-slate-800 p-4">
           <h3 class="text-sm font-semibold text-slate-300 mb-3">3. Breakeven & ROI Analysis</h3>
@@ -815,7 +818,7 @@
             ${statCard('Cost to Fund', `$${calcTotalInvestment.toFixed(2)}`, 'text-blue-400', `<strong>Cost to Fund = (Eval Cost / Pass Rate) + Pass Fee</strong><br><br>= ($${evalCost} / ${passRateDecimal.toFixed(3)}) + $${passFee.toFixed(2)}<br>= $${costToFundBase.toFixed(2)} + $${passFee.toFixed(2)}<br>= $${calcTotalInvestment.toFixed(2)}<br><br>Total upfront cost to get a funded account.`)}
             ${statCard('Cost to First Payout', `$${costToFirstPayout.toFixed(2)}`, 'text-amber-400', `<strong>Cost to First Payout = Cost to Fund / % Getting Payout</strong><br><br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1Payout.toFixed(1)}%<br>= $${calcTotalInvestment.toFixed(2)} / ${pctWith1PayoutDecimal.toFixed(3)}<br>= $${costToFirstPayout.toFixed(2)}<br><br>Accounts for funded accounts that blow out before first payout.`)}
             ${statCard('First Payout ROI', `$${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`, 'text-emerald-400', `<strong>First Payout ROI = Avg First Payout Amount - Cost to First Payout</strong><br><br>Avg First Payout = $${avg1stPayout.toFixed(2)}<br>Cost to First Payout = $${costToFirstPayout.toFixed(2)}<br><br>ROI = $${avg1stPayout.toFixed(2)} - $${costToFirstPayout.toFixed(2)}<br>= $${(data.breakeven_roi.first_payout_roi || 0).toFixed(2)}`)}
-            ${statCard('Expected Net Profit/Attempt', `$${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}`, 'text-emerald-400', 'Expected profit per qualification attempt. Positive means profitable long-term. Calculated from pass rate and average account profits.')}
+            ${statCard('Expected Net Profit/Attempt', `$${(data.breakeven_roi.expected_net_profit_per_attempt || 0).toFixed(2)}`, 'text-emerald-400', expectedNetProfitTooltip)}
           </div>
         </div>
       `);

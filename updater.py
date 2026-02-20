@@ -113,7 +113,12 @@ def get_latest_release_from_github():
             data = json.loads(response.read())
         tag_name = data.get('tag_name', '').strip() or None
         assets = data.get('assets', [])
-        zip_asset = next((a for a in assets if (a.get('name') or '').lower().endswith('.zip')), None)
+        zip_assets = [a for a in assets if (a.get('name') or '').lower().endswith('.zip')]
+        # Prefer platform-specific asset: -mac.zip on macOS, otherwise zip without -mac on Windows
+        if sys.platform == 'darwin':
+            zip_asset = next((a for a in zip_assets if '-mac' in (a.get('name') or '')), next(iter(zip_assets), None))
+        else:
+            zip_asset = next((a for a in zip_assets if '-mac' not in (a.get('name') or '')), next(iter(zip_assets), None))
         download_url = zip_asset.get('browser_download_url') if zip_asset else None
         release_info = {
             'tag': tag_name,
@@ -416,19 +421,34 @@ def apply_bundled_update(download_url: str):
         extract_dir.mkdir(exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(extract_dir)
-        # Find BananaAlgo.exe and VERSION.txt (may be in root or in BananaAlgo_vX.Y.Z/)
+        # Find executable and VERSION.txt (may be in root or in BananaAlgo_vX.Y.Z/)
+        # Windows: BananaAlgo.exe; macOS: BananaAlgo (binary) or BananaAlgo.app (bundle)
         new_exe = None
         new_version = None
+        new_app_bundle = None  # macOS .app directory
         for root, dirs, files in os.walk(extract_dir):
             for f in files:
                 if f == "BananaAlgo.exe":
                     new_exe = Path(root) / f
+                if f == "BananaAlgo" and (Path(root) / f).is_file():
+                    # macOS binary (no extension)
+                    new_exe = Path(root) / f
                 if f == "VERSION.txt":
                     new_version = Path(root) / f
-        if not new_exe or not new_version:
+            for d in dirs:
+                if d == "BananaAlgo.app":
+                    new_app_bundle = Path(root) / d
+                    break
+        if not new_version:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return (False, "Update zip missing VERSION.txt.")
+        if sys.platform == "win32" and not new_exe:
             shutil.rmtree(tmpdir, ignore_errors=True)
             return (False, "Update zip missing BananaAlgo.exe or VERSION.txt.")
-        # Create a script that runs after we exit: wait for process to end, copy exe + VERSION.txt, start new exe, delete temp dir
+        if sys.platform == "darwin" and not new_exe and not new_app_bundle:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return (False, "Update zip missing BananaAlgo or BananaAlgo.app or VERSION.txt.")
+        # Create a script that runs after we exit: wait for process to end, copy files, start new app, delete temp dir
         if sys.platform == "win32":
             script = tmpdir / "apply_update.bat"
             # Use quoted set so paths with spaces work
@@ -455,9 +475,49 @@ def apply_bundled_update(download_url: str):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+        elif sys.platform == "darwin":
+            # macOS: shell script waits for us to exit, copies binary or .app + VERSION, re-launches, cleans up
+            if not new_exe and not new_app_bundle:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                return (False, "Update zip missing BananaAlgo or BananaAlgo.app.")
+            script = tmpdir / "apply_update.sh"
+            target_binary = exe_dir / "BananaAlgo"
+            target_version = exe_dir / "VERSION.txt"
+            if new_app_bundle:
+                # Copy .app to same directory as current app (exe_dir is .../MacOS when running from .app)
+                app_parent = exe_dir.parent.parent.parent  # e.g. /Applications when running from /Applications/BananaAlgo.app
+                target_app = app_parent / "BananaAlgo.app"
+                script_content = (
+                    "#!/bin/bash\n"
+                    f'sleep 2\n'
+                    f'cp -R "{new_app_bundle}" "{app_parent}/"\n'
+                    f'cp "{new_version}" "{target_version}"\n'
+                    f'rm -rf "{tmpdir}"\n'
+                    f'open -a "BananaAlgo"\n'
+                )
+            else:
+                script_content = (
+                    "#!/bin/bash\n"
+                    f'sleep 2\n'
+                    f'cp "{new_exe}" "{target_binary}"\n'
+                    f'cp "{new_version}" "{target_version}"\n'
+                    f'chmod +x "{target_binary}"\n'
+                    f'rm -rf "{tmpdir}"\n'
+                    f'nohup "{target_binary}" > /dev/null 2>&1 &\n'
+                )
+            script.write_text(script_content, encoding="utf-8")
+            script.chmod(0o755)
+            subprocess.Popen(
+                ["/bin/bash", str(script)],
+                start_new_session=True,
+                cwd=str(tmpdir),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         else:
             shutil.rmtree(tmpdir, ignore_errors=True)
-            return (False, "Auto-update is only supported on Windows.")
+            return (False, "Auto-update is only supported on Windows and macOS.")
     except urllib.error.URLError as e:
         shutil.rmtree(tmpdir, ignore_errors=True)
         return (False, f"Download failed: {e}")

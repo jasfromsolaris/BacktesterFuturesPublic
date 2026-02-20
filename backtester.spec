@@ -15,13 +15,15 @@ base_dir = Path(os.getcwd()).absolute()
 # Collect all data files
 # Note: optimizer_templates and saved_backtests are NOT included
 # These folders will be created empty at runtime by the app
-datas = [
+_datasets = [
     (str(base_dir / 'static'), 'static'),
     (str(base_dir / 'data'), 'data'),
-    (str(base_dir / 'app_icon.ico'), '.'),
     (str(base_dir / 'set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png'), 'static'),
     (str(base_dir / 'VERSION.txt'), '.'),
 ]
+if (base_dir / 'app_icon.ico').exists():
+    _datasets.append((str(base_dir / 'app_icon.ico'), '.'))
+datas = _datasets
 
 # Hidden imports (modules that PyInstaller might miss)
 hiddenimports = [
@@ -45,10 +47,6 @@ hiddenimports = [
     'starlette.routing',
     'starlette.responses',
     'numba',
-    'numba.cuda',
-    'numba.cuda.cudadrv',
-    'numba.cuda.cudadrv.driver',
-    'numba.cuda.cudadrv.nvvm',
     'numba.core',
     'numba.core.types',
     'numba.core.typing',
@@ -125,5 +123,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(base_dir / 'app_icon.ico'),
+    # Icon: .icns on macOS (add app_icon.icns for Mac build), .ico on Windows
+    icon=(str(base_dir / 'app_icon.icns') if (base_dir / 'app_icon.icns').exists() else str(base_dir / 'app_icon.ico') if (base_dir / 'app_icon.ico').exists() else None),
 )
