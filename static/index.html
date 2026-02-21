@@ -229,6 +229,9 @@
     <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
       <!-- Navigation Section -->
       <div class="p-2 space-y-1">
+        <a href="/agent" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Agent
+        </a>
         <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">
           Backtest
         </a>
@@ -1362,6 +1365,12 @@
     }
 
     // ── Read form into params object ──
+    function parseLocaleNum(val, isInt) {
+      if (val === '' || val == null) return isInt ? 0 : 0;
+      const s = String(val).replace(',', '.');
+      const n = isInt ? parseInt(s, 10) : parseFloat(s);
+      return (isInt ? (Number.isNaN(n) ? 0 : n) : (Number.isNaN(n) ? 0 : n));
+    }
     function readForm() {
       const params = {};
       document.querySelectorAll('#params-panel input').forEach(input => {
@@ -1370,11 +1379,10 @@
           params[input.name] = input.checked;
         } else {
           const v = input.value;
-          // Determine int vs float from step attribute
           if (input.step === '1') {
-            params[input.name] = parseInt(v) || 0;
+            params[input.name] = parseLocaleNum(v, true);
           } else {
-            params[input.name] = parseFloat(v) || 0;
+            params[input.name] = parseLocaleNum(v, false);
           }
         }
       });
@@ -2186,21 +2194,22 @@
 
     function readPropParams() {
       const maxSimDays = document.getElementById('prop-max-sim-days').value;
+      const sb = parseLocaleNum(document.getElementById('prop-starting-balance').value, false) || 50000;
       return {
-        num_simulations: parseInt(document.getElementById('prop-num-sims').value) || 10000,
-        max_qualification_days: parseInt(document.getElementById('prop-max-qual-days').value) || 30,
-        master_account_sim_length_days: parseInt(document.getElementById('prop-master-days').value) || 365,
-        eval_cost: parseFloat(document.getElementById('prop-eval-cost').value) || 40,
-        pass_fee: parseFloat(document.getElementById('prop-pass-fee').value) || 150,
-        starting_balance: parseFloat(document.getElementById('prop-starting-balance').value) || 50000,
-        trailing_drawdown: parseFloat(document.getElementById('prop-trailing-dd').value) || 2500,
-        profit_target: parseFloat(document.getElementById('prop-profit-target').value) || 3000,
-        payout_threshold: parseFloat(document.getElementById('prop-payout-threshold').value) || 52600,
-        locked_trailing_stop: parseFloat(document.getElementById('prop-starting-balance').value) + 100 || 50100,
-        min_payout: parseFloat(document.getElementById('prop-min-payout').value) || 1000,
-        max_payout_first_3: parseFloat(document.getElementById('prop-max-payout').value) || 1500,
-        consistency_rule_pct: parseFloat(document.getElementById('prop-consistency-pct').value) / 100 || 0.40,
-        max_simulation_days: maxSimDays ? parseInt(maxSimDays) : null,
+        num_simulations: parseLocaleNum(document.getElementById('prop-num-sims').value, true) || 10000,
+        max_qualification_days: parseLocaleNum(document.getElementById('prop-max-qual-days').value, true) || 30,
+        master_account_sim_length_days: parseLocaleNum(document.getElementById('prop-master-days').value, true) || 365,
+        eval_cost: parseLocaleNum(document.getElementById('prop-eval-cost').value, false) || 40,
+        pass_fee: parseLocaleNum(document.getElementById('prop-pass-fee').value, false) || 150,
+        starting_balance: sb,
+        trailing_drawdown: parseLocaleNum(document.getElementById('prop-trailing-dd').value, false) || 2500,
+        profit_target: parseLocaleNum(document.getElementById('prop-profit-target').value, false) || 3000,
+        payout_threshold: parseLocaleNum(document.getElementById('prop-payout-threshold').value, false) || 52600,
+        locked_trailing_stop: sb + 100 || 50100,
+        min_payout: parseLocaleNum(document.getElementById('prop-min-payout').value, false) || 1000,
+        max_payout_first_3: parseLocaleNum(document.getElementById('prop-max-payout').value, false) || 1500,
+        consistency_rule_pct: (parseLocaleNum(document.getElementById('prop-consistency-pct').value, false) || 40) / 100,
+        max_simulation_days: maxSimDays ? parseLocaleNum(maxSimDays, true) : null,
       };
     }
 
@@ -3283,7 +3292,7 @@
             const maxI = row.querySelector('.opt-range-max');
             const stepI = row.querySelector('.opt-range-step');
             const updateNumericStyle = () => {
-              const isRange = parseFloat(minI.value) !== parseFloat(maxI.value);
+              const isRange = parseLocaleNum(minI.value, false) !== parseLocaleNum(maxI.value, false);
               row.classList.toggle('border-purple-700/50', isRange);
               updateSelectedCount();
             };
@@ -3311,9 +3320,9 @@
         const maxI = row.querySelector('.opt-range-max');
         const stepI = row.querySelector('.opt-range-step');
         if (minI && maxI && stepI) {
-          const lo = parseFloat(minI.value);
-          const hi = parseFloat(maxI.value);
-          const st = parseFloat(stepI.value);
+          const lo = parseLocaleNum(minI.value, false);
+          const hi = parseLocaleNum(maxI.value, false);
+          const st = parseLocaleNum(stepI.value, false);
           if (lo !== hi && st > 0) {
             count++;
             hasRange = true;
@@ -3371,7 +3380,7 @@
             const dimMinimum = count * 15;
             suggested = Math.max(suggested, Math.min(dimMinimum, totalCombos));
 
-            const currentBudget = parseInt(document.getElementById('opt-budget')?.value) || 200;
+            const currentBudget = parseLocaleNum(document.getElementById('opt-budget')?.value, true) || 200;
             const pctCoverage = totalCombos > 0 ? Math.min((currentBudget / totalCombos * 100), 100).toFixed(1) : 0;
 
             rec = `${totalCombos.toLocaleString()} total combos across ${count} variables. Suggested budget: ~${suggested}. `;
@@ -3449,18 +3458,18 @@
         direction: document.getElementById('opt-direction').value,
         customFormula: document.getElementById('opt-custom-formula')?.value || '',
         method: document.getElementById('opt-method').value,
-        budget: parseInt(document.getElementById('opt-budget').value) || 200,
-        mcSims: parseInt(document.getElementById('opt-mc-sims').value) || 2000,
+        budget: parseLocaleNum(document.getElementById('opt-budget').value, true) || 200,
+        mcSims: parseLocaleNum(document.getElementById('opt-mc-sims').value, true) || 2000,
         validation: document.getElementById('opt-validation').value,
         wfa: {
-          splits: parseInt(document.getElementById('opt-wfa-splits')?.value) || 5,
+          splits: parseLocaleNum(document.getElementById('opt-wfa-splits')?.value, true) || 5,
           mode: document.getElementById('opt-wfa-mode')?.value || 'anchored',
         },
         cpcv: {
-          groups: parseInt(document.getElementById('opt-cpcv-groups')?.value) || 6,
-          testGroups: parseInt(document.getElementById('opt-cpcv-test')?.value) || 2,
-          purge: parseFloat(document.getElementById('opt-cpcv-purge')?.value) || 1,
-          embargo: parseFloat(document.getElementById('opt-cpcv-embargo')?.value) || 1,
+          groups: parseLocaleNum(document.getElementById('opt-cpcv-groups')?.value, true) || 6,
+          testGroups: parseLocaleNum(document.getElementById('opt-cpcv-test')?.value, true) || 2,
+          purge: parseLocaleNum(document.getElementById('opt-cpcv-purge')?.value, false) || 1,
+          embargo: parseLocaleNum(document.getElementById('opt-cpcv-embargo')?.value, false) || 1,
         },
         params: [],
       };
@@ -3474,9 +3483,9 @@
         } else {
           state.params.push({
             name,
-            min: parseFloat(row.querySelector('.opt-range-min')?.value) ?? 0,
-            max: parseFloat(row.querySelector('.opt-range-max')?.value) ?? 0,
-            step: parseFloat(row.querySelector('.opt-range-step')?.value) ?? 1,
+            min: parseLocaleNum(row.querySelector('.opt-range-min')?.value, false) ?? 0,
+            max: parseLocaleNum(row.querySelector('.opt-range-max')?.value, false) ?? 0,
+            step: parseLocaleNum(row.querySelector('.opt-range-step')?.value, false) ?? 1,
           });
         }
       });
@@ -3627,22 +3636,22 @@
 
     function readOptimizerConfig() {
       const method    = document.getElementById('opt-method').value;
-      const budget    = parseInt(document.getElementById('opt-budget').value) || 200;
+      const budget    = parseLocaleNum(document.getElementById('opt-budget').value, true) || 200;
       const objective = document.getElementById('opt-objective').value;
       const direction = document.getElementById('opt-direction').value;
       const customFormula = objective === 'custom' ? document.getElementById('opt-custom-formula').value : null;
-      const mcSims = parseInt(document.getElementById('opt-mc-sims').value) || 2000;
+      const mcSims = parseLocaleNum(document.getElementById('opt-mc-sims').value, true) || 2000;
       // Validation
       const validation = document.getElementById('opt-validation').value;
       const validationParams = {};
       if (validation === 'wfa') {
-        validationParams.n_splits = parseInt(document.getElementById('opt-wfa-splits').value) || 5;
+        validationParams.n_splits = parseLocaleNum(document.getElementById('opt-wfa-splits').value, true) || 5;
         validationParams.anchored = document.getElementById('opt-wfa-mode').value === 'anchored';
       } else if (validation === 'cpcv') {
-        validationParams.n_groups = parseInt(document.getElementById('opt-cpcv-groups').value) || 6;
-        validationParams.n_test_groups = parseInt(document.getElementById('opt-cpcv-test').value) || 2;
-        validationParams.purge_pct = parseFloat(document.getElementById('opt-cpcv-purge').value) || 1.0;
-        validationParams.embargo_pct = parseFloat(document.getElementById('opt-cpcv-embargo').value) || 1.0;
+        validationParams.n_groups = parseLocaleNum(document.getElementById('opt-cpcv-groups').value, true) || 6;
+        validationParams.n_test_groups = parseLocaleNum(document.getElementById('opt-cpcv-test').value, true) || 2;
+        validationParams.purge_pct = parseLocaleNum(document.getElementById('opt-cpcv-purge').value, false) || 1.0;
+        validationParams.embargo_pct = parseLocaleNum(document.getElementById('opt-cpcv-embargo').value, false) || 1.0;
       }
 
       const params = [];
@@ -3661,9 +3670,9 @@
             boolOverrides[paramDef.name] = (state === 'true');
           }
         } else {
-          const minVal = parseFloat(row.querySelector('.opt-range-min').value);
-          const maxVal = parseFloat(row.querySelector('.opt-range-max').value);
-          const stepVal = parseFloat(row.querySelector('.opt-range-step').value);
+          const minVal = parseLocaleNum(row.querySelector('.opt-range-min').value, false);
+          const maxVal = parseLocaleNum(row.querySelector('.opt-range-max').value, false);
+          const stepVal = parseLocaleNum(row.querySelector('.opt-range-step').value, false);
           if (minVal !== maxVal) {
             // min ≠ max → optimize this parameter
             params.push({ name: paramDef.name, label: paramDef.label, type: paramDef.type, min: minVal, max: maxVal, step: stepVal });
@@ -3677,8 +3686,8 @@
 
       const sessionStartEl = document.getElementById('opt-session-start-hour');
       const sessionEndEl = document.getElementById('opt-session-end-hour');
-      const sessionStartHour = (sessionStartEl && sessionStartEl.value.trim() !== '') ? parseInt(sessionStartEl.value) : null;
-      const sessionEndHour = (sessionEndEl && sessionEndEl.value.trim() !== '') ? parseInt(sessionEndEl.value) : null;
+      const sessionStartHour = (sessionStartEl && sessionStartEl.value.trim() !== '') ? parseLocaleNum(sessionStartEl.value, true) : null;
+      const sessionEndHour = (sessionEndEl && sessionEndEl.value.trim() !== '') ? parseLocaleNum(sessionEndEl.value, true) : null;
       const sessionFilterValid = sessionStartHour != null && !Number.isNaN(sessionStartHour) && sessionEndHour != null && !Number.isNaN(sessionEndHour) && sessionStartHour >= 0 && sessionStartHour <= 23 && sessionEndHour >= 0 && sessionEndHour <= 23 && sessionStartHour !== sessionEndHour;
 
       const config = { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, DataFile: dataFile };

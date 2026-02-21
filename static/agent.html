@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <script>(function(){var t;try{t=localStorage.getItem('bananaalgo-ui-theme')||'slate-dark';}catch(e){t='slate-dark';}document.documentElement.classList.add(t==='jet-black'?'theme-jet-black':'theme-slate-dark');})();</script>
+  <link rel="stylesheet" href="/static/theme.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent - BananaAlgo</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/static/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: { extend: { fontFamily: { sans: ['Inter', 'sans-serif'] } } }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    header { -webkit-app-region: drag; }
+    .nav-link, button, input, textarea { -webkit-app-region: no-drag !important; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
+
+  <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
+    <div class="flex items-center gap-3">
+      <img src="/static/set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png" alt="BananaAlgo" class="h-6 w-6 object-contain">
+      <h1 class="text-lg font-semibold tracking-tight">BananaAlgo Agent</h1>
+    </div>
+    <div id="data-info" class="text-xs text-slate-500"></div>
+  </header>
+
+  <div class="flex flex-1 overflow-hidden">
+    <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
+      <div class="p-2 space-y-1">
+        <a href="/agent" class="nav-link active w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">Agent</a>
+        <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Backtest</a>
+        <a href="/optimize" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Optimize</a>
+        <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Stats</a>
+        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Funded Stats</a>
+        <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Guide</a>
+        <a href="/community" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Community</a>
+        <a href="/downloads" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Downloads</a>
+        <a href="/settings" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">Settings</a>
+      </div>
+      <div class="border-t border-slate-800 px-2 py-3 flex-1 overflow-y-auto flex flex-col min-h-0">
+        <h3 class="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider px-2">Saved Chats</h3>
+        <button id="new-chat-btn" class="w-full py-2 px-3 mb-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors">
+          + New Chat
+        </button>
+        <div id="saved-chats-list" class="space-y-1 overflow-y-auto flex-1 min-h-0">
+          <!-- Saved chats populated here -->
+        </div>
+        <p class="text-xs text-slate-500 mt-3 px-2 pt-2 border-t border-slate-800">
+          Configure your LLM in Settings (e.g. Kimi 2.5 via NVIDIA API).
+        </p>
+      </div>
+    </aside>
+
+    <main class="flex-1 flex flex-col overflow-hidden bg-slate-950">
+      <div id="chat-messages" class="flex-1 overflow-y-auto p-4 space-y-4"></div>
+      <div class="border-t border-slate-800 p-4 shrink-0">
+        <form id="chat-form" class="flex gap-2">
+          <textarea id="chat-input" rows="1" placeholder="e.g. Load '30 con gamba' and run a backtest..."
+            class="flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-slate-200 placeholder-slate-500 resize-none focus:border-blue-500 focus:outline-none"
+            style="min-height: 44px; max-height: 120px;"></textarea>
+          <button type="submit" id="chat-send" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded transition-colors shrink-0">
+            Send
+          </button>
+        </form>
+        <p id="agent-error" class="mt-2 text-xs text-red-400 hidden"></p>
+        <p id="agent-status" class="mt-1 text-xs text-slate-500 hidden"></p>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const LLM_SETTINGS_KEY = 'bananaalgo-llm-settings';
+    const CHATS_KEY = 'bananaalgo-agent-chats';
+    let messages = [];
+    let currentChatId = null;
+
+    function getChats() {
+      try {
+        const raw = localStorage.getItem(CHATS_KEY);
+        if (!raw) return {};
+        return JSON.parse(raw);
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function saveChats(chats) {
+      try {
+        localStorage.setItem(CHATS_KEY, JSON.stringify(chats));
+      } catch (e) {
+        console.warn('Failed to save chats:', e);
+      }
+    }
+
+    function getChatOrder() {
+      try {
+        const raw = localStorage.getItem(CHATS_KEY + '-order');
+        if (!raw) return [];
+        return JSON.parse(raw);
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveChatOrder(order) {
+      try {
+        localStorage.setItem(CHATS_KEY + '-order', JSON.stringify(order));
+      } catch (e) {}
+    }
+
+    function createOrUpdateChat(id, name, msgs) {
+      const chats = getChats();
+      const order = getChatOrder();
+      const now = new Date().toISOString();
+      const existing = chats[id];
+      const chat = {
+        id,
+        name: name || (existing?.name) || 'New Chat',
+        messages: msgs,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+      chats[id] = chat;
+      if (!order.includes(id)) {
+        order.unshift(id);
+      } else {
+        order.splice(order.indexOf(id), 1);
+        order.unshift(id);
+      }
+      saveChats(chats);
+      saveChatOrder(order.slice(0, 100));
+      return chat;
+    }
+
+    function deleteChat(id) {
+      const chats = getChats();
+      const order = getChatOrder();
+      delete chats[id];
+      const idx = order.indexOf(id);
+      if (idx >= 0) order.splice(idx, 1);
+      saveChats(chats);
+      saveChatOrder(order);
+      if (currentChatId === id) {
+        currentChatId = null;
+        messages = [];
+        renderMessages([]);
+      }
+      renderSavedChatsList();
+    }
+
+    function loadChat(id) {
+      const chats = getChats();
+      const chat = chats[id];
+      if (!chat) return;
+      currentChatId = id;
+      messages = chat.messages || [];
+      renderMessages(messages);
+      renderSavedChatsList();
+    }
+
+    function renderMessages(msgs) {
+      const container = document.getElementById('chat-messages');
+      if (!container) return;
+      container.innerHTML = '';
+      (msgs || []).forEach(m => {
+        if (m.role === 'user') {
+          appendMessage('user', m.content);
+        } else if (m.role === 'assistant') {
+          appendMessage('assistant', m.content || '', m.reasoning || '');
+        }
+      });
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function renderSavedChatsList() {
+      const list = document.getElementById('saved-chats-list');
+      if (!list) return;
+      const chats = getChats();
+      const order = getChatOrder();
+      const ids = order.filter(id => chats[id]);
+      if (ids.length === 0) {
+        list.innerHTML = '<p class="text-xs text-slate-500 px-2 py-2">No saved chats</p>';
+        return;
+      }
+      list.innerHTML = ids.map(id => {
+        const c = chats[id];
+        const name = (c?.name || 'Chat').substring(0, 28) + (c?.name?.length > 28 ? '…' : '');
+        const date = c?.updatedAt ? new Date(c.updatedAt).toLocaleDateString() : '';
+        const active = currentChatId === id ? ' bg-slate-700' : '';
+        return `
+          <div class="group relative bg-slate-800 hover:bg-slate-700 p-2.5 rounded cursor-pointer transition-colors${active}" data-id="${id}" title="${escapeAttr(c?.name || '')}">
+            <div class="text-xs font-medium text-slate-200 truncate pr-6">${escapeHtml(name)}</div>
+            <div class="text-[10px] text-slate-500 mt-0.5">${date}</div>
+            <button class="chat-delete-btn absolute top-2 right-2 w-5 h-5 flex items-center justify-center text-slate-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity rounded" data-id="${id}" title="Delete">×</button>
+          </div>
+        `;
+      }).join('');
+      list.querySelectorAll('[data-id]').forEach(el => {
+        if (el.classList.contains('chat-delete-btn')) return;
+        el.addEventListener('click', (e) => {
+          if (e.target.closest('.chat-delete-btn')) return;
+          loadChat(el.dataset.id);
+        });
+      });
+      list.querySelectorAll('.chat-delete-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (confirm('Delete this chat?')) deleteChat(btn.dataset.id);
+        });
+      });
+    }
+
+    function escapeAttr(s) {
+      const div = document.createElement('div');
+      div.textContent = s || '';
+      return div.innerHTML.replace(/"/g, '&quot;');
+    }
+
+    function getLLMSettings() {
+      try {
+        const raw = localStorage.getItem(LLM_SETTINGS_KEY);
+        if (!raw) return null;
+        const s = JSON.parse(raw);
+        if (!s.api_key || !s.api_key.trim()) return null;
+        return s;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function showError(msg) {
+      const el = document.getElementById('agent-error');
+      if (el) {
+        el.textContent = msg;
+        el.classList.remove('hidden');
+      }
+    }
+
+    function hideError() {
+      const el = document.getElementById('agent-error');
+      if (el) el.classList.add('hidden');
+    }
+
+    function showStatus(msg) {
+      const el = document.getElementById('agent-status');
+      if (el) {
+        el.textContent = msg;
+        el.classList.remove('hidden');
+      }
+    }
+
+    function hideStatus() {
+      const el = document.getElementById('agent-status');
+      if (el) el.classList.add('hidden');
+    }
+
+    function appendMessage(role, content, reasoning) {
+      const container = document.getElementById('chat-messages');
+      if (!container) return;
+      const div = document.createElement('div');
+      div.className = role === 'user'
+        ? 'flex justify-end'
+        : 'flex justify-start flex-col items-start gap-2';
+      const bubble = document.createElement('div');
+      bubble.className = role === 'user'
+        ? 'max-w-[85%] bg-blue-600/80 text-white rounded-lg px-4 py-2 text-sm'
+        : 'max-w-[85%] bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-sm text-slate-200 whitespace-pre-wrap';
+      bubble.textContent = content;
+      div.appendChild(bubble);
+      if (role === 'assistant' && reasoning && reasoning.trim()) {
+        const thinkingDiv = document.createElement('details');
+        thinkingDiv.className = 'max-w-[85%] w-full';
+        thinkingDiv.innerHTML = `
+          <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-400 select-none py-1">Show model thinking</summary>
+          <div class="mt-2 p-3 bg-slate-900/80 border border-slate-700 rounded-lg text-xs text-slate-400 whitespace-pre-wrap font-mono">${escapeHtml(reasoning)}</div>
+        `;
+        div.appendChild(thinkingDiv);
+      }
+      container.appendChild(div);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    function appendStreamingBubble() {
+      const container = document.getElementById('chat-messages');
+      if (!container) return null;
+      const wrap = document.createElement('div');
+      wrap.id = 'streaming-bubble';
+      wrap.className = 'flex justify-start flex-col items-start gap-2 max-w-[85%] w-full';
+      const reasoningEl = document.createElement('div');
+      reasoningEl.className = 'w-full p-3 bg-slate-900/80 border border-slate-700 rounded-lg text-xs text-slate-400 whitespace-pre-wrap font-mono max-h-48 overflow-y-auto';
+      reasoningEl.textContent = 'Thinking…';
+      const contentEl = document.createElement('div');
+      contentEl.className = 'w-full p-4 bg-slate-800 border border-slate-700 rounded-lg text-sm text-slate-200 whitespace-pre-wrap';
+      contentEl.textContent = '';
+      wrap.appendChild(reasoningEl);
+      wrap.appendChild(contentEl);
+      container.appendChild(wrap);
+      container.scrollTop = container.scrollHeight;
+      return { wrap, reasoningEl, contentEl };
+    }
+
+    function getStreamingBubble() {
+      const wrap = document.getElementById('streaming-bubble');
+      if (!wrap) return null;
+      const reasoningEl = wrap.querySelector('div:first-child');
+      const contentEl = wrap.querySelector('div:last-child');
+      return { wrap, reasoningEl, contentEl };
+    }
+
+    function appendToStreamingBubble(reasoning, content) {
+      const b = getStreamingBubble();
+      if (!b) return;
+      if (reasoning) {
+        if (b.reasoningEl.textContent === 'Thinking…') b.reasoningEl.textContent = '';
+        b.reasoningEl.textContent += reasoning;
+      }
+      if (content) {
+        if (b.reasoningEl.textContent === 'Thinking…') b.reasoningEl.textContent = '';
+        b.contentEl.textContent += content;
+      }
+      const container = document.getElementById('chat-messages');
+      if (container) container.scrollTop = container.scrollHeight;
+    }
+
+    function removeStreamingBubble() {
+      const el = document.getElementById('streaming-bubble');
+      if (el) el.remove();
+    }
+
+    async function sendMessage(text) {
+      const input = document.getElementById('chat-input');
+      const sendBtn = document.getElementById('chat-send');
+      if (!text.trim() || !input || !sendBtn) return;
+
+      const llmConfig = getLLMSettings();
+      if (!llmConfig) {
+        showError('Configure your LLM in Settings first (Provider, API Key, Model).');
+        return;
+      }
+
+      hideError();
+      messages.push({ role: 'user', content: text.trim() });
+      appendMessage('user', text.trim());
+      saveCurrentChat();
+      input.value = '';
+      input.style.height = 'auto';
+      sendBtn.disabled = true;
+      appendStreamingBubble();
+      showStatus('Calling LLM...');
+
+      try {
+        const res = await fetch('/api/agent/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: text.trim(),
+            messages: messages.slice(0, -1),
+            llm_config: {
+              provider: llmConfig.provider || 'nvidia',
+              base_url: llmConfig.base_url || 'https://integrate.api.nvidia.com/v1',
+              model: llmConfig.model || 'moonshotai/kimi-k2.5',
+              api_key: llmConfig.api_key,
+              thinking: !!llmConfig.thinking,
+            },
+          }),
+        });
+        hideStatus();
+
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showError(err.error || `HTTP ${res.status}`);
+          removeStreamingBubble();
+          sendBtn.disabled = false;
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let reply = '';
+        let reasoning = '';
+        let currentEvent = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const parts = buf.split('\n\n');
+          buf = parts.pop() || '';
+          for (const block of parts) {
+            const lines = block.split('\n');
+            for (const line of lines) {
+              if (line.startsWith('event: ')) {
+                currentEvent = line.slice(7).trim();
+              } else if (line.startsWith('data: ')) {
+                const raw = line.slice(6);
+                try {
+                  const parsed = JSON.parse(raw);
+                  if (currentEvent === 'error' && parsed.error) {
+                    showError(parsed.error);
+                    removeStreamingBubble();
+                    sendBtn.disabled = false;
+                    return;
+                  }
+                  if (currentEvent === 'reasoning' && typeof parsed === 'string') {
+                    appendToStreamingBubble(parsed, null);
+                    reasoning += parsed;
+                  } else if (currentEvent === 'content' && typeof parsed === 'string') {
+                    appendToStreamingBubble(null, parsed);
+                    reply += parsed;
+                  } else if (currentEvent === 'tool' && parsed.tool) {
+                    showStatus('Running tool: ' + parsed.tool + '…');
+                  } else if (currentEvent === 'done') {
+                    reply = parsed.message !== undefined ? parsed.message : reply;
+                    reasoning = parsed.reasoning !== undefined ? parsed.reasoning : reasoning;
+                  }
+                } catch (e) {}
+              }
+            }
+          }
+        }
+
+        if (buf) {
+          const lines = buf.split('\n');
+          for (const line of lines) {
+            if (line.startsWith('event: ')) currentEvent = line.slice(7).trim();
+            else if (line.startsWith('data: ')) {
+              try {
+                const parsed = JSON.parse(line.slice(6));
+                if (currentEvent === 'reasoning' && typeof parsed === 'string') {
+                  reasoning += parsed;
+                } else if (currentEvent === 'content' && typeof parsed === 'string') {
+                  reply += parsed;
+                } else if (currentEvent === 'done') {
+                  reply = parsed.message !== undefined ? parsed.message : reply;
+                  reasoning = parsed.reasoning !== undefined ? parsed.reasoning : reasoning;
+                }
+              } catch (e) {}
+            }
+          }
+        }
+
+        removeStreamingBubble();
+        const finalReply = reply || '(No response)';
+        messages.push({ role: 'assistant', content: finalReply, reasoning });
+        appendMessage('assistant', finalReply, reasoning);
+        saveCurrentChat();
+      } catch (e) {
+        removeStreamingBubble();
+        hideStatus();
+        showError('Network error: ' + e.message);
+      }
+      sendBtn.disabled = false;
+    }
+
+    function saveCurrentChat() {
+      if (messages.length === 0) return;
+      const id = currentChatId || ('chat-' + Date.now());
+      const name = messages.find(m => m.role === 'user')?.content?.trim().substring(0, 50) || 'New Chat';
+      createOrUpdateChat(id, name, messages);
+      if (!currentChatId) currentChatId = id;
+      renderSavedChatsList();
+    }
+
+    function startNewChat() {
+      currentChatId = null;
+      messages = [];
+      renderMessages([]);
+      renderSavedChatsList();
+      hideError();
+    }
+
+    document.getElementById('new-chat-btn')?.addEventListener('click', startNewChat);
+
+    document.getElementById('chat-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('chat-input');
+      if (input?.value.trim()) sendMessage(input.value.trim());
+    });
+
+    document.getElementById('chat-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const input = document.getElementById('chat-input');
+        if (input?.value.trim()) sendMessage(input.value.trim());
+      }
+    });
+
+    // Auto-resize textarea
+    const ta = document.getElementById('chat-input');
+    if (ta) {
+      ta.addEventListener('input', () => {
+        ta.style.height = 'auto';
+        ta.style.height = Math.min(ta.scrollHeight, 120) + 'px';
+      });
+    }
+
+    renderSavedChatsList();
+
+    // Data info in header
+    fetch('/api/info').then(r => r.json()).then(info => {
+      const el = document.getElementById('data-info');
+      if (el && info.total_bars) {
+        el.textContent = `${info.total_bars.toLocaleString()} bars  |  ${info.start_date} → ${info.end_date}  |  ${info.file}`;
+      }
+    }).catch(() => {});
+
+    // Window controls for frameless
+    (function() {
+      function addWindowControls() {
+        document.querySelectorAll('header').forEach(header => {
+          if (header.querySelector('.window-controls')) return;
+          const controls = document.createElement('div');
+          controls.className = 'window-controls';
+          controls.innerHTML = '<button class="window-btn minimize" title="Minimize"><svg viewBox="0 0 12 12" fill="currentColor"><rect x="0" y="5" width="12" height="1"/></svg></button><button class="window-btn close" title="Close"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>';
+          controls.querySelector('.minimize').onclick = () => { try { window.pywebview?.api?.minimize?.(); } catch(e) {} };
+          controls.querySelector('.close').onclick = () => { try { window.pywebview?.api?.close?.(); } catch(e) {} };
+          header.appendChild(controls);
+        });
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { addWindowControls(); setInterval(addWindowControls, 2000); });
+      else { addWindowControls(); setInterval(addWindowControls, 2000); }
+    })();
+  </script>
+  <style>
+    .window-controls { -webkit-app-region: no-drag !important; display: flex; gap: 0; align-items: center; }
+    .window-btn { width: 46px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer; border: none; background: transparent; color: #94a3b8; transition: all 0.2s; -webkit-app-region: no-drag !important; }
+    .window-btn:hover { background: rgba(255,255,255,0.1); color: #e2e8f0; }
+    .window-btn.close:hover { background: #ef4444; color: white; }
+    .window-btn svg { width: 12px; height: 12px; }
+  </style>
+</body>
+</html>

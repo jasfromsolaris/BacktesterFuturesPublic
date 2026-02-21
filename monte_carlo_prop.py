@@ -195,10 +195,8 @@ def simulate_master_account(
     total_profit = 0.0  # Profit since last payout (for consistency rule)
     total_withdrawn = 0.0
     last_payout_day = 0
-    consistency_block_active = False
-    consistency_block_start_day = None
     
-    # Track best day profit for consistency rule (since last payout)
+    # Track best day profit for consistency rule (since last payout, checked only at payout time)
     best_day_profit = 0.0
     
     max_days = params.max_simulation_days or params.master_account_sim_length_days
@@ -238,26 +236,6 @@ def simulate_master_account(
             result.final_balance = balance
             return result
         
-        # Check consistency rule
-        if total_profit > 0:
-            max_allowed_from_best_day = total_profit * params.consistency_rule_pct
-            if best_day_profit > max_allowed_from_best_day:
-                if not consistency_block_active:
-                    consistency_block_active = True
-                    consistency_block_start_day = day
-                    result.consistency_blocks.append({
-                        "start_day": day,
-                        "best_day_profit": best_day_profit,
-                        "total_profit": total_profit,
-                        "max_allowed": max_allowed_from_best_day,
-                    })
-            else:
-                if consistency_block_active:
-                    # Block resolved
-                    result.consistency_blocks[-1]["end_day"] = day
-                    result.consistency_blocks[-1]["days_blocked"] = day - consistency_block_start_day
-                    consistency_block_active = False
-        
         # Check for payout (every 10 days, starting from day 10)
         days_since_payout = day - last_payout_day
         if days_since_payout >= 10:
@@ -280,11 +258,16 @@ def simulate_master_account(
                         # After 3rd payout: take all available (no maximum)
                         payout_amount = available_profit
                     
-                    # Check consistency rule for payout
-                    if total_profit > 0:
+                    # Consistency rule: only checked when attempting payout (skip when 100% = no restriction)
+                    if total_profit > 0 and params.consistency_rule_pct < 1.0:
                         max_allowed_from_best_day = total_profit * params.consistency_rule_pct
                         if best_day_profit > max_allowed_from_best_day:
-                            # Payout delayed due to consistency
+                            # Payout denied due to consistency - record for stats
+                            result.consistency_blocks.append({
+                                "start_day": day,
+                                "end_day": day,
+                                "days_blocked": 10,  # estimate: one payout cycle delayed
+                            })
                             continue
                     
                     # Execute payout
@@ -306,20 +289,9 @@ def simulate_master_account(
                     })
                     
                     last_payout_day = day
-                    
-                    # Reset consistency block if active
-                    if consistency_block_active:
-                        result.consistency_blocks[-1]["end_day"] = day
-                        result.consistency_blocks[-1]["days_blocked"] = day - consistency_block_start_day
-                        consistency_block_active = False
     
     result.days_simulated = max_days
     result.final_balance = balance
-    
-    # Close any open consistency blocks
-    if consistency_block_active:
-        result.consistency_blocks[-1]["end_day"] = max_days
-        result.consistency_blocks[-1]["days_blocked"] = max_days - consistency_block_start_day
     
     return result
 
@@ -553,12 +525,12 @@ def calculate_statistics(
             gap = r.payouts[i]["day"] - r.payouts[i-1]["day"]
             all_gaps.append(gap)
             
-            # Determine delay reason (simplified - would need more context)
+            # Determine delay reason: consistency denial(s) between payouts, or profit delay
             if gap > 10:
                 extra_days = gap - 10
-                # Check if consistency block was active
+                # Consistency block = denied payout attempt; gap is consistency delay if denial occurred between these payouts
                 block_active = any(
-                    b["start_day"] <= r.payouts[i]["day"] <= b.get("end_day", r.days_simulated)
+                    r.payouts[i - 1]["day"] < b["start_day"] < r.payouts[i]["day"]
                     for b in r.consistency_blocks
                 )
                 if block_active:
@@ -572,6 +544,7 @@ def calculate_statistics(
     
     # Consistency stats
     total_consistency_blocks = sum(len(r.consistency_blocks) for r in master_results)
+    accounts_with_at_least_one_block = sum(1 for r in master_results if len(r.consistency_blocks) >= 1)
     total_days_wasted = sum(
         sum(b.get("days_blocked", 0) for b in r.consistency_blocks)
         for r in master_results
@@ -587,7 +560,7 @@ def calculate_statistics(
         "pct_gaps_mixed_delay": len(mixed_delays) / len(all_gaps) * 100 if all_gaps else 0,
         "avg_extra_days_profit_delay": sum(profit_delays) / len(profit_delays) if profit_delays else 0,
         "avg_extra_days_consistency_delay": sum(consistency_delays) / len(consistency_delays) if consistency_delays else 0,
-        "consistency_block_rate": total_consistency_blocks / len(master_results) * 100 if master_results else 0,
+        "consistency_block_rate": accounts_with_at_least_one_block / len(master_results) * 100 if master_results else 0,
         "avg_times_blocked_per_account": total_consistency_blocks / len(master_results) if master_results else 0,
         "total_days_wasted_by_consistency_avg": total_days_wasted / len(master_results) if master_results else 0,
     }

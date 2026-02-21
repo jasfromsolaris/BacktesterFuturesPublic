@@ -133,6 +133,9 @@
     <aside class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col">
       <!-- Navigation Section -->
       <div class="p-2 space-y-1">
+        <a href="/agent" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+          Agent
+        </a>
         <a href="/" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
           Backtest
         </a>
@@ -499,24 +502,31 @@
       resizeTimer = setTimeout(resizeAllCharts, 150);
     });
 
+    function parseLocaleNum(val, isInt) {
+      if (val === '' || val == null) return isInt ? 0 : 0;
+      const s = String(val).replace(',', '.');
+      const n = isInt ? parseInt(s, 10) : parseFloat(s);
+      return Number.isNaN(n) ? (isInt ? 0 : 0) : n;
+    }
     // ── Prop Simulation Functions ──
     function readPropParams() {
       const maxSimDays = document.getElementById('prop-max-sim-days').value;
+      const sb = parseLocaleNum(document.getElementById('prop-starting-balance').value, false) || 50000;
       return {
-        num_simulations: parseInt(document.getElementById('prop-num-sims').value) || 10000,
-        max_qualification_days: parseInt(document.getElementById('prop-max-qual-days').value) || 30,
-        master_account_sim_length_days: parseInt(document.getElementById('prop-master-days').value) || 365,
-        eval_cost: parseFloat(document.getElementById('prop-eval-cost').value) || 40,
-        pass_fee: parseFloat(document.getElementById('prop-pass-fee').value) || 150,
-        starting_balance: parseFloat(document.getElementById('prop-starting-balance').value) || 50000,
-        trailing_drawdown: parseFloat(document.getElementById('prop-trailing-dd').value) || 2500,
-        profit_target: parseFloat(document.getElementById('prop-profit-target').value) || 3000,
-        payout_threshold: parseFloat(document.getElementById('prop-payout-threshold').value) || 52600,
-        locked_trailing_stop: parseFloat(document.getElementById('prop-starting-balance').value) + 100 || 50100,
-        min_payout: parseFloat(document.getElementById('prop-min-payout').value) || 1000,
-        max_payout_first_3: parseFloat(document.getElementById('prop-max-payout').value) || 1500,
-        consistency_rule_pct: parseFloat(document.getElementById('prop-consistency-pct').value) / 100 || 0.40,
-        max_simulation_days: maxSimDays ? parseInt(maxSimDays) : null,
+        num_simulations: parseLocaleNum(document.getElementById('prop-num-sims').value, true) || 10000,
+        max_qualification_days: parseLocaleNum(document.getElementById('prop-max-qual-days').value, true) || 30,
+        master_account_sim_length_days: parseLocaleNum(document.getElementById('prop-master-days').value, true) || 365,
+        eval_cost: parseLocaleNum(document.getElementById('prop-eval-cost').value, false) || 40,
+        pass_fee: parseLocaleNum(document.getElementById('prop-pass-fee').value, false) || 150,
+        starting_balance: sb,
+        trailing_drawdown: parseLocaleNum(document.getElementById('prop-trailing-dd').value, false) || 2500,
+        profit_target: parseLocaleNum(document.getElementById('prop-profit-target').value, false) || 3000,
+        payout_threshold: parseLocaleNum(document.getElementById('prop-payout-threshold').value, false) || 52600,
+        locked_trailing_stop: sb + 100 || 50100,
+        min_payout: parseLocaleNum(document.getElementById('prop-min-payout').value, false) || 1000,
+        max_payout_first_3: parseLocaleNum(document.getElementById('prop-max-payout').value, false) || 1500,
+        consistency_rule_pct: (parseLocaleNum(document.getElementById('prop-consistency-pct').value, false) || 40) / 100,
+        max_simulation_days: maxSimDays ? parseLocaleNum(maxSimDays, true) : null,
       };
     }
 

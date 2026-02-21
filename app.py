@@ -22,12 +22,13 @@ import numpy as np
 from bisect import bisect_left
 from pathlib import Path
 from dataclasses import asdict
+from typing import Optional
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 import threading
 from datetime import datetime
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 # ── Import backtester engine ──
@@ -35,6 +36,41 @@ from backtester import (
     StrategyParams, Bar, Indicators, load_data, compute_indicators,
     BananaBacktester,
 )
+
+
+def _normalize_locale_number(val, expect_int: bool = False):
+    """Convert value to int/float, handling comma as decimal separator (e.g. 0,25 -> 0.25)."""
+    if val is None:
+        return 0 if expect_int else 0.0
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return int(val) if expect_int else float(val)
+    if isinstance(val, str):
+        s = val.strip().replace(",", ".")
+        try:
+            n = float(s)
+            return int(n) if expect_int else n
+        except ValueError:
+            return 0 if expect_int else 0.0
+    return 0 if expect_int else 0.0
+
+
+def _normalize_params_for_strategy(params_dict: dict) -> dict:
+    """Normalize param values for StrategyParams, handling locale decimals (comma -> period)."""
+    defaults = asdict(StrategyParams())
+    out = {}
+    for k, v in params_dict.items():
+        if k not in defaults:
+            continue
+        default_val = defaults[k]
+        if isinstance(default_val, bool):
+            out[k] = bool(v) if v is not None else default_val
+        elif isinstance(default_val, int):
+            out[k] = _normalize_locale_number(v, expect_int=True)
+        else:
+            out[k] = _normalize_locale_number(v, expect_int=False)
+    return out
 
 # ── Import Monte Carlo simulation ──
 from monte_carlo_prop import (
@@ -343,6 +379,11 @@ async def get_download_links():
 @app.get("/settings")
 async def settings_page():
     return FileResponse(str(BASE_DIR / "static" / "settings.html"))
+
+
+@app.get("/agent")
+async def agent_page():
+    return FileResponse(str(BASE_DIR / "static" / "agent.html"))
 
 
 @app.get("/api/info")
@@ -1110,24 +1151,28 @@ async def api_prop_sim(request: Request):
             content={"error": "No eval trade data provided. Run a backtest first or load a saved one."}
         )
     
-    # Extract parameters with defaults
+    # Extract parameters with defaults (normalize locale decimals: 0,25 -> 0.25)
+    def _p(key, default, is_int=False):
+        v = body.get(key, default)
+        return _normalize_locale_number(v, expect_int=is_int) if v is not None else default
+    max_sim_days = body.get("max_simulation_days")
     params_dict = {
-        "num_simulations": body.get("num_simulations", 10000),
-        "max_qualification_days": body.get("max_qualification_days", 30),
-        "master_account_sim_length_days": body.get("master_account_sim_length_days", 365),
-        "eval_cost": body.get("eval_cost", 40.0),
-        "pass_fee": body.get("pass_fee", 150.0),
-        "starting_balance": body.get("starting_balance", 50000.0),
-        "trailing_drawdown": body.get("trailing_drawdown", 2500.0),
-        "profit_target": body.get("profit_target", 3000.0),
-        "payout_threshold": body.get("payout_threshold", 52600.0),
-        "locked_trailing_stop": body.get("locked_trailing_stop", 50100.0),
-        "min_payout": body.get("min_payout", 1000.0),
-        "max_payout_first_3": body.get("max_payout_first_3", 1500.0),
-        "consistency_rule_pct": body.get("consistency_rule_pct", 0.40),
-        "max_simulation_days": body.get("max_simulation_days"),
+        "num_simulations": _p("num_simulations", 10000, True),
+        "max_qualification_days": _p("max_qualification_days", 30, True),
+        "master_account_sim_length_days": _p("master_account_sim_length_days", 365, True),
+        "eval_cost": _p("eval_cost", 40.0, False),
+        "pass_fee": _p("pass_fee", 150.0, False),
+        "starting_balance": _p("starting_balance", 50000.0, False),
+        "trailing_drawdown": _p("trailing_drawdown", 2500.0, False),
+        "profit_target": _p("profit_target", 3000.0, False),
+        "payout_threshold": _p("payout_threshold", 52600.0, False),
+        "locked_trailing_stop": _p("locked_trailing_stop", 50100.0, False),
+        "min_payout": _p("min_payout", 1000.0, False),
+        "max_payout_first_3": _p("max_payout_first_3", 1500.0, False),
+        "consistency_rule_pct": _p("consistency_rule_pct", 0.40, False),
+        "max_simulation_days": int(_normalize_locale_number(max_sim_days, True)) if max_sim_days is not None and str(max_sim_days).strip() else None,
     }
-    
+
     params = PropFirmParams(**params_dict)
     
     # Run simulation in thread pool (CPU-intensive)
@@ -1158,6 +1203,7 @@ def _run_backtest_sync(params_dict: dict, data_file: str = None) -> dict:
     # Only pass StrategyParams fields (saved backtests may include DataFile or other UI keys)
     valid_keys = set(asdict(StrategyParams()).keys())
     params_dict = {k: v for k, v in params_dict.items() if k in valid_keys}
+    params_dict = _normalize_params_for_strategy(params_dict)
 
     # Load data file if specified, otherwise use global bars
     test_bars = bars
@@ -1700,6 +1746,10 @@ def evaluate_combo(combo_dict):
 
     test_params = dict(_opt_base_params)
     test_params.update(combo_dict)
+    # Filter to valid StrategyParams keys (ignore unknown params from baseParams/LLM)
+    valid_keys = set(asdict(StrategyParams()).keys())
+    test_params = {k: v for k, v in test_params.items() if k in valid_keys}
+    test_params = _normalize_params_for_strategy(test_params)
 
     sp = StrategyParams(**test_params)
 
@@ -2801,6 +2851,679 @@ async def api_optimize(request: Request):
             print(f"[OPTIMIZER MEMORY] Freed caches and bar data after error: {_get_memory_log_line()}")
         except Exception:
             pass
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+# ═══════════════════════════════════════════════════════════
+# Agent (LLM) endpoints
+# ═══════════════════════════════════════════════════════════
+
+def _agent_saved_dir():
+    """Return saved_backtests directory for agent use."""
+    if _EXE_DIR:
+        return _EXE_DIR / "saved_backtests"
+    return BASE_DIR / "saved_backtests"
+
+
+def _agent_find_saved_by_name(name: str) -> Optional[dict]:
+    """Find a saved backtest by name (case-insensitive contains)."""
+    saved_dir = _agent_saved_dir()
+    if not saved_dir.exists():
+        return None
+    name_lower = (name or "").strip().lower()
+    if not name_lower:
+        return None
+    for f in saved_dir.glob("*.json"):
+        try:
+            with open(f, "r") as fp:
+                data = json.load(fp)
+            nm = (data.get("name") or f.stem).lower()
+            if name_lower in nm or nm in name_lower:
+                return {"id": f.stem, "name": data.get("name", f.stem), "data": data}
+        except Exception:
+            continue
+    return None
+
+
+AGENT_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_context",
+            "description": "Get current app context: saved presets, optimizer state, data info. Call this first to understand the current state.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "load_saved_settings",
+            "description": "Load a saved strategy preset by name (e.g. '30 con gamba'). Returns params and backtest metrics if available.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "Preset name (partial match supported)"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_backtest",
+            "description": "Run a backtest with the given strategy parameters. Returns metrics (pnl, trades, profit_factor, mc_pass_rate, etc.).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "params": {"type": "object", "description": "Strategy params (StrategyParams keys)"},
+                    "data_file": {"type": "string", "description": "Optional data file name (e.g. MNQ.txt)"},
+                },
+                "required": ["params"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_optimizer_progress",
+            "description": "Get current optimizer status and top results. Use when optimization is running or to see last results.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_settings",
+            "description": "Save strategy params as a new preset. Optionally include backtest data. Returns the saved preset id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Preset name"},
+                    "params": {"type": "object", "description": "Strategy params to save"},
+                    "data": {"type": "object", "description": "Optional backtest data (from run_backtest)"},
+                },
+                "required": ["name", "params"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_prop_sim",
+            "description": "Run Monte Carlo simulation (funded stats). Prefer preset_name for identical results to the Funded Stats tab. Or pass eval_trades from load_saved_settings. Returns pass_rate, qualification stats, payout info.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "preset_name": {"type": "string", "description": "Load trades from this saved preset (e.g. '47% 1.4d Gamble'). Use this for consistent results matching the Funded Stats tab."},
+                    "preset_id": {"type": "string", "description": "Alternatively load by preset ID from get_context. Use preset_name or preset_id, not eval_trades, to avoid truncation."},
+                    "eval_trades": {"type": "array", "description": "Trade list (each: exit_time, pnl). Use only if preset_name/preset_id not available. Large arrays may be truncated by the model."},
+                    "funded_trades": {"type": "array", "description": "Optional separate trades for master phase. Omit to use eval trades for both."},
+                    "num_simulations": {"type": "integer", "description": "MC simulations (default 10000)"},
+                    "max_qualification_days": {"type": "integer", "description": "Max eval days (default 30)"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_optimization",
+            "description": "Run parameter optimization. Specify method, objective, budget, params to optimize, and baseParams. Can take several minutes. Returns top results.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "method": {"type": "string", "description": "grid|random|bayesian|tpe|cmaes|sobol (default: bayesian)"},
+                    "budget": {"type": "integer", "description": "Max evaluations (default 100)"},
+                    "objective": {"type": "string", "description": "profit_factor|mc_pass_rate|sharpe|win_rate|total_pnl| etc."},
+                    "direction": {"type": "string", "description": "maximize or minimize"},
+                    "params": {"type": "array", "description": "Params to optimize: [{name, type, min, max, step}, ...]"},
+                    "baseParams": {"type": "object", "description": "Base strategy params (from load_saved_settings or defaults)"},
+                    "mcSims": {"type": "integer", "description": "Monte Carlo sims when objective is mc_pass_rate (default 2000)"},
+                },
+                "required": ["params", "baseParams"],
+            },
+        },
+    },
+]
+
+AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a futures backtesting app.
+You have access to:
+- Saved strategy presets (by name, e.g. "30 con gamba")
+- Backtest, Monte Carlo (prop sim), and optimization APIs
+- Optimizer status and results
+
+Objectives: profit_factor, mc_pass_rate (Monte Carlo eval pass rate), sharpe, win_rate, etc.
+Pass rate = mc_pass_rate - higher is better for funded account evaluation.
+
+Strategy params: FastEMAPeriod, SlowEMAPeriod, ATRPeriod, ATRMultiplierTP1-5, ATRMultiplierSL,
+NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, UseVIXFilter, etc.
+
+run_prop_sim: Run Monte Carlo (funded stats). Prefer preset_name (e.g. preset_name="47% 1.4d Gamble") to load trades server-side—this matches the Funded Stats tab exactly. Or pass eval_trades. Returns pass_rate, qualification stats.
+run_optimization: Run parameter optimization. Provide params to optimize (e.g. ATRMultiplierTP1: {name, type, min, max, step}), baseParams, objective (e.g. mc_pass_rate), method (bayesian/tpe/random), budget. Can take several minutes.
+
+When asked to improve pass rate:
+1. Load preset with load_saved_settings (has params and trades)
+2. Optionally run run_prop_sim on the preset's trades to get current pass_rate
+3. Use run_optimization with objective mc_pass_rate, baseParams from preset, and params to tune
+4. Save improved results with save_settings
+
+Be concise. Use tools to get real data. If preset name is ambiguous, list options from get_context."""
+
+
+@app.get("/api/agent-context")
+async def get_agent_context():
+    """Return aggregated context for the LLM agent."""
+    saved_dir = _agent_saved_dir()
+    backtests = []
+    if saved_dir.exists():
+        for f in sorted(saved_dir.glob("*.json")):
+            try:
+                with open(f, "r") as fp:
+                    d = json.load(fp)
+                summary = {}
+                if d.get("data") and isinstance(d["data"], dict) and "stats" in d["data"]:
+                    s = d["data"]["stats"]
+                    summary = {k: s.get(k) for k in ("pnl", "trades", "profit_factor", "win_rate", "mc_pass_rate") if k in s}
+                backtests.append({
+                    "id": f.stem,
+                    "name": d.get("name", f.stem),
+                    "date": d.get("date", ""),
+                    "params_keys": list((d.get("params") or {}).keys())[:10],
+                    "summary": summary,
+                })
+            except Exception:
+                continue
+    opt = dict(optimizer_progress) if optimizer_progress else {}
+    opt.pop("logs", None)
+    return {
+        "data_ready": data_ready,
+        "data_info": dict(data_info) if data_info else {},
+        "saved_backtests": backtests,
+        "optimizer": _sanitize_for_json(opt),
+        "strategy_param_names": list(asdict(StrategyParams()).keys()),
+    }
+
+
+def _agent_execute_tool(name: str, args: dict) -> dict:
+    """Execute an agent tool and return result dict."""
+    if name == "get_context":
+        saved_dir = _agent_saved_dir()
+        backtests = []
+        if saved_dir.exists():
+            for f in sorted(saved_dir.glob("*.json")):
+                try:
+                    with open(f, "r") as fp:
+                        d = json.load(fp)
+                    summary = {}
+                    if d.get("data") and isinstance(d["data"], dict) and "stats" in d["data"]:
+                        s = d["data"]["stats"]
+                        summary = {k: s.get(k) for k in ("pnl", "trades", "profit_factor", "win_rate", "mc_pass_rate") if k in s}
+                    backtests.append({"id": f.stem, "name": d.get("name", f.stem), "summary": summary})
+                except Exception:
+                    continue
+        opt = dict(optimizer_progress) if optimizer_progress else {}
+        opt.pop("logs", None)
+        return {
+            "data_ready": data_ready,
+            "data_info": dict(data_info) if data_info else {},
+            "saved_backtests": backtests,
+            "optimizer": _sanitize_for_json(opt),
+        }
+    if name == "load_saved_settings":
+        n = (args.get("name") or "").strip()
+        found = _agent_find_saved_by_name(n)
+        if not found:
+            return {"error": f"No saved preset matching '{n}'"}
+        d = found["data"]
+        out = {"id": found["id"], "name": found["name"], "params": d.get("params", {})}
+        if d.get("data") and isinstance(d["data"], dict):
+            if "stats" in d["data"]:
+                out["stats"] = d["data"]["stats"]
+            if "trades" in d["data"]:
+                out["trades"] = d["data"]["trades"]
+        return out
+    if name == "run_backtest":
+        if not data_ready or bars is None:
+            return {"error": "Data not loaded yet"}
+        params = args.get("params") or {}
+        valid_keys = set(asdict(StrategyParams()).keys())
+        params_dict = {k: v for k, v in params.items() if k in valid_keys}
+        data_file = args.get("data_file")
+        try:
+            result = _run_backtest_sync(params_dict, data_file)
+            return _sanitize_for_json(result)
+        except Exception as e:
+            return {"error": str(e)}
+    if name == "get_optimizer_progress":
+        o = dict(optimizer_progress) if optimizer_progress else {}
+        return _sanitize_for_json(o)
+    if name == "save_settings":
+        name_val = (args.get("name") or "").strip()
+        params = args.get("params") or {}
+        if not name_val:
+            return {"error": "Name is required"}
+        valid_keys = set(asdict(StrategyParams()).keys())
+        params_dict = {k: v for k, v in params.items() if k in valid_keys}
+        backtest_data = args.get("data")
+        if not backtest_data and data_ready and bars:
+            try:
+                backtest_data = _run_backtest_sync(params_dict, None)
+            except Exception as e:
+                backtest_data = None
+        safe_name = "".join(c if c.isalnum() or c in (" ", "-", "_") else "_" for c in name_val).replace(" ", "_")[:50]
+        backtest_id = f"{int(time.time())}_{safe_name}"
+        saved_dir = _agent_saved_dir()
+        saved_dir.mkdir(parents=True, exist_ok=True)
+        file_path = saved_dir / f"{backtest_id}.json"
+        settings_data = {"id": backtest_id, "name": name_val, "date": datetime.now().isoformat(), "params": params_dict}
+        if backtest_data:
+            settings_data["data"] = backtest_data
+        try:
+            with open(file_path, "w") as f:
+                json.dump(settings_data, f, indent=2)
+            return {"success": True, "id": backtest_id, "name": name_val}
+        except Exception as e:
+            return {"error": str(e)}
+    if name == "run_prop_sim":
+        eval_trades = args.get("eval_trades")
+        preset_name = (args.get("preset_name") or "").strip()
+        preset_id = (args.get("preset_id") or "").strip()
+        # Prefer server-side preset load for identical results to Funded Stats tab (avoids LLM truncation)
+        if preset_name or preset_id:
+            found = None
+            if preset_id:
+                saved_dir = _agent_saved_dir()
+                file_path = saved_dir / f"{preset_id}.json"
+                if file_path.exists():
+                    try:
+                        with open(file_path, "r") as fp:
+                            data = json.load(fp)
+                        found = {"id": preset_id, "name": data.get("name", preset_id), "data": data}
+                    except Exception:
+                        pass
+            if not found and preset_name:
+                found = _agent_find_saved_by_name(preset_name)
+            if found and found.get("data") and isinstance(found["data"], dict):
+                file_data = found["data"]
+                bt_data = file_data.get("data") or file_data
+                eval_trades = bt_data.get("trades") if isinstance(bt_data, dict) else None
+            else:
+                eval_trades = None
+            if not eval_trades or not isinstance(eval_trades, list):
+                return {"error": f"No trades found for preset '{preset_name or preset_id}'. Use load_saved_settings to verify the preset exists and has backtest data."}
+        elif not eval_trades or not isinstance(eval_trades, list):
+            return {"error": "Provide preset_name (or preset_id) to load trades server-side, or eval_trades list. preset_name ensures results match the Funded Stats tab."}
+        funded_trades = args.get("funded_trades")
+        num_sims = _normalize_locale_number(args.get("num_simulations", 10000), True) or 10000
+        max_qual_days = _normalize_locale_number(args.get("max_qualification_days", 30), True) or 30
+        params_dict = {
+            "num_simulations": num_sims,
+            "max_qualification_days": max_qual_days,
+            "master_account_sim_length_days": 365,
+            "eval_cost": 40.0,
+            "pass_fee": 150.0,
+            "starting_balance": 50000.0,
+            "trailing_drawdown": 2500.0,
+            "profit_target": 3000.0,
+            "payout_threshold": 52600.0,
+            "locked_trailing_stop": 50100.0,
+            "min_payout": 1000.0,
+            "max_payout_first_3": 1500.0,
+            "consistency_rule_pct": 0.40,
+        }
+        params = PropFirmParams(**params_dict)
+        try:
+            result = _run_prop_sim_from_trades_json(eval_trades, funded_trades, params)
+            return _sanitize_for_json(result)
+        except Exception as e:
+            return {"error": str(e)}
+    if name == "run_optimization":
+        opt_params = args.get("params") or []
+        base_params = args.get("baseParams") or {}
+        if not opt_params:
+            return {"error": "params (list of {name, type, min, max, step}) is required"}
+        body = {
+            "method": args.get("method") or "bayesian",
+            "budget": args.get("budget") or 100,
+            "objective": args.get("objective") or "profit_factor",
+            "direction": args.get("direction") or "maximize",
+            "params": opt_params,
+            "baseParams": base_params,
+            "mcSims": args.get("mcSims") or 2000,
+        }
+        try:
+            from starlette.testclient import TestClient
+            with TestClient(app) as client:
+                resp = client.post("/api/optimize", json=body, timeout=600)
+            if resp.status_code != 200:
+                try:
+                    err = resp.json()
+                    return {"error": err.get("error", resp.text) or f"HTTP {resp.status_code}"}
+                except Exception:
+                    return {"error": f"HTTP {resp.status_code}: {resp.text[:500]}"}
+            data = resp.json()
+            out = {
+                "results_count": len(data.get("results", [])),
+                "objective_label": data.get("objective_label", ""),
+                "top_results": data.get("results", [])[:10],
+                "performance": data.get("performance", {}),
+            }
+            return _sanitize_for_json(out)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {"error": str(e)}
+    return {"error": f"Unknown tool: {name}"}
+
+
+def _agent_log(msg: str, level: str = "info"):
+    """Log agent activity to console."""
+    from datetime import datetime
+    ts = datetime.now().strftime("%H:%M:%S")
+    prefix = f"[AGENT {level.upper()}]"
+    print(f"{prefix} {ts} {msg}")
+
+
+@app.post("/api/agent/chat")
+async def agent_chat(request: Request):
+    """
+    Chat with the LLM agent. Body: { message, messages?, llm_config: { base_url, api_key, model, provider, thinking? } }
+    """
+    try:
+        body = await request.json()
+        user_message = (body.get("message") or "").strip()
+        messages = body.get("messages") or []
+        llm_config = body.get("llm_config") or {}
+        base_url = (llm_config.get("base_url") or "").strip().rstrip("/")
+        api_key = (llm_config.get("api_key") or "").strip()
+        model = (llm_config.get("model") or "").strip()
+        provider = (llm_config.get("provider") or "openai").lower()
+        thinking = bool(llm_config.get("thinking"))
+
+        _agent_log(f"Request: user message (len={len(user_message)})")
+
+        if not api_key:
+            return JSONResponse(status_code=400, content={"error": "LLM API key is required in llm_config"})
+        if not base_url:
+            from agent_llm import PROVIDER_DEFAULTS
+            defaults = PROVIDER_DEFAULTS.get(provider, {})
+            base_url = defaults.get("base_url", "https://api.openai.com/v1")
+        if not model:
+            from agent_llm import PROVIDER_DEFAULTS
+            defaults = PROVIDER_DEFAULTS.get(provider, {})
+            model = defaults.get("default_model", "gpt-4o")
+
+        if user_message:
+            messages.append({"role": "user", "content": user_message})
+            _agent_log(f"User: {user_message[:120]}{'...' if len(user_message) > 120 else ''}")
+
+        if not messages:
+            return JSONResponse(status_code=400, content={"error": "No message provided"})
+
+        from agent_llm import chat_completion
+
+        system_msg = {"role": "system", "content": AGENT_SYSTEM_PROMPT}
+        msgs = [system_msg] + messages
+        max_iter = 10
+        for iter_num in range(max_iter):
+            def _call_llm():
+                return chat_completion(
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=model,
+                    messages=msgs,
+                    tools=AGENT_TOOLS,
+                    tool_choice="auto",
+                    provider=provider,
+                    thinking=thinking,
+                )
+
+            _agent_log(f"LLM call #{iter_num + 1} (thinking={thinking})")
+            resp = await asyncio.get_event_loop().run_in_executor(executor, _call_llm)
+            choices = resp.get("choices") or []
+            if not choices:
+                _agent_log("Empty LLM response", "error")
+                return JSONResponse(status_code=502, content={"error": "Empty LLM response"})
+            choice = choices[0]
+            msg = choice.get("message") or {}
+            finish = choice.get("finish_reason") or ""
+            reasoning = (msg.get("reasoning_content") or "").strip()
+            content = (msg.get("content") or "").strip()
+
+            if reasoning:
+                _agent_log(f"Thinking: {reasoning[:300]}{'...' if len(reasoning) > 300 else ''}")
+            if content:
+                _agent_log(f"Reply: {content[:200]}{'...' if len(content) > 200 else ''}")
+
+            if finish == "stop":
+                out = {"message": content or "", "role": "assistant"}
+                if reasoning:
+                    out["reasoning"] = reasoning
+                _agent_log("Done (stop)")
+                return out
+
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                out = {"message": content or "", "role": "assistant"}
+                if reasoning:
+                    out["reasoning"] = reasoning
+                return out
+
+            # Ensure assistant message has role and valid tool_calls for API compatibility
+            assistant_msg = dict(msg)
+            if "role" not in assistant_msg:
+                assistant_msg["role"] = "assistant"
+            # Normalize tool_calls to strict OpenAI format (id, type, function)
+            tcs = assistant_msg.get("tool_calls") or []
+            normalized = []
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                if not fn:
+                    continue
+                normalized.append({
+                    "id": (tc.get("id") or "").strip(),
+                    "type": "function",
+                    "function": {"name": fn.get("name") or "", "arguments": fn.get("arguments") or "{}"},
+                })
+            assistant_msg["tool_calls"] = normalized
+            msgs.append(assistant_msg)
+            for tc in tool_calls:
+                fid = tc.get("id") or ""
+                fn = (tc.get("function") or {}).get("name") or ""
+                arg_str = (tc.get("function") or {}).get("arguments") or "{}"
+                try:
+                    args = json.loads(arg_str)
+                except Exception:
+                    args = {}
+                _agent_log(f"Tool: {fn}({json.dumps(args)[:80]}{'...' if len(json.dumps(args)) > 80 else ''})")
+                if fn in ("run_optimization", "run_prop_sim"):
+                    result = await asyncio.get_event_loop().run_in_executor(
+                        executor, lambda: _agent_execute_tool(fn, args)
+                    )
+                else:
+                    result = _agent_execute_tool(fn, args)
+                result_preview = json.dumps(result)[:150] + ("..." if len(json.dumps(result)) > 150 else "")
+                _agent_log(f"Tool result: {result_preview}")
+                result_str = json.dumps(result)[:8000]
+                msgs.append({
+                    "role": "tool",
+                    "tool_call_id": fid,
+                    "content": result_str,
+                })
+        _agent_log("Max iterations reached", "warning")
+        return {"message": "Max iterations reached.", "role": "assistant"}
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+async def _agent_chat_stream_gen(body: dict):
+    """Async generator for SSE streaming agent response."""
+    from agent_llm import chat_completion_stream, PROVIDER_DEFAULTS
+    import threading
+
+    user_message = (body.get("message") or "").strip()
+    messages = body.get("messages") or []
+    llm_config = body.get("llm_config") or {}
+    base_url = (llm_config.get("base_url") or "").strip().rstrip("/")
+    api_key = (llm_config.get("api_key") or "").strip()
+    model = (llm_config.get("model") or "").strip()
+    provider = (llm_config.get("provider") or "openai").lower()
+    thinking = bool(llm_config.get("thinking"))
+
+    if not api_key:
+        yield f"event: error\ndata: {json.dumps({'error': 'LLM API key required'})}\n\n"
+        return
+    if not base_url:
+        base_url = PROVIDER_DEFAULTS.get(provider, {}).get("base_url", "https://api.openai.com/v1")
+    if not model:
+        model = PROVIDER_DEFAULTS.get(provider, {}).get("default_model", "gpt-4o")
+
+    if user_message:
+        messages.append({"role": "user", "content": user_message})
+    if not messages:
+        yield f"event: error\ndata: {json.dumps({'error': 'No message provided'})}\n\n"
+        return
+
+    system_msg = {"role": "system", "content": AGENT_SYSTEM_PROMPT}
+    msgs = [system_msg] + messages
+    max_iter = 10
+    loop = asyncio.get_running_loop()
+
+    for iter_num in range(max_iter):
+        chunk_queue = asyncio.Queue()
+
+        def put_safe(item):
+            loop.call_soon_threadsafe(chunk_queue.put_nowait, item)
+
+        def run_stream():
+            try:
+                for r, c in chat_completion_stream(
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=model,
+                    messages=msgs,
+                    tools=AGENT_TOOLS,
+                    tool_choice="auto",
+                    provider=provider,
+                    thinking=thinking,
+                ):
+                    put_safe((r, c))
+            except Exception as e:
+                put_safe(("_error_", str(e)))
+            put_safe((None, None))
+
+        thread = threading.Thread(target=run_stream)
+        thread.start()
+
+        full_reasoning = []
+        full_content = []
+        full_message = None
+
+        while True:
+            try:
+                r, c = await asyncio.wait_for(chunk_queue.get(), timeout=30.0)
+            except asyncio.TimeoutError:
+                if not thread.is_alive():
+                    break
+                continue
+            if r == "_error_":
+                yield f"event: error\ndata: {json.dumps({'error': c})}\n\n"
+                await asyncio.sleep(0)
+                thread.join(timeout=2)
+                return
+            if r == "_done_":
+                full_message = c
+                break
+            if r is None and c is None:
+                break
+            if r:
+                full_reasoning.append(r)
+                s = f"event: reasoning\ndata: {json.dumps(r)}\n\n"
+                yield s
+                await asyncio.sleep(0)
+            if c:
+                full_content.append(c)
+                s = f"event: content\ndata: {json.dumps(c)}\n\n"
+                yield s
+                await asyncio.sleep(0)
+
+        thread.join(timeout=5)
+        if full_message is None:
+            full_message = {"content": "".join(full_content), "reasoning_content": "".join(full_reasoning), "tool_calls": []}
+
+        tool_calls = full_message.get("tool_calls") or []
+        if not tool_calls:
+            out = {
+                "message": full_message.get("content") or "",
+                "reasoning": (full_message.get("reasoning_content") or "").strip(),
+            }
+            yield f"event: done\ndata: {json.dumps(out)}\n\n"
+            return
+
+        # Build properly formatted assistant message (API requires role and valid structure)
+        # Normalize tool_calls: strict OpenAI-compatible format (id, type, function)
+        normalized_tool_calls = []
+        for tc in tool_calls:
+            fn = tc.get("function") or {}
+            if not fn:
+                continue
+            normalized_tool_calls.append({
+                "id": (tc.get("id") or "").strip(),
+                "type": "function",
+                "function": {
+                    "name": fn.get("name") or "",
+                    "arguments": fn.get("arguments") or "{}",
+                },
+            })
+        assistant_msg = {
+            "role": "assistant",
+            "content": full_message.get("content") or "",
+            "tool_calls": normalized_tool_calls,
+        }
+        if full_message.get("reasoning_content"):
+            assistant_msg["reasoning_content"] = full_message["reasoning_content"]
+        msgs.append(assistant_msg)
+        for tc in tool_calls:
+            fid = tc.get("id") or ""
+            fn = (tc.get("function") or {}).get("name") or ""
+            arg_str = (tc.get("function") or {}).get("arguments") or "{}"
+            try:
+                args = json.loads(arg_str)
+            except Exception:
+                args = {}
+            yield f"event: tool\ndata: {json.dumps({'tool': fn})}\n\n"
+            if fn in ("run_optimization", "run_prop_sim"):
+                result = await asyncio.get_event_loop().run_in_executor(
+                    executor, lambda fn=fn, args=args: _agent_execute_tool(fn, args)
+                )
+            else:
+                result = _agent_execute_tool(fn, args)
+            result_str = json.dumps(result)[:8000]
+            msgs.append({"role": "tool", "tool_call_id": fid, "content": result_str})
+
+    yield f"event: done\ndata: {json.dumps({'message': 'Max iterations reached.', 'reasoning': ''})}\n\n"
+
+
+@app.post("/api/agent/chat/stream")
+async def agent_chat_stream(request: Request):
+    """Streaming agent chat - streams reasoning and content in real-time via SSE."""
+    try:
+        body = await request.json()
+        return StreamingResponse(
+            _agent_chat_stream_gen(body),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 

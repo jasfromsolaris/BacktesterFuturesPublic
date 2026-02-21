@@ -150,9 +150,9 @@ def _simulate_master_one(
             blown_wo = 1 if n_payouts == 0 else 0
             return (blown_wo, n_payouts, first_payout_amt, first_payout_day, fourth_payout_day, total_withdrawn, day, drawdown_locked)
 
-        # Consistency check
+        # Consistency check (skip when 100% = no restriction)
         max_allowed = total_profit * consistency_rule_pct
-        consistency_block = total_profit > 0 and best_day_profit > max_allowed
+        consistency_block = total_profit > 0 and consistency_rule_pct < 1.0 and best_day_profit > max_allowed
 
         days_since_payout = day - last_payout_day
         if days_since_payout >= 10 and balance > payout_threshold and not consistency_block:
