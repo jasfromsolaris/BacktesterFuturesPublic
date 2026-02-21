@@ -2361,8 +2361,15 @@ async def api_optimize(request: Request):
             reverse = (direction == "maximize")
             all_results.sort(key=lambda x: x.get('score', 0), reverse=reverse)
             
-            # Keep top 20
-            top_20 = all_results[:20]
+            # Keep top 20; merge base_params so locked (min=max) params show correct values
+            top_20_raw = all_results[:20]
+            top_20 = []
+            for r in top_20_raw:
+                rcopy = dict(r)
+                full_params = dict(base_params)
+                full_params.update(rcopy.get("params", {}))
+                rcopy["params"] = full_params
+                top_20.append(rcopy)
             optimizer_progress["top_results"] = top_20
             if top_20:
                 optimizer_progress["best_score"] = top_20[0].get("score")
@@ -2735,11 +2742,13 @@ async def api_optimize(request: Request):
             add_log(f"  Traceback: {traceback.format_exc()}", "error")
             raise
 
-        # Update progress to done
+        # Update progress to done; merge base_params so locked params show correct values
         optimizer_progress["status"] = "cancelled" if optimizer_cancel_flag else "done"
         if results:
+            full_best = dict(base_params)
+            full_best.update(results[0].get("params", {}))
             optimizer_progress["best_score"]  = results[0].get("score")
-            optimizer_progress["best_params"] = results[0].get("params")
+            optimizer_progress["best_params"] = full_best
             add_log(f"Best score: {results[0].get('score', 0):.4f}", "success")
         add_log(f"Optimization finished. {_get_memory_log_line()}", "info")
 
@@ -2795,11 +2804,15 @@ async def api_optimize(request: Request):
 
         # Build lightweight results for response: replace full trade lists with count only
         # (2781 results × ~800 trades each = huge payload; frontend only needs count for table)
+        # Merge base_params into each result's params so locked (min=max) params show correct values
         results_light = []
         for r in results:
             rl = dict(r)
             trades_list = rl.pop("trades", [])
             rl["trades"] = len(trades_list) if isinstance(trades_list, list) else (trades_list or 0)
+            full_params = dict(base_params)
+            full_params.update(rl.get("params", {}))
+            rl["params"] = full_params
             results_light.append(rl)
 
         out = {
