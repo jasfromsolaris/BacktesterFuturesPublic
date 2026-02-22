@@ -45,30 +45,32 @@ def get_git_commit_hash():
         pass
     return None
 
-def write_version_file():
-    """Write VERSION.txt with current git commit."""
-    commit_hash = get_git_commit_hash()
-    if commit_hash:
-        version_file = BASE_DIR / "VERSION.txt"
+def write_version_file(version_override=None):
+    """Write VERSION.txt. Use version_override (e.g. 'v1.3.5') for releases, else git commit hash."""
+    version_file = BASE_DIR / "VERSION.txt"
+    version = version_override
+    if not version:
+        version = get_git_commit_hash()
+    if version:
         try:
             with open(version_file, 'w') as f:
-                f.write(commit_hash + '\n')
-            print(f"  Version file written: {commit_hash}")
+                f.write(version.strip() + '\n')
+            print(f"  Version file written: {version.strip()}")
             return True
         except Exception as e:
             print(f"  Warning: Could not write VERSION.txt: {e}")
     else:
-        print("  Warning: Could not determine git commit hash")
+        print("  Warning: Could not determine version (use --version or ensure git)")
     return False
 
-def build_executable():
+def build_executable(version_override=None):
     """Build the executable using PyInstaller."""
     print("\nBuilding executable...")
     print("This may take several minutes...")
     
     # Write version file before building
     print("Writing version file...")
-    write_version_file()
+    write_version_file(version_override)
     
     # Run PyInstaller
     cmd = [
@@ -103,6 +105,11 @@ def verify_build():
     return True
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", "-v", help="Version string for release (e.g. v1.3.5). Omit to use git commit hash.")
+    args = parser.parse_args()
+    
     print("=" * 60)
     print("BananaAlgo - Build Script")
     print("=" * 60)
@@ -119,7 +126,7 @@ def main():
     clean_build()
     
     # Build executable
-    if not build_executable():
+    if not build_executable(args.version):
         sys.exit(1)
     
     # Verify build
