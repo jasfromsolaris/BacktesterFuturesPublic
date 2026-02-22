@@ -228,9 +228,7 @@ F_COMMISSION = 12
 F_ADX_MINIMUM = 13
 F_LONG_MIN_RSI = 14
 F_SHORT_MAX_RSI = 15
-F_VIX_MIN = 16
-F_VIX_MAX = 17
-N_FLOAT_PARAMS = 18
+N_FLOAT_PARAMS = 16
 
 # Bool params (as int8: 0/1)
 B_ALLOW_TRADE_IN_RANGE = 0
@@ -244,8 +242,7 @@ B_USE_VWAP_STDDEV_FILTER = 7
 B_USE_ADX_FILTER = 8
 B_USE_RSI_FILTER = 9
 B_ENABLE_CONSEC_LOSS_STOP = 10
-B_USE_VIX_FILTER = 11
-N_BOOL_PARAMS = 12
+N_BOOL_PARAMS = 11
 
 
 def params_to_arrays(p):
@@ -301,8 +298,6 @@ def params_to_arrays(p):
     float_p[F_ADX_MINIMUM] = p.ADXMinimum
     float_p[F_LONG_MIN_RSI] = p.LongMinimumRSI
     float_p[F_SHORT_MAX_RSI] = p.ShortMaximumRSI
-    float_p[F_VIX_MIN] = p.VIXMin
-    float_p[F_VIX_MAX] = p.VIXMax
     
     bool_p[B_ALLOW_TRADE_IN_RANGE] = int(p.AllowTradingInRangeAfterBreak)
     bool_p[B_ENABLE_BE] = int(p.EnableBreakEvenSL)
@@ -315,7 +310,6 @@ def params_to_arrays(p):
     bool_p[B_USE_ADX_FILTER] = int(p.UseADXFilter)
     bool_p[B_USE_RSI_FILTER] = int(p.UseRSIFilter)
     bool_p[B_ENABLE_CONSEC_LOSS_STOP] = int(p.EnableConsecutiveLossStop)
-    bool_p[B_USE_VIX_FILTER] = int(p.UseVIXFilter)
     
     return int_p, float_p, bool_p
 
@@ -349,8 +343,6 @@ def backtest_kernel(
     # ── Bar data (struct-of-arrays, read-only) ──
     bar_open, bar_high, bar_low, bar_close, bar_volume,
     bar_hour, bar_minute, bar_second, bar_date_int, session_id, bar_epoch,
-    # ── Optional VIX per bar (NaN = no data, skip filter when no data) ──
-    bar_vix,
     # ── Indicator arrays (read-only) ──
     ind_fast_ema, ind_slow_ema, ind_range_ema,
     ind_atr, ind_atr_smooth, ind_adx, ind_adx_smooth, ind_rsi,
@@ -417,9 +409,6 @@ def backtest_kernel(
     use_adx_filter = bool_p[B_USE_ADX_FILTER] != 0
     use_rsi_filter = bool_p[B_USE_RSI_FILTER] != 0
     enable_consec_loss_stop = bool_p[B_ENABLE_CONSEC_LOSS_STOP] != 0
-    use_vix_filter = False  # VIX filter removed; VIX data kept for analysis only
-    vix_min = float_p[F_VIX_MIN]
-    vix_max = float_p[F_VIX_MAX]
     
     # Time as minutes from midnight
     start_tod = start_hour_ct * 60 + start_min
@@ -1186,18 +1175,13 @@ def backtest_kernel(
             within_vwap_2std = (price <= vwap_u2 and price >= vwap_l2)
         
         # ─── New entry ───
-        vix_ok = True
-        if use_vix_filter and len(bar_vix) > i:
-            v = bar_vix[i]
-            if not _math.isnan(v):
-                vix_ok = vix_min <= v <= vix_max
         if i >= DBG_START and i <= DBG_END:
             fast_ema_slope_dbg = ind_fast_ema[i] - ind_fast_ema[i - 1]
             slow_ema_slope_dbg = ind_slow_ema[i] - ind_slow_ema[i - 1]
             print("  ENTRY CHECK: orb=", orb_ok, "pos=", position, "last_e=", within_last_entry, "loss_ok=", can_enter_after_loss,
                   "fslope=", fast_ema_slope_dbg, "sslope=", slow_ema_slope_dbg, "thresh=", slope_threshold,
                   "bull=", ind_fast_ema[i] > ind_slow_ema[i], "vwap_ok=", bar_close[i] > vwap_val)
-        if orb_ok and position == 0 and within_last_entry and can_enter_after_loss and vix_ok:
+        if orb_ok and position == 0 and within_last_entry and can_enter_after_loss:
             if require_orb:
                 above = price > range_high
                 below = price < range_low
@@ -1485,7 +1469,7 @@ def backtest_kernel(
                             if adx_ok_o and above_o and r_above_o and long_vwap_ok_o and within_vwap_2std_opp and ema_slope_long_opp and bullish_zone_o and rsi_ok_o and long_rsi_ok_o:
                                 opposite_signal = True
                 
-                if opposite_signal and vix_ok:
+                if opposite_signal:
                     any_reversed = True
                     old_pos = position
                     # Exit current position
@@ -1571,7 +1555,7 @@ def backtest_kernel(
 # High-level wrapper: Python → Numba kernel → result dict
 # ═══════════════════════════════════════════════════════════════
 
-def run_fast_backtest(bar_arrays, ind_arrays, int_p, float_p, bool_p, min_bars, bar_vix=None):
+def run_fast_backtest(bar_arrays, ind_arrays, int_p, float_p, bool_p, min_bars):
     """
     Run the Numba-compiled backtest kernel and return a result dict
     compatible with _build_results_lite().
@@ -1584,20 +1568,15 @@ def run_fast_backtest(bar_arrays, ind_arrays, int_p, float_p, bool_p, min_bars, 
         ind_arrays: dict from indicators_to_arrays()
         int_p, float_p, bool_p: from params_to_arrays()
         min_bars: int
-        bar_vix: optional array of VIX per bar (same length as bars); NaN = no data
     
     Returns:
         dict with 'stats' and 'trades' matching _build_results_lite() format
     """
-    n = len(bar_arrays['open'])
-    if bar_vix is None:
-        bar_vix = np.full(n, np.nan, dtype=np.float64)
     trade_pnls, trade_epochs, trade_is_long, n_trades, realized_pnl, max_dd = backtest_kernel(
         bar_arrays['open'], bar_arrays['high'], bar_arrays['low'],
         bar_arrays['close'], bar_arrays['volume'],
         bar_arrays['hour'], bar_arrays['minute'], bar_arrays['second'],
         bar_arrays['date_int'], bar_arrays['session_id'], bar_arrays['epoch'],
-        bar_vix,
         ind_arrays['fast_ema'], ind_arrays['slow_ema'], ind_arrays['range_ema'],
         ind_arrays['atr'], ind_arrays['atr_smooth'],
         ind_arrays['adx'], ind_arrays['adx_smooth'], ind_arrays['rsi'],

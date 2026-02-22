@@ -20,6 +20,34 @@ from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_compl
 
 
 # ════════════════════════════════════════════════════════════
+# Top-K Results (memory cap: keep only top 20 at any time)
+# ════════════════════════════════════════════════════════════
+
+class TopKResults:
+    """Keeps at most k results sorted by score. Never stores more than k in memory."""
+    def __init__(self, k=20, maximize=True):
+        self.k = k
+        self.maximize = maximize
+        self.results: List[Dict] = []
+
+    def add(self, r: Dict) -> None:
+        score = r.get('score', 0)
+        if len(self.results) < self.k:
+            self.results.append(r)
+            self.results.sort(key=lambda x: x.get('score', 0), reverse=self.maximize)
+            return
+        worst = self.results[-1]
+        worst_score = worst.get('score', 0)
+        is_better = (score > worst_score) if self.maximize else (score < worst_score)
+        if is_better:
+            self.results[-1] = r
+            self.results.sort(key=lambda x: x.get('score', 0), reverse=self.maximize)
+
+    def get(self) -> List[Dict]:
+        return self.results
+
+
+# ════════════════════════════════════════════════════════════
 # Parameter Space
 # ════════════════════════════════════════════════════════════
 
@@ -123,11 +151,11 @@ def _norm_pdf(x):
 # 1. Grid Search
 # ════════════════════════════════════════════════════════════
 
-def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
+def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1, executor=None, max_results=20, maximize=True):
     """Exhaustive grid search over all parameter combinations."""
     points = space.grid_points()
     total = len(points)
-    results = []
+    topk = TopKResults(k=max_results, maximize=maximize)
     done = [0]
 
     def _eval(pt):
@@ -149,7 +177,7 @@ def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1, e
             for f in as_completed(futures):
                 if cancel_fn and cancel_fn():
                     break
-                results.append(f.result())
+                topk.add(f.result())
                 done[0] += 1
                 if progress_cb:
                     progress_cb(done[0], total)
@@ -160,19 +188,19 @@ def grid_search(space, eval_fn, progress_cb=None, cancel_fn=None, n_workers=1, e
         for pt in points:
             if cancel_fn and cancel_fn():
                 break
-            results.append(_eval(pt))
+            topk.add(_eval(pt))
             done[0] += 1
             if progress_cb:
                 progress_cb(done[0], total)
 
-    return results
+    return topk.get()
 
 
 # ════════════════════════════════════════════════════════════
 # 2. Random Search
 # ════════════════════════════════════════════════════════════
 
-def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, n_workers=1, executor=None):
+def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, n_workers=1, executor=None, max_results=20, maximize=True):
     """Uniform random sampling from the parameter grid."""
     # Deduplicate
     seen = set()
@@ -187,7 +215,7 @@ def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, 
             break
 
     total = len(unique)
-    results = []
+    topk = TopKResults(k=max_results, maximize=maximize)
     done = [0]
 
     def _eval(pt):
@@ -208,7 +236,7 @@ def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, 
             for f in as_completed(futures):
                 if cancel_fn and cancel_fn():
                     break
-                results.append(f.result())
+                topk.add(f.result())
                 done[0] += 1
                 if progress_cb:
                     progress_cb(done[0], total)
@@ -219,12 +247,12 @@ def random_search(space, eval_fn, budget=100, progress_cb=None, cancel_fn=None, 
         for pt in unique:
             if cancel_fn and cancel_fn():
                 break
-            results.append(_eval(pt))
+            topk.add(_eval(pt))
             done[0] += 1
             if progress_cb:
                 progress_cb(done[0], total)
 
-    return results
+    return topk.get()
 
 
 # ════════════════════════════════════════════════════════════
@@ -295,13 +323,13 @@ def _expected_improvement(mu, sigma, best_y, xi=0.01):
 
 
 def bayesian_search(space, eval_fn, budget=100, n_initial=None,
-                    progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+                    progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None, max_results=20, maximize=True):
     """Bayesian optimisation with GP-EI. When batch_size > 1, eval_fn(list_of_combos) is used."""
     if n_initial is None:
         n_initial = max(10, 2 * space.dim)
     n_initial = min(n_initial, budget)
 
-    results = []
+    topk = TopKResults(k=max_results, maximize=maximize)
     X_obs, y_obs = [], []
     gp = _GaussianProcess()
     use_batch = batch_size is not None and batch_size > 1
@@ -328,7 +356,7 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
             for out in pool.map(_eval_one, phase1_pts):
                 if out is not None:
                     pt, r = out
-                    results.append(r)
+                    topk.add(r)
                     X_obs.append(space.normalize(pt))
                     y_obs.append(r.get('score', 0))
         finally:
@@ -337,12 +365,12 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
     else:
         for i in range(n_initial):
             if cancel_fn and cancel_fn():
-                return results
+                return topk.get()
             pt = phase1_pts[i]
             combo = space.to_dict(pt)
             r = eval_fn(combo)
             r['params'] = combo
-            results.append(r)
+            topk.add(r)
             X_obs.append(space.normalize(pt))
             y_obs.append(r.get('score', 0))
             if progress_cb:
@@ -376,7 +404,7 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
 
         for r, pt, combo in zip(results_batch, next_pts, combos):
             r['params'] = combo
-            results.append(r)
+            topk.add(r)
             X_obs.append(space.normalize(pt))
             y_obs.append(r.get('score', 0))
 
@@ -384,7 +412,7 @@ def bayesian_search(space, eval_fn, budget=100, n_initial=None,
         if progress_cb:
             progress_cb(completed, budget)
 
-    return results
+    return topk.get()
 
 
 # ════════════════════════════════════════════════════════════
@@ -423,13 +451,13 @@ class _KDE1D:
 
 
 def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
-               progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+               progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None, max_results=20, maximize=True):
     """Tree-Parzen Estimator optimization. When batch_size > 1, eval_fn(list_of_combos) is used."""
     if n_initial is None:
         n_initial = max(20, 3 * space.dim)
     n_initial = min(n_initial, budget)
 
-    results = []
+    topk = TopKResults(k=max_results, maximize=maximize)
     X_obs, y_obs = [], []
     use_batch = batch_size is not None and batch_size > 1
 
@@ -463,7 +491,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
             for i in range(n_initial):
                 if i in by_idx:
                     pt, r = by_idx[i]
-                    results.append(r)
+                    topk.add(r)
                     X_obs.append(space.normalize(pt))
                     y_obs.append(r.get('score', 0))
         finally:
@@ -472,12 +500,12 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
     else:
         for i in range(n_initial):
             if cancel_fn and cancel_fn():
-                return results
+                return topk.get()
             pt = phase1_pts[i]
             combo = space.to_dict(pt)
             r = eval_fn(combo)
             r['params'] = combo
-            results.append(r)
+            topk.add(r)
             X_obs.append(space.normalize(pt))
             y_obs.append(r.get('score', 0))
             if progress_cb:
@@ -528,7 +556,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
 
         for r, pt, combo in zip(results_batch, next_pts, combos):
             r['params'] = combo
-            results.append(r)
+            topk.add(r)
             X_obs.append(space.normalize(pt))
             y_obs.append(r.get('score', 0))
 
@@ -536,7 +564,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
         if progress_cb:
             progress_cb(completed, budget)
 
-    return results
+    return topk.get()
 
 
 # ════════════════════════════════════════════════════════════
@@ -544,7 +572,7 @@ def tpe_search(space, eval_fn, budget=100, n_initial=None, gamma=0.25,
 # ════════════════════════════════════════════════════════════
 
 def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
-                 progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+                 progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None, max_results=20, maximize=True):
     """Standard (μ/μ_w, λ)-CMA-ES in normalised [0,1]^d space. When batch_size is set, eval_fn(list) is used."""
     dim = space.dim
     use_batch = batch_size is not None and batch_size > 1
@@ -573,7 +601,7 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
     pc = np.zeros(dim)
     ps = np.zeros(dim)
 
-    results = []
+    topk = TopKResults(k=max_results, maximize=maximize)
     evals = 0
     gen = 0
 
@@ -665,7 +693,7 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
         scores_arr = np.array([v[2] for v in valid])
         arx_gen = np.array([arx[v[0]] for v in valid])
         for _, r, _ in valid:
-            results.append(r)
+            topk.add(r)
 
         actual_lam = len(valid)
 
@@ -695,7 +723,7 @@ def cmaes_search(space, eval_fn, budget=100, population_size=None, sigma0=0.3,
         sigma *= math.exp((cs / damps) * (np.linalg.norm(ps) / chiN - 1))
         sigma = np.clip(sigma, 1e-20, 5.0)
 
-    return results
+    return topk.get()
 
 
 # ════════════════════════════════════════════════════════════
@@ -837,13 +865,13 @@ def _nelder_mead(eval_fn_norm, x0, max_iter=50, tol=1e-6):
 
 
 def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
-                       n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None):
+                       n_local_starts=5, progress_cb=None, cancel_fn=None, n_workers=1, executor=None, batch_size=None, max_results=20, maximize=True):
     """Sobol quasi-random exploration → Nelder-Mead local refinement. When batch_size > 1, Phase 1 uses eval_fn(list)."""
     if n_sobol is None:
         n_sobol = max(budget * 2 // 3, 10)
     n_sobol = min(n_sobol, budget)
 
-    results = []
+    topk = TopKResults(k=max_results, maximize=maximize)
     evals = [0]
     X_exp, y_exp = [], []
     lock = threading.Lock()
@@ -862,7 +890,7 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
             results_batch = eval_fn(combos)
             for j, r in enumerate(results_batch):
                 r['params'] = combos[j]
-                results.append(r)
+                topk.add(r)
                 X_exp.append(sobol_pts[i + j])
                 y_exp.append(r.get('score', 0))
                 evals[0] += 1
@@ -888,7 +916,7 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
             for out in pool.map(_eval_sobol, range(n_sobol)):
                 if out is not None:
                     i, _, r, sc = out
-                    results.append(r)
+                    topk.add(r)
                     X_exp.append(sobol_pts[i])
                     y_exp.append(sc)
                 if evals[0] >= budget:
@@ -904,7 +932,7 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
             combo = space.to_dict(pt)
             r = eval_fn(combo)
             r['params'] = combo
-            results.append(r)
+            topk.add(r)
             X_exp.append(sobol_pts[i])
             y_exp.append(r.get('score', 0))
             evals[0] += 1
@@ -912,7 +940,7 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
                 progress_cb(evals[0], budget)
 
     if evals[0] >= budget or (cancel_fn and cancel_fn()):
-        return results
+        return topk.get()
 
     # Phase 2: local search around best points (parallel when n_workers > 1)
     y_arr = np.array(y_exp)
@@ -929,7 +957,7 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
         r = eval_fn(combo)
         r['params'] = combo
         with lock:
-            results.append(r)
+            topk.add(r)
             evals[0] += 1
             if progress_cb:
                 progress_cb(evals[0], budget)
@@ -953,7 +981,7 @@ def sobol_local_search(space, eval_fn, budget=100, n_sobol=None,
                 break
             _nelder_mead(_eval_norm, np.array(X_exp[ti]), max_iter=local_iters)
 
-    return results
+    return topk.get()
 
 
 # ════════════════════════════════════════════════════════════
@@ -1253,30 +1281,33 @@ def run_optimization(method, space, eval_fn, *,
             return r
 
     batch_size = kwargs.get('batch_size')  # When set, optimizers call eval_fn(list_of_combos)
+    max_results = kwargs.get('max_results', 20)  # Cap in-memory results to top 20
 
     if method == 'grid':
-        out = grid_search(space, eval_fn, progress_cb, cancel_fn, n_workers, executor)
+        out = grid_search(space, eval_fn, progress_cb, cancel_fn, n_workers, executor,
+                          max_results=max_results, maximize=maximize)
     elif method == 'random':
-        out = random_search(space, eval_fn, budget, progress_cb, cancel_fn, n_workers, executor)
+        out = random_search(space, eval_fn, budget, progress_cb, cancel_fn, n_workers, executor,
+                            max_results=max_results, maximize=maximize)
     elif method == 'bayesian':
         out = bayesian_search(space, eval_fn, budget,
                               kwargs.get('n_initial'), progress_cb, cancel_fn, n_workers, executor,
-                              batch_size=batch_size)
+                              batch_size=batch_size, max_results=max_results, maximize=maximize)
     elif method == 'tpe':
         out = tpe_search(space, eval_fn, budget,
                          kwargs.get('n_initial'), kwargs.get('gamma', 0.25),
                          progress_cb, cancel_fn, n_workers, executor,
-                         batch_size=batch_size)
+                         batch_size=batch_size, max_results=max_results, maximize=maximize)
     elif method == 'cmaes':
         out = cmaes_search(space, eval_fn, budget,
                            kwargs.get('population_size'), kwargs.get('sigma0', 0.3),
                            progress_cb, cancel_fn, n_workers, executor,
-                           batch_size=batch_size)
+                           batch_size=batch_size, max_results=max_results, maximize=maximize)
     elif method == 'sobol':
         out = sobol_local_search(space, eval_fn, budget,
                                  kwargs.get('n_sobol'), kwargs.get('n_local_starts', 5),
                                  progress_cb, cancel_fn, n_workers, executor,
-                                 batch_size=batch_size)
+                                 batch_size=batch_size, max_results=max_results, maximize=maximize)
     else:
         raise ValueError(f"Unknown method: {method}")
 

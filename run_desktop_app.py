@@ -429,7 +429,8 @@ def main():
     
     # Start webview (this will block until window is closed)
     # Shows splash first, then main window when data is ready
-    webview.start(debug=False)
+    # private_mode=False so localStorage (e.g. LLM API keys, settings) persists across app restarts
+    webview.start(debug=False, private_mode=False)
     
     # Window closed — force process exit so app and console (if any) fully shut down
     os._exit(0)

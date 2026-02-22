@@ -90,7 +90,7 @@ def chat_completion(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=600) as resp:
             data = json.loads(resp.read().decode())
             return data
     except urllib.error.HTTPError as e:
@@ -161,7 +161,7 @@ def chat_completion_stream(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=600) as resp:
             full_message: Dict[str, Any] = {"content": "", "reasoning_content": ""}
             buffer = ""
             for line_bytes in resp:
@@ -183,12 +183,21 @@ def chat_completion_stream(
                             chunk = json.loads(data)
                         except json.JSONDecodeError:
                             continue
+                        if chunk.get("error"):
+                            err = chunk["error"]
+                            msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                            raise RuntimeError(f"LLM API error in stream: {msg}")
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
                         delta = choices[0].get("delta") or {}
-                        reasoning_delta = delta.get("reasoning_content") or ""
-                        content_delta = delta.get("content") or ""
+                        msg_obj = choices[0].get("message") or {}
+                        reasoning_delta = delta.get("reasoning_content") or msg_obj.get("reasoning_content") or ""
+                        content_delta = delta.get("content") or msg_obj.get("content") or ""
+                        if not isinstance(reasoning_delta, str):
+                            reasoning_delta = str(reasoning_delta) if reasoning_delta else ""
+                        if not isinstance(content_delta, str):
+                            content_delta = str(content_delta) if content_delta else ""
                         if isinstance(reasoning_delta, str) and reasoning_delta:
                             full_message["reasoning_content"] = (full_message.get("reasoning_content") or "") + reasoning_delta
                         if isinstance(content_delta, str) and content_delta:

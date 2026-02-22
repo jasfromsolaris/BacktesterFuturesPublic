@@ -245,7 +245,6 @@
               <a href="#adx" class="text-blue-400 hover:text-blue-300">ADX Filter</a>
               <a href="#rsi" class="text-blue-400 hover:text-blue-300">RSI Filter</a>
               <a href="#filters" class="text-blue-400 hover:text-blue-300">Filters (on/off)</a>
-              <a href="#vix" class="text-blue-400 hover:text-blue-300">VIX Adaptation</a>
               <a href="#instrument" class="text-blue-400 hover:text-blue-300">Instrument & Costs</a>
               <a href="#signal-flow" class="text-blue-400 hover:text-blue-300">Entry Signal Flow</a>
               <a href="#interactions" class="text-blue-400 hover:text-blue-300">Parameter Interactions</a>
@@ -504,12 +503,6 @@
                 <p class="text-slate-500 text-xs"><strong>Effect:</strong> Captures trend reversals; more active. Can increase drawdowns if wrong. Requires TP1 hit first — ensures some profit before flipping.</p>
               </div>
             </div>
-          </section>
-
-          <!-- VIX (analysis only) -->
-          <section id="vix" class="mb-10 scroll-mt-6">
-            <h3 class="text-lg font-semibold text-amber-400 mb-4 border-b border-slate-700 pb-2">VIX Data (Analysis Only)</h3>
-            <p class="text-slate-400 mb-4">VIX (CBOE Volatility Index) is loaded for <strong>analysis only</strong> — there is no VIX-based trade filter. Place <code class="text-slate-400 bg-slate-800 px-1 rounded">data/VIX.csv</code> (format: date,close) or the Optimizer/backtester will auto-fetch from Yahoo Finance for the date range. In the Optimizer, after a run you can use <strong>VIX Relationship Analysis</strong> to see performance stratified by VIX level (e.g. Low 0–15, Med 15–20, High 20+).</p>
           </section>
 
           <!-- Instrument -->

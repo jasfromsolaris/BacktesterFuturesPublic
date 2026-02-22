@@ -392,6 +392,7 @@
           return;
         }
 
+        console.log('[Agent] Response ok:', res.ok, 'status:', res.status);
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
@@ -415,20 +416,25 @@
                 try {
                   const parsed = JSON.parse(raw);
                   if (currentEvent === 'error' && parsed.error) {
+                    console.error('[Agent] Error:', parsed.error);
                     showError(parsed.error);
                     removeStreamingBubble();
                     sendBtn.disabled = false;
                     return;
                   }
                   if (currentEvent === 'reasoning' && typeof parsed === 'string') {
+                    console.log('[Agent] reasoning:', parsed.substring(0, 100) + (parsed.length > 100 ? '…' : ''));
                     appendToStreamingBubble(parsed, null);
                     reasoning += parsed;
                   } else if (currentEvent === 'content' && typeof parsed === 'string') {
+                    console.log('[Agent] content:', parsed.substring(0, 100) + (parsed.length > 100 ? '…' : ''));
                     appendToStreamingBubble(null, parsed);
                     reply += parsed;
                   } else if (currentEvent === 'tool' && parsed.tool) {
+                    console.log('[Agent] tool:', parsed.tool);
                     showStatus('Running tool: ' + parsed.tool + '…');
                   } else if (currentEvent === 'done') {
+                    console.log('[Agent] done:', { replyLen: (parsed.message || '').length, reasoningLen: (parsed.reasoning || '').length });
                     reply = parsed.message !== undefined ? parsed.message : reply;
                     reasoning = parsed.reasoning !== undefined ? parsed.reasoning : reasoning;
                   }
@@ -459,6 +465,7 @@
         }
 
         removeStreamingBubble();
+        console.log('[Agent] Stream finished. reply length:', reply.length, 'reasoning length:', reasoning.length);
         const finalReply = reply || '(No response)';
         messages.push({ role: 'assistant', content: finalReply, reasoning });
         appendMessage('assistant', finalReply, reasoning);

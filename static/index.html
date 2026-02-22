@@ -3789,6 +3789,15 @@
       }, 500);
 
       try {
+        // Apply optional memory limits from Settings (localStorage)
+        try {
+          const raw = localStorage.getItem('bananaalgo-optimizer-limits');
+          if (raw) {
+            const limits = JSON.parse(raw);
+            if (limits.maxRamGb != null) config.maxRamGb = limits.maxRamGb;
+          }
+        } catch (e) {}
+
         const res = await fetch('/api/optimize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3915,6 +3924,13 @@
         visibleCols.map(c => `<th class="px-2 py-1 text-right">${c.label}</th>`).join('') +
         '</tr>';
 
+      function formatPnl(r) {
+        const pnl = r.pnl ?? r.metrics?.total_pnl;
+        if (pnl == null) return '-';
+        const n = typeof pnl === 'number' ? pnl : parseFloat(pnl);
+        if (Number.isNaN(n)) return '-';
+        return '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      }
       tbody.innerHTML = results.slice(0, 500).map((r, i) => {
         const isBest = i === 0;
         const cls = isBest ? 'bg-emerald-900/20 text-emerald-300' : '';
@@ -3930,7 +3946,7 @@
             return `<td class="px-2 py-1">${typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(2)) : v}</td>`;
           }).join('') +
           `<td class="px-2 py-1 text-right font-mono">${typeof r.score === 'number' ? r.score.toFixed(4) : r.score}</td>` +
-          `<td class="px-2 py-1 text-right font-mono">${r.pnl != null ? '$' + r.pnl.toLocaleString() : '-'}</td>` +
+          `<td class="px-2 py-1 text-right font-mono">${formatPnl(r)}</td>` +
           `<td class="px-2 py-1 text-right">${r.trades != null ? r.trades : '-'}</td>` +
           visibleCols.map(c => {
             const v = m[c.key];

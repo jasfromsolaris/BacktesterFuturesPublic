@@ -550,14 +550,6 @@
               </div>
             </div>
 
-            <!-- VIX Analysis (relationship discovery) -->
-            <div id="opt-vix-analysis" class="hidden bg-slate-900 border border-slate-800 p-4">
-              <h3 class="text-sm font-semibold text-amber-400 mb-2">VIX Relationship Analysis</h3>
-              <p class="text-xs text-slate-500 mb-3">Performance of best params stratified by VIX level — use insights to adapt algo (e.g. filter or scale by VIX)</p>
-              <div id="opt-vix-table-wrap" class="overflow-x-auto"></div>
-              <p id="opt-vix-note" class="text-[10px] text-slate-600 mt-2"></p>
-            </div>
-
             <!-- Best result summary -->
             <div id="opt-best-result" class="hidden bg-slate-900 border border-slate-800 p-4">
               <h3 class="text-sm font-semibold text-emerald-400 mb-3">Best Parameters Found</h3>
@@ -1187,40 +1179,6 @@
 
       document.getElementById('opt-best-result').classList.remove('hidden');
 
-      // VIX analysis section
-      const vixSection = document.getElementById('opt-vix-analysis');
-      const vixWrap = document.getElementById('opt-vix-table-wrap');
-      const vixNote = document.getElementById('opt-vix-note');
-      if (data.vix_analysis && data.vix_analysis.buckets && !data.vix_analysis.error) {
-        vixSection.classList.remove('hidden');
-        const buckets = data.vix_analysis.buckets;
-        const labels = Object.keys(buckets);
-        vixWrap.innerHTML = '<table class="w-full text-xs"><thead class="text-slate-500"><tr>' +
-          '<th class="text-left py-1.5 px-2 border-b border-slate-700">VIX Bucket</th>' +
-          '<th class="text-right py-1.5 px-2 border-b border-slate-700">Trades</th>' +
-          '<th class="text-right py-1.5 px-2 border-slate-700">PnL</th>' +
-          '<th class="text-right py-1.5 px-2 border-slate-700">Win%</th>' +
-          '<th class="text-right py-1.5 px-2 border-slate-700">Sharpe</th>' +
-          '<th class="text-right py-1.5 px-2 border-slate-700">Avg VIX</th>' +
-          '</tr></thead><tbody>' +
-          labels.map(l => {
-            const b = buckets[l];
-            const pnlClass = b.pnl >= 0 ? 'text-emerald-400' : 'text-red-400';
-            return '<tr class="border-t border-slate-800/50"><td class="py-1.5 px-2">' + l + '</td>' +
-              '<td class="text-right py-1.5 px-2">' + b.trades + '</td>' +
-              '<td class="text-right py-1.5 px-2 font-mono ' + pnlClass + '">$' + b.pnl.toLocaleString() + '</td>' +
-              '<td class="text-right py-1.5 px-2">' + b.win_rate + '%</td>' +
-              '<td class="text-right py-1.5 px-2 font-mono">' + b.sharpe.toFixed(2) + '</td>' +
-              '<td class="text-right py-1.5 px-2 text-slate-500">' + b.avg_vix + '</td></tr>';
-          }).join('') +
-          '</tbody></table>';
-        const noVix = data.vix_analysis.trades_without_vix || 0;
-        vixNote.textContent = (data.vix_analysis.vix_days_loaded ? data.vix_analysis.vix_days_loaded + ' VIX days loaded. ' : '') +
-          (noVix > 0 ? noVix + ' trades had no VIX data (outside date range).' : '');
-      } else {
-        vixSection.classList.add('hidden');
-      }
-
       // Apply best params button - redirect to backtest page
       document.getElementById('opt-apply-best-btn').onclick = () => {
         // Store best params in sessionStorage and redirect to backtest page
@@ -1228,6 +1186,14 @@
         window.location.href = '/#backtest';
       };
 
+      // Helper: format PnL with locale support (EU uses comma decimal) and fallback to metrics.total_pnl
+      function formatPnl(r) {
+        const pnl = r.pnl ?? r.metrics?.total_pnl;
+        if (pnl == null) return '-';
+        const n = typeof pnl === 'number' ? pnl : parseFloat(pnl);
+        if (Number.isNaN(n)) return '-';
+        return '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      }
       // Results table — include extra metrics columns
       const results = data.results;
       const paramKeys = data.param_names || Object.keys(results[0].params);
@@ -1287,7 +1253,7 @@
             return `<td class="px-2 py-1">${typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(2)) : v}</td>`;
           }).join('') +
           `<td class="px-2 py-1 text-right font-mono">${typeof r.score === 'number' ? r.score.toFixed(4) : r.score}</td>` +
-          `<td class="px-2 py-1 text-right font-mono">${r.pnl != null ? '$' + r.pnl.toLocaleString() : '-'}</td>` +
+          `<td class="px-2 py-1 text-right font-mono">${formatPnl(r)}</td>` +
           `<td class="px-2 py-1 text-right">${r.trades != null ? r.trades : '-'}</td>` +
           visibleCols.map(c => {
             const v = m[c.key];
@@ -1428,10 +1394,12 @@
           })
           .join(', ');
         
+        const pnlVal = result.pnl ?? result.metrics?.total_pnl ?? 0;
+        const pnlStr = typeof pnlVal === 'number' ? pnlVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-';
         row.innerHTML = `
           <td class="py-1.5 px-2 border-b border-slate-800/50 font-semibold ${idx === 0 ? 'text-emerald-400' : 'text-slate-300'}">#${idx + 1}</td>
           <td class="py-1.5 px-2 border-b border-slate-800/50 ${idx === 0 ? 'text-emerald-400 font-semibold' : 'text-slate-300'}">${result.score?.toFixed(4) || '—'}</td>
-          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">$${(result.metrics?.pnl || result.pnl || 0).toFixed(2)}</td>
+          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">$${pnlStr}</td>
           <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">${result.metrics?.trades || result.trades || 0}</td>
           <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-500 text-[10px] max-w-xs truncate" title="${paramsText}">${paramsText}</td>
         `;
@@ -2184,12 +2152,13 @@
       } catch (e) { await showAlert('Error loading settings: ' + e.message); }
     }
 
-    // If user left the tab and came back, reattach to a run that's still in progress
+    // If user left the tab and came back, reattach to a run that's still in progress.
+    // Returns true if attached (optimization is running), false otherwise.
     async function attachToRunningOptimizationIfNeeded() {
       try {
         const res = await fetch('/api/optimizer-progress');
         const pg = await res.json();
-        if (pg.status !== 'running') return;
+        if (pg.status !== 'running') return false;
 
         const runBtn = document.getElementById('opt-run-btn');
         const cancelBtn = document.getElementById('opt-cancel-btn');
@@ -2207,6 +2176,10 @@
         if (document.getElementById('opt-logs-section')) document.getElementById('opt-logs-section').classList.remove('hidden');
         if (document.getElementById('opt-live-top20')) document.getElementById('opt-live-top20').classList.remove('hidden');
         document.getElementById('opt-results').classList.remove('hidden');
+        // Hide "completed" sections so we don't show stale best params / all results from a previous run
+        document.getElementById('opt-best-result')?.classList.add('hidden');
+        document.getElementById('opt-results-table-section')?.classList.add('hidden');
+        document.getElementById('opt-chart-section')?.classList.add('hidden');
 
         const config = readOptimizerConfig();
         function updateUI(p) {
@@ -2240,7 +2213,9 @@
             }
           } catch (e) {}
         }, 500);
+        return true;
       } catch (e) {}
+      return false;
     }
 
     // ── Init ──
@@ -2295,21 +2270,22 @@
       // Load saved backtests for sidebar
       renderSavedBacktestsList();
       
-      // Restore saved optimizer results if they exist
-      const savedResults = sessionStorage.getItem('optimizerResults');
-      if (savedResults) {
-        try {
-          const data = JSON.parse(savedResults);
-          if (data && data.results && data.results.length > 0) {
-            // Show results section
-            document.getElementById('opt-empty').classList.add('hidden');
-            document.getElementById('opt-results').classList.remove('hidden');
-            // Render the saved results
-            renderOptimizerResults(data);
+      // Check for running optimization FIRST; only restore saved results if not running
+      const isRunning = await attachToRunningOptimizationIfNeeded();
+      if (!isRunning) {
+        const savedResults = sessionStorage.getItem('optimizerResults');
+        if (savedResults) {
+          try {
+            const data = JSON.parse(savedResults);
+            if (data && data.results && data.results.length > 0) {
+              document.getElementById('opt-empty').classList.add('hidden');
+              document.getElementById('opt-results').classList.remove('hidden');
+              renderOptimizerResults(data);
+            }
+          } catch (e) {
+            console.error('[OPTIMIZE] Error restoring saved results:', e);
+            sessionStorage.removeItem('optimizerResults');
           }
-        } catch (e) {
-          console.error('[OPTIMIZE] Error restoring saved results:', e);
-          sessionStorage.removeItem('optimizerResults');
         }
       }
       
@@ -2317,7 +2293,6 @@
       document.getElementById('opt-run-btn')?.addEventListener('click', runOptimizer);
       document.getElementById('opt-cancel-btn')?.addEventListener('click', () => {
         fetch('/api/optimizer-cancel', { method: 'POST' }).catch(() => {});
-        // Reset running flag
         _optimizationRunning = false;
         if (_optProgressInterval) {
           clearInterval(_optProgressInterval);
@@ -2328,9 +2303,6 @@
         document.getElementById('opt-run-btn').classList.remove('opacity-50');
         document.getElementById('opt-cancel-btn').classList.add('hidden');
       });
-
-      // If user navigated away and came back, reattach to a run still in progress
-      attachToRunningOptimizationIfNeeded();
       
       document.getElementById('opt-method')?.addEventListener('change', (e) => {
         const method = e.target.value;

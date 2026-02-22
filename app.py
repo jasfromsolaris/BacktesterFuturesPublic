@@ -89,11 +89,6 @@ from backtester_numba import (
     params_to_arrays, run_fast_backtest, warmup_kernel,
 )
 
-# ── Import VIX data for optimizer VIX-adaptation ──
-from vix_data import (
-    load_vix_for_date_range,
-    compute_vix_stratified_metrics,
-)
 
 # ═══════════════════════════════════════════════════════════
 # App setup
@@ -1591,8 +1586,6 @@ def _run_prop_sim_from_trades_json(
 # Shared optimizer state (set before each optimization run)
 _opt_bar_arrays = None       # NumPy bar arrays (shared read-only)
 _opt_bars = None             # Original Bar objects (for fallback)
-_opt_vix_by_date = {}        # date_int -> VIX value (for VIX filter + analysis)
-_opt_vix_array = None        # Pre-computed VIX array (same length as bars, for performance)
 _opt_base_params = {}        # Base parameter dict
 _opt_direction = "maximize"
 _opt_objective = ""
@@ -1626,13 +1619,17 @@ _mc_logged_reasons = set()
 # Memory safeguards: cap caches so long runs don't exhaust RAM (e.g. old CPU fallback or huge grids)
 # When running as frozen exe, use smaller caps: exe has higher base memory and users often have less headroom
 _is_frozen_exe = getattr(sys, "frozen", False)
-MAX_RESULT_CACHE_SIZE = 12_000 if _is_frozen_exe else 30_000   # result dicts hold trades/stats; evict oldest when over
-MAX_INDICATOR_CACHE_SIZE = 400 if _is_frozen_exe else 1_000    # each entry = full indicator arrays over bars
+MAX_RESULT_CACHE_SIZE = 6_000 if _is_frozen_exe else 15_000    # result dicts; evict oldest when over
+MAX_INDICATOR_CACHE_SIZE = 150 if _is_frozen_exe else 400      # each entry = full indicator arrays over bars (large!)
 LARGE_RUN_WARNING_THRESHOLD = 50_000  # warn when budget/grid exceeds this
 
 # Per-run limits from Settings (optional). Set at start of each optimize run from request body.
 _opt_run_max_result_cache = None
 _opt_run_max_indicator_cache = None
+
+# Lock to serialize indicator cache add/evict; semaphore limits concurrent allocations to avoid memory spike
+_opt_indicator_cache_lock = threading.Lock()
+_opt_indicator_compute_semaphore = threading.Semaphore(8)  # Allow more parallelism when optimizing indicator params
 
 
 def _get_memory_log_line():
@@ -1682,23 +1679,42 @@ def _trim_result_cache_if_needed():
     """Evict oldest result cache entries to stay under limit (Settings or default)."""
     global _opt_run_max_result_cache
     limit = _opt_run_max_result_cache if _opt_run_max_result_cache is not None else MAX_RESULT_CACHE_SIZE
+    evicted = 0
     while len(_opt_result_cache) > limit:
         first_key = next(iter(_opt_result_cache))
         del _opt_result_cache[first_key]
+        evicted += 1
+    if evicted > 0:
+        gc.collect()  # Full collect to reclaim evicted memory promptly
 
 
 def _trim_indicator_cache_if_needed():
     """Evict oldest indicator cache entries to stay under limit (Settings or default)."""
     global _opt_run_max_indicator_cache
     limit = _opt_run_max_indicator_cache if _opt_run_max_indicator_cache is not None else MAX_INDICATOR_CACHE_SIZE
+    evicted = 0
     while len(_opt_indicator_cache) > limit:
         first_key = next(iter(_opt_indicator_cache))
         del _opt_indicator_cache[first_key]
+        evicted += 1
+    if evicted > 0:
+        gc.collect()  # Full collect to reclaim evicted memory promptly
+
+
+def _ensure_indicator_cache_room_and_add(ind_key, ind, ind_arrays):
+    """Make room if at limit, then add. Caller must hold _opt_indicator_cache_lock."""
+    global _opt_run_max_indicator_cache
+    limit = _opt_run_max_indicator_cache if _opt_run_max_indicator_cache is not None else MAX_INDICATOR_CACHE_SIZE
+    while len(_opt_indicator_cache) >= limit:
+        first_key = next(iter(_opt_indicator_cache))
+        del _opt_indicator_cache[first_key]
+        gc.collect()
+    _opt_indicator_cache[ind_key] = (ind, ind_arrays)
 
 
 def _optimizer_process_pool_init(init_data):
     """Initialize worker process with optimizer state (for ProcessPoolExecutor)."""
-    global _opt_bar_arrays, _opt_bars, _opt_vix_by_date, _opt_vix_array, _opt_base_params
+    global _opt_bar_arrays, _opt_bars, _opt_base_params
     global _opt_direction, _opt_objective, _opt_custom_formula
     global _opt_mc_sims, _opt_needs_mc, _opt_validation
     global _opt_wfa_splits, _opt_wfa_anchored
@@ -1707,8 +1723,6 @@ def _optimizer_process_pool_init(init_data):
     global _opt_run_max_result_cache, _opt_run_max_indicator_cache
     _opt_bar_arrays = init_data.get("bar_arrays")
     _opt_bars = init_data.get("bars")
-    _opt_vix_by_date = init_data.get("vix_by_date", {})
-    _opt_vix_array = init_data.get("vix_array")  # Pre-computed VIX array
     _opt_base_params = init_data.get("base_params", {})
     _opt_direction = init_data.get("direction", "maximize")
     _opt_objective = init_data.get("objective", "")
@@ -1737,7 +1751,7 @@ def evaluate_combo(combo_dict):
     This is a top-level function (not a closure) so it can be pickled
     for ProcessPoolExecutor.
     """
-    global _opt_result_cache, _opt_indicator_cache, _opt_vix_by_date, _opt_vix_array
+    global _opt_result_cache, _opt_indicator_cache, _opt_indicator_cache_lock, _opt_indicator_compute_semaphore
 
     # Fast path: exact duplicate detection
     combo_key = _get_combo_key(combo_dict)
@@ -1754,15 +1768,16 @@ def evaluate_combo(combo_dict):
     sp = StrategyParams(**test_params)
 
     try:
-        # ── Indicator caching ──
+        # ── Indicator caching (semaphore limits concurrent allocations; lock prevents cache burst) ──
         ind_key = _get_indicator_key(test_params)
         if ind_key in _opt_indicator_cache:
             ind, ind_arrays = _opt_indicator_cache[ind_key]
         else:
-            ind = compute_indicators(_opt_bars, sp)
-            ind_arrays = indicators_to_arrays(ind)
-            _opt_indicator_cache[ind_key] = (ind, ind_arrays)
-            _trim_indicator_cache_if_needed()
+            with _opt_indicator_compute_semaphore:
+                ind = compute_indicators(_opt_bars, sp)
+                ind_arrays = indicators_to_arrays(ind)
+            with _opt_indicator_cache_lock:
+                _ensure_indicator_cache_room_and_add(ind_key, ind, ind_arrays)
 
         # ── Convert params to Numba arrays ──
         int_p, float_p, bool_p = params_to_arrays(sp)
@@ -1773,22 +1788,19 @@ def evaluate_combo(combo_dict):
                      sp.ADXSmoothPeriod, 5]
         min_bars = max(lookbacks) + 10
 
-        # VIX filter removed; VIX data kept for analysis only (e.g. VIX Relationship Analysis)
-        bar_vix = None
-
         # ── Run Numba kernel (VWAP computed inline) ──
         result = run_fast_backtest(
             _opt_bar_arrays, ind_arrays,
             int_p, float_p, bool_p, min_bars,
-            bar_vix=bar_vix,
         )
     except Exception:
         # Fallback to Python backtester
         try:
             if ind_key not in _opt_indicator_cache:
-                ind = compute_indicators(_opt_bars, sp)
-                _opt_indicator_cache[ind_key] = (ind, None)
-                _trim_indicator_cache_if_needed()
+                with _opt_indicator_compute_semaphore:
+                    ind = compute_indicators(_opt_bars, sp)
+                with _opt_indicator_cache_lock:
+                    _ensure_indicator_cache_room_and_add(ind_key, ind, None)
             else:
                 ind = _opt_indicator_cache[ind_key][0]
             bt = BananaBacktester(_opt_bars, ind, sp)
@@ -1979,13 +1991,19 @@ def evaluate_combo(combo_dict):
             pr = metrics.get("mc_pass_rate")
             print(f"[OPTIMIZER MC DEBUG] CPU path: score={score!r}, metrics['mc_pass_rate']={pr!r} (type={type(pr).__name__})")
 
+    # Drop full trade list to free memory (only count needed for final_result)
+    result["trades"] = bt_trades
+
+    # Slim val_info for cache: drop fold_details (heavy per-fold breakdown); keep fold_scores, validation, n_paths
+    val_info_slim = {k: v for k, v in val_info.items() if k != "fold_details"}
+
     final_result = {
         "score": round(score, 4) if isinstance(score, (float, int)) else score,
         "pnl": round(bt_pnl, 2),
         "trades": bt_trades,
         "metrics": {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()},
         "mc_ran": mc_ran if _opt_needs_mc else False,
-        **val_info,
+        **val_info_slim,
     }
     _opt_result_cache[combo_key] = final_result
     _trim_result_cache_if_needed()
@@ -2233,7 +2251,6 @@ async def api_optimize(request: Request):
     global _opt_validation, _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_indicator_cache, _opt_vwap_cache, _opt_result_cache
-    global _opt_vix_array, _opt_vix_by_date
 
     # ── Progress callback setup (early so we can log initialization) ──
     t0 = time.time()
@@ -2332,28 +2349,69 @@ async def api_optimize(request: Request):
         if not opt_params:
             return JSONResponse(status_code=400, content={"error": "No parameters to optimize."})
 
-        # Apply optional memory limit from Settings (convert GB to result/indicator cache caps)
+        # Apply memory limit: from Settings, or auto-cap to ~40% of available RAM
         global _opt_run_max_result_cache, _opt_run_max_indicator_cache
         _opt_run_max_result_cache = None
         _opt_run_max_indicator_cache = None
         try:
-            if max_ram_gb is not None:
-                r = float(max_ram_gb)
+            ram_gb = max_ram_gb
+            if ram_gb is None or (isinstance(ram_gb, (int, float)) and ram_gb <= 0):
+                # Auto-cap: use ~40% of available system RAM to avoid exhausting memory
+                try:
+                    import psutil
+                    vm = psutil.virtual_memory()
+                    avail_gb = vm.available / (1024**3)
+                    ram_gb = max(2.0, avail_gb * 0.4)  # use at most 40% of available, min 2 GB
+                except Exception:
+                    ram_gb = None
+            if ram_gb is not None:
+                r = float(ram_gb)
                 if r > 0:
-                    # Heuristic: ~60% of RAM budget for result cache (~200 KB/entry), ~40% for indicator cache (~8 MB/entry)
-                    _opt_run_max_result_cache = min(MAX_RESULT_CACHE_SIZE, max(1000, int(r * 0.6 * 1024 / 0.2)))
-                    _opt_run_max_indicator_cache = min(MAX_INDICATOR_CACHE_SIZE, max(50, int(r * 0.4 * 1024 / 8)))
+                    # Reserve ~40% for bars, results list, Python overhead; use ~60% for caches
+                    cache_budget_gb = r * 0.6
+                    # ~60% of cache budget for result cache (~200 KB/entry), ~40% for indicator cache
+                    # Indicator entries are huge: ~80 MB each for large datasets (full arrays over all bars)
+                    _opt_run_max_result_cache = min(MAX_RESULT_CACHE_SIZE, max(1000, int(cache_budget_gb * 0.6 * 1024 / 0.2)))
+                    _opt_run_max_indicator_cache = min(MAX_INDICATOR_CACHE_SIZE, max(15, int(cache_budget_gb * 0.4 * 1024 / 80)))
         except (TypeError, ValueError):
             pass
+
+        def _refine_indicator_cache_limit(n_bars: int):
+            """Refine indicator cache cap using bar count (called after bars are loaded)."""
+            global _opt_run_max_indicator_cache
+            if _opt_run_max_indicator_cache is None or n_bars <= 0:
+                return
+            # Each indicator entry ≈ n_bars * 8 bytes * ~12 arrays ≈ 96 * n_bars bytes
+            bytes_per_entry = max(80 * 1024 * 1024, n_bars * 8 * 12)  # min 80 MB for small datasets
+            try:
+                ram_gb = max_ram_gb
+                if ram_gb is None or (isinstance(ram_gb, (int, float)) and ram_gb <= 0):
+                    try:
+                        import psutil
+                        vm = psutil.virtual_memory()
+                        ram_gb = max(2.0, vm.available / (1024**3) * 0.4)
+                    except Exception:
+                        return
+                r = float(ram_gb)
+                if r <= 0:
+                    return
+                cache_budget_gb = r * 0.6
+                indicator_budget_bytes = cache_budget_gb * 0.4 * (1024**3)
+                cap = max(10, int(indicator_budget_bytes / bytes_per_entry))  # Larger cache = fewer recomputes when optimizing indicator params
+                _opt_run_max_indicator_cache = min(MAX_INDICATOR_CACHE_SIZE, cap)
+            except (TypeError, ValueError):
+                pass
 
         def on_progress(done, total):
             optimizer_progress["evals_done"]  = done
             optimizer_progress["evals_total"] = total if total > 0 else done  # For infinite mode
             optimizer_progress["elapsed_sec"] = round(time.time() - t0, 1)
-            
-            # Update top 20 results from cache
+            # Full GC periodically to reclaim memory when results flow (spike prevention)
+            if done > 0 and done % 50 == 0:
+                gc.collect()
+            # Update top 20 results from cache (snapshot to avoid race with concurrent writes)
             all_results = []
-            for combo_key, result in _opt_result_cache.items():
+            for combo_key, result in list(_opt_result_cache.items()):
                 if isinstance(result, dict) and 'score' in result:
                     all_results.append(result)
             
@@ -2537,36 +2595,16 @@ async def api_optimize(request: Request):
             except (TypeError, ValueError):
                 pass
 
-        # ── Load VIX data for date range (used for VIX analysis + optional VIX filter in backtest) ──
-        vix_by_date = {}
-        try:
-            date_ints = opt_bar_arrays_local["date_int"]
-            start_d, end_d = int(np.min(date_ints)), int(np.max(date_ints))
-            vix_by_date = load_vix_for_date_range(start_d, end_d, auto_fetch=True)
-            if vix_by_date:
-                add_log(f"  VIX data loaded: {len(vix_by_date)} days", "success")
-            else:
-                add_log("  No VIX data available (add data/VIX.csv or ensure network for auto-fetch)", "info")
-        except Exception as e:
-            add_log(f"  VIX load skipped: {e}", "info")
+        # Refine indicator cache limit using bar count (indicator size scales with bars)
+        n_bars = len(opt_bar_arrays_local.get("open", [])) if opt_bar_arrays_local is not None else 0
+        if n_bars > 0:
+            _refine_indicator_cache_limit(n_bars)
+            add_log(f"  Indicator cache cap (bar-scaled): {_opt_run_max_indicator_cache}", "info")
 
         # ── Set module-level optimizer state (used by top-level evaluate_combo) ──
         add_log("Setting up optimizer state variables...", "info")
         _opt_bar_arrays = opt_bar_arrays_local
         _opt_bars = opt_bars
-        _opt_vix_by_date = vix_by_date
-        
-        # Pre-compute VIX array for performance (reused across all evaluations)
-        if vix_by_date:
-            date_ints = opt_bar_arrays_local["date_int"]
-            _opt_vix_array = np.array(
-                [vix_by_date.get(int(d), np.nan) for d in date_ints],
-                dtype=np.float64,
-            )
-            add_log(f"  Pre-computed VIX array ({len(_opt_vix_array)} bars)", "info")
-        else:
-            _opt_vix_array = None
-        
         _opt_base_params = base_params
         _opt_direction = direction
         _opt_objective = objective
@@ -2630,7 +2668,7 @@ async def api_optimize(request: Request):
         if getattr(sys, "frozen", False):
             add_log("Installed app (exe): using reduced cache limits to avoid high memory use.", "info")
         if _opt_run_max_result_cache is not None or _opt_run_max_indicator_cache is not None:
-            add_log(f"Using Settings limit: max RAM → result cache ≤{_opt_run_max_result_cache or 0:,}, indicator cache ≤{_opt_run_max_indicator_cache or 0:,}", "info")
+            add_log(f"Cache limits: result ≤{_opt_run_max_result_cache or 0:,}, indicator ≤{_opt_run_max_indicator_cache or 0:,}", "info")
         if budget > LARGE_RUN_WARNING_THRESHOLD:
             add_log(f"Large run ({budget:,} evals): caches are capped to limit memory use. If the app slows down, reduce budget or grid size.", "warning")
         
@@ -2660,8 +2698,6 @@ async def api_optimize(request: Request):
                     init_data = {
                         "bar_arrays": _opt_bar_arrays,
                         "bars": _opt_bars,
-                        "vix_by_date": _opt_vix_by_date,
-                        "vix_array": _opt_vix_array,  # Pre-computed VIX array for performance
                         "base_params": _opt_base_params,
                         "direction": direction,
                         "objective": objective,
@@ -2753,7 +2789,7 @@ async def api_optimize(request: Request):
         add_log(f"Optimization finished. {_get_memory_log_line()}", "info")
 
         ind_cache_size = len(_opt_indicator_cache)
-        # Free caches immediately (before VIX analysis and response build) to reduce memory pressure
+        # Free caches immediately (before response build) to reduce memory pressure
         try:
             _opt_indicator_cache.clear()
             _opt_result_cache.clear()
@@ -2773,35 +2809,6 @@ async def api_optimize(request: Request):
 
         elapsed_total = round(time.time() - t0, 1)
 
-        # ── VIX analysis: discover relationships between VIX and performance ──
-        vix_analysis = None
-        if results and opt_bars and opt_bar_arrays_local is not None:
-            try:
-                date_ints = opt_bar_arrays_local["date_int"]
-                start_d, end_d = int(np.min(date_ints)), int(np.max(date_ints))
-                vix_by_date = load_vix_for_date_range(start_d, end_d, auto_fetch=True)
-                if vix_by_date:
-                    best_params = dict(base_params)
-                    best_params.update(results[0].get("params", {}))
-                    sp_best = StrategyParams(**best_params)
-                    ind_best = compute_indicators(opt_bars, sp_best)
-                    ind_arrays_best = indicators_to_arrays(ind_best)
-                    lookbacks = [sp_best.FastEMAPeriod, sp_best.SlowEMAPeriod, sp_best.ATRPeriod,
-                                 sp_best.ATRSmoothPeriod, sp_best.RangeEMAPeriod, sp_best.ADXPeriod,
-                                 sp_best.ADXSmoothPeriod, 5]
-                    min_bars = max(lookbacks) + 10
-                    int_p, float_p, bool_p = params_to_arrays(sp_best)
-                    bt_result = run_fast_backtest(
-                        opt_bar_arrays_local, ind_arrays_best,
-                        int_p, float_p, bool_p, min_bars,
-                    )
-                    trades = bt_result.get("trades", [])
-                    if trades:
-                        vix_analysis = compute_vix_stratified_metrics(trades, vix_by_date)
-                        vix_analysis["vix_days_loaded"] = len(vix_by_date)
-            except Exception as e:
-                vix_analysis = {"error": str(e)}
-
         # Build lightweight results for response: replace full trade lists with count only
         # (2781 results × ~800 trades each = huge payload; frontend only needs count for table)
         # Merge base_params into each result's params so locked (min=max) params show correct values
@@ -2813,6 +2820,9 @@ async def api_optimize(request: Request):
             full_params = dict(base_params)
             full_params.update(rl.get("params", {}))
             rl["params"] = full_params
+            # Ensure pnl is always set (fallback to metrics.total_pnl for display consistency)
+            if rl.get("pnl") is None and rl.get("metrics"):
+                rl["pnl"] = rl["metrics"].get("total_pnl", 0)
             results_light.append(rl)
 
         out = {
@@ -2821,11 +2831,10 @@ async def api_optimize(request: Request):
             "objective_label": objective_labels.get(objective, objective),
             "validation": validation,
             "validation_desc": val_desc,
-            "vix_analysis": vix_analysis,
             "performance": {
                 "elapsed_sec": elapsed_total,
-                "evaluations": len(results),
-                "evals_per_sec": round(len(results) / elapsed_total, 1) if elapsed_total > 0 else 0,
+                "evaluations": optimizer_progress.get("evals_done", len(results)),
+                "evals_per_sec": round(optimizer_progress.get("evals_done", len(results)) / elapsed_total, 1) if elapsed_total > 0 else 0,
                 "indicator_cache_size": ind_cache_size,
                 "workers": n_opt_workers,
                 "engine": "numba_jit",
@@ -2835,8 +2844,6 @@ async def api_optimize(request: Request):
         try:
             _opt_bar_arrays = None
             _opt_bars = None
-            _opt_vix_array = None
-            _opt_vix_by_date = {}
             gc.collect(2)
             gc.collect(1)
             gc.collect(0)
@@ -2858,8 +2865,6 @@ async def api_optimize(request: Request):
             _opt_result_cache.clear()
             _opt_bar_arrays = None
             _opt_bars = None
-            _opt_vix_array = None
-            _opt_vix_by_date = {}
             gc.collect()
             print(f"[OPTIMIZER MEMORY] Freed caches and bar data after error: {_get_memory_log_line()}")
         except Exception:
@@ -3008,7 +3013,7 @@ Objectives: profit_factor, mc_pass_rate (Monte Carlo eval pass rate), sharpe, wi
 Pass rate = mc_pass_rate - higher is better for funded account evaluation.
 
 Strategy params: FastEMAPeriod, SlowEMAPeriod, ATRPeriod, ATRMultiplierTP1-5, ATRMultiplierSL,
-NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, UseVIXFilter, etc.
+NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, etc.
 
 run_prop_sim: Run Monte Carlo (funded stats). Prefer preset_name (e.g. preset_name="47% 1.4d Gamble") to load trades server-side—this matches the Funded Stats tab exactly. Or pass eval_trades. Returns pass_rate, qualification stats.
 run_optimization: Run parameter optimization. Provide params to optimize (e.g. ATRMultiplierTP1: {name, type, min, max, step}), baseParams, objective (e.g. mc_pass_rate), method (bayesian/tpe/random), budget. Can take several minutes.
@@ -3437,7 +3442,7 @@ async def _agent_chat_stream_gen(body: dict):
 
         while True:
             try:
-                r, c = await asyncio.wait_for(chunk_queue.get(), timeout=30.0)
+                r, c = await asyncio.wait_for(chunk_queue.get(), timeout=180.0)
             except asyncio.TimeoutError:
                 if not thread.is_alive():
                     break
