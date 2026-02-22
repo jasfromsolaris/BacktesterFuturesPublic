@@ -749,6 +749,31 @@ class BananaBacktester:
                     total += (tr.entry_price - current_price) * tr.quantity * pv
         return total
 
+    def _drawdown_exit_fill_price(self, bar, real_t: float, max_dd: float) -> float:
+        """Compute intrabar fill price that caps loss at max_dd, or bar.close ± slip if not reachable."""
+        pv = self.p.PointValue
+        slip = self.p.SlippageTicks * self.p.TickSize
+        total_qty_u = 0.0
+        sum_entry_qty_pv = 0.0
+        is_long = self.position == "long"
+        for tag in self.order_tags:
+            if tag in self.trade_results and not self.trade_results[tag].is_complete:
+                tr = self.trade_results[tag]
+                q = tr.quantity
+                total_qty_u += q
+                sum_entry_qty_pv += tr.entry_price * q * pv
+        if total_qty_u <= 0:
+            return bar.close - slip if is_long else bar.close + slip
+        if is_long:
+            breach_price = (-max_dd - real_t + sum_entry_qty_pv) / (total_qty_u * pv)
+        else:
+            breach_price = (sum_entry_qty_pv + max_dd + real_t) / (total_qty_u * pv)
+        if bar.low <= breach_price <= bar.high:
+            ep = breach_price - slip if is_long else breach_price + slip
+        else:
+            ep = bar.close - slip if is_long else bar.close + slip
+        return ep
+
     # ──────────────────────────────────────────────────
     # Session detection — CME futures session boundary (17:00 CT)
     # ──────────────────────────────────────────────────
@@ -1315,21 +1340,24 @@ class BananaBacktester:
     # ──────────────────────────────────────────────────
     # Exit position (mirrors ExitPosition)
     # ──────────────────────────────────────────────────
-    def exit_position(self, signal: str, i: int):
-        """Force-exit all open contracts at current bar's close (market order — slippage)."""
+    def exit_position(self, signal: str, i: int, fill_price: Optional[float] = None):
+        """Force-exit all open contracts. Uses fill_price if provided; else bar close ± slippage."""
         if self.position == "flat":
             return
         bar = self.bars[i]
         slip = self.p.SlippageTicks * self.p.TickSize
+        if fill_price is not None:
+            exit_price = fill_price
+        else:
+            if self.position == "long":
+                exit_price = bar.close - slip
+            else:
+                exit_price = bar.close + slip
         for tag in list(self.order_tags):
             if tag in self.trade_results and not self.trade_results[tag].is_complete:
                 tr = self.trade_results[tag]
                 tr.is_complete = True
-                # Market exit — apply slippage (worsen fill)
-                if tr.is_long:
-                    tr.exit_price = bar.close - slip   # Long exit: sold lower
-                else:
-                    tr.exit_price = bar.close + slip   # Short exit: bought higher
+                tr.exit_price = exit_price
                 tr.exit_time = bar.dt
                 tr.exit_reason = signal
                 tr.pnl = self.calc_trade_pnl(tr)
@@ -1576,7 +1604,8 @@ class BananaBacktester:
                 daily_loss = -min(0, total_d)
                 if daily_loss >= self.p.MaxDailyDrawdown and not self.daily_drawdown_breached:
                     self.daily_drawdown_breached = True
-                    self.exit_position("MaxDailyLoss_Realtime", i)
+                    ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.MaxDailyDrawdown)
+                    self.exit_position("MaxDailyLoss_Realtime", i, fill_price=ep)
                     # fall through to session reset below (matches NT: no return)
 
                 # Profit target (realtime)
@@ -1635,7 +1664,8 @@ class BananaBacktester:
             if loss_d >= self.p.MaxDailyDrawdown:
                 self.daily_drawdown_breached = True
                 if self.position != "flat":
-                    self.exit_position("MaxLossHit", i)
+                    ep = self._drawdown_exit_fill_price(bar, real_t, self.p.MaxDailyDrawdown)
+                    self.exit_position("MaxLossHit", i, fill_price=ep)
                 continue
 
             if self.p.StopAfterProfitReached > 0 and profit_d >= self.p.StopAfterProfitReached and not self.profit_target_reached:

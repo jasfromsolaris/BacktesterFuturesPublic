@@ -688,28 +688,44 @@ def backtest_kernel(
         # ── Realtime drawdown check ──
         if position != 0 and i > 0:
             bar_c = bar_close[i]
+            bar_h = bar_high[i]
+            bar_l = bar_low[i]
             realized_d = realized_pnl - daily_pnl_start
             # Unrealized PnL
             unrl = 0.0
+            total_qty_u = 0.0
+            sum_entry_qty_pv = 0.0
             for j in range(num_tp):
                 if tp_filled[j] == 0:
+                    q = tp_qty[j]
+                    total_qty_u += q
+                    sum_entry_qty_pv += tp_entry[j] * q * point_value
                     if position == 1:
-                        unrl += (bar_c - tp_entry[j]) * tp_qty[j] * point_value
+                        unrl += (bar_c - tp_entry[j]) * q * point_value
                     else:
-                        unrl += (tp_entry[j] - bar_c) * tp_qty[j] * point_value
+                        unrl += (tp_entry[j] - bar_c) * q * point_value
             total_d = realized_d + unrl
             
             # Daily drawdown
             daily_loss = -min(0.0, total_d)
             if daily_loss >= max_daily_dd and not daily_dd_breached:
                 daily_dd_breached = True
+                # Compute intrabar breach price that caps loss at max_daily_dd
+                ep = bar_c
+                if total_qty_u > 0:
+                    if position == 1:
+                        breach_price = (-max_daily_dd - realized_d + sum_entry_qty_pv) / (total_qty_u * point_value)
+                    else:
+                        breach_price = (sum_entry_qty_pv + max_daily_dd + realized_d) / (total_qty_u * point_value)
+                    if bar_l <= breach_price <= bar_h:
+                        ep = breach_price
+                if position == 1:
+                    ep = ep - slip
+                else:
+                    ep = ep + slip
                 # Exit position (force close)
                 for j in range(num_tp):
                     if tp_filled[j] == 0:
-                        if position == 1:
-                            ep = bar_c - slip
-                        else:
-                            ep = bar_c + slip
                         pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
                                               position == 1, point_value, commission)
                         realized_pnl += pnl
@@ -984,14 +1000,21 @@ def backtest_kernel(
         # ── Bar-level daily drawdown check ──
         real_t = realized_pnl - daily_pnl_start
         bar_c = bar_close[i]
+        bar_h = bar_high[i]
+        bar_l = bar_low[i]
         unrl = 0.0
+        total_qty_u = 0.0
+        sum_entry_qty_pv = 0.0
         if position != 0:
             for j in range(num_tp):
                 if tp_filled[j] == 0:
+                    q = tp_qty[j]
+                    total_qty_u += q
+                    sum_entry_qty_pv += tp_entry[j] * q * point_value
                     if position == 1:
-                        unrl += (bar_c - tp_entry[j]) * tp_qty[j] * point_value
+                        unrl += (bar_c - tp_entry[j]) * q * point_value
                     else:
-                        unrl += (tp_entry[j] - bar_c) * tp_qty[j] * point_value
+                        unrl += (tp_entry[j] - bar_c) * q * point_value
         total_session = real_t + unrl
         
         loss_d = -min(0.0, total_session)
@@ -1005,12 +1028,20 @@ def backtest_kernel(
             if i >= DBG_START and i <= DBG_END:
                 print("  SKIP: bar-level DD breached, loss_d=", loss_d, "max=", max_daily_dd)
             if position != 0:
+                ep = bar_c
+                if total_qty_u > 0:
+                    if position == 1:
+                        breach_price = (-max_daily_dd - real_t + sum_entry_qty_pv) / (total_qty_u * point_value)
+                    else:
+                        breach_price = (sum_entry_qty_pv + max_daily_dd + real_t) / (total_qty_u * point_value)
+                    if bar_l <= breach_price <= bar_h:
+                        ep = breach_price
+                if position == 1:
+                    ep = ep - slip
+                else:
+                    ep = ep + slip
                 for j in range(num_tp):
                     if tp_filled[j] == 0:
-                        if position == 1:
-                            ep = bar_c - slip
-                        else:
-                            ep = bar_c + slip
                         pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
                                               position == 1, point_value, commission)
                         realized_pnl += pnl

@@ -1530,7 +1530,7 @@
         const isSameBacktest = currentParams && checkData.params && paramsEqual(currentParams, checkData.params);
         
         if (checkData.data && checkData.data.stats) {
-          // Already has full backtest data, just render it
+          // Already has full backtest data, render it and sync server state so trade charts match
           window.currentBacktestData = checkData.data;
           window.currentBacktestParams = checkData.params;
           sessionStorage.setItem('backtestData', JSON.stringify(checkData.data));
@@ -1540,8 +1540,10 @@
           renderResults(checkData.data);
           setTimeout(() => resizeAllCharts(), 200);
           
-          if (checkData.params && !isSameBacktest) {
-            console.log('[STATS] Backtest loaded, state will be restored when viewing trade charts');
+          if (checkData.params) {
+            setBacktestProgress(0, 'Syncing trade charts...', '');
+            showBacktestModal();
+            await restoreBacktestWithProgress(checkData.params, checkData.data_file || null);
           }
         } else if (checkData.params) {
           // No data but has params - need to run backtest
