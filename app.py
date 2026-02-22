@@ -2503,8 +2503,19 @@ async def api_optimize(request: Request):
             param_step = param.get('step', 'N/A')
             add_log(f"  [{i}] {param.get('name', 'unknown')}: {param_type} range [{param_min}, {param_max}] step {param_step}", "info")
 
-        # Build ParamSpace
+        # Build ParamSpace — ensure each param has 'step' (ParamSpace requires it)
         add_log("Building parameter space from definitions...", "info")
+        for p in opt_params:
+            if 'step' not in p:
+                t = p.get('type', 'float')
+                mn = float(p.get('min', 0))
+                mx = float(p.get('max', 1))
+                if t == 'bool':
+                    p['step'] = 1
+                elif t == 'int':
+                    p['step'] = max(1, int((mx - mn) / 10) if mx > mn else 1)
+                else:
+                    p['step'] = (mx - mn) / 10.0 if mx > mn else 0.1
         try:
             space = ParamSpace(opt_params)
             param_names = space.names
@@ -3281,7 +3292,7 @@ async def agent_chat(request: Request):
 
         system_msg = {"role": "system", "content": AGENT_SYSTEM_PROMPT}
         msgs = [system_msg] + messages
-        max_iter = 10
+        max_iter = 30
         for iter_num in range(max_iter):
             def _call_llm():
                 return chat_completion(
@@ -3407,7 +3418,7 @@ async def _agent_chat_stream_gen(body: dict):
 
     system_msg = {"role": "system", "content": AGENT_SYSTEM_PROMPT}
     msgs = [system_msg] + messages
-    max_iter = 10
+    max_iter = 30
     loop = asyncio.get_running_loop()
 
     for iter_num in range(max_iter):
