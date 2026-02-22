@@ -476,6 +476,8 @@ def calculate_statistics(
         "expected_net_profit_per_attempt": expected_per_attempt,
         "total_net_profit": total_net_profit,
         "num_qualification_attempts": num_attempts,
+        "eval_cost": params.eval_cost,
+        "pass_fee": params.pass_fee,
     }
     
     # ── Section 3: Master Account Survival ──

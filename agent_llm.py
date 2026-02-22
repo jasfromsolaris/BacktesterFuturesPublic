@@ -29,6 +29,11 @@ PROVIDER_DEFAULTS = {
         "default_model": "gpt-4o",
         "extra_body": None,
     },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "openai/gpt-4o",
+        "extra_body": None,
+    },
 }
 
 
@@ -76,6 +81,8 @@ def chat_completion(
     elif provider == "litellm" and thinking:
         merged_extra["chat_template_kwargs"] = merged_extra.get("chat_template_kwargs") or {}
         merged_extra["chat_template_kwargs"]["thinking"] = True
+    elif provider == "openrouter" and thinking:
+        merged_extra["reasoning"] = {"enabled": True}
     for k, v in merged_extra.items():
         payload[k] = v
 
@@ -147,6 +154,8 @@ def chat_completion_stream(
     elif provider == "litellm" and thinking:
         merged_extra["chat_template_kwargs"] = merged_extra.get("chat_template_kwargs") or {}
         merged_extra["chat_template_kwargs"]["thinking"] = True
+    elif provider == "openrouter" and thinking:
+        merged_extra["reasoning"] = {"enabled": True}
     for k, v in merged_extra.items():
         payload[k] = v
 
@@ -194,6 +203,19 @@ def chat_completion_stream(
                         msg_obj = choices[0].get("message") or {}
                         reasoning_delta = delta.get("reasoning_content") or msg_obj.get("reasoning_content") or ""
                         content_delta = delta.get("content") or msg_obj.get("content") or ""
+                        # OpenRouter uses reasoning_details array: [{type:"reasoning.text", text:"..."}]
+                        if not reasoning_delta and (delta.get("reasoning_details") or msg_obj.get("reasoning_details")):
+                            rd_list = delta.get("reasoning_details") or msg_obj.get("reasoning_details") or []
+                            for item in rd_list if isinstance(rd_list, list) else []:
+                                if isinstance(item, dict) and item.get("type") == "reasoning.text":
+                                    t = item.get("text")
+                                    if isinstance(t, str) and t:
+                                        reasoning_delta += t
+                        # Also check delta.reasoning (OpenRouter alias)
+                        if not reasoning_delta:
+                            r = delta.get("reasoning") or msg_obj.get("reasoning")
+                            if isinstance(r, str) and r:
+                                reasoning_delta = r
                         if not isinstance(reasoning_delta, str):
                             reasoning_delta = str(reasoning_delta) if reasoning_delta else ""
                         if not isinstance(content_delta, str):
