@@ -3442,7 +3442,7 @@ async def _agent_chat_stream_gen(body: dict):
 
         while True:
             try:
-                r, c = await asyncio.wait_for(chunk_queue.get(), timeout=180.0)
+                r, c = await asyncio.wait_for(chunk_queue.get(), timeout=3600.0)  # 1h between polls for long-thinking models
             except asyncio.TimeoutError:
                 if not thread.is_alive():
                     break

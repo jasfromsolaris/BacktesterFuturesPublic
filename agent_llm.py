@@ -90,7 +90,7 @@ def chat_completion(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with urllib.request.urlopen(req, timeout=86400) as resp:  # 24h for long-thinking models
             data = json.loads(resp.read().decode())
             return data
     except urllib.error.HTTPError as e:
@@ -161,7 +161,7 @@ def chat_completion_stream(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with urllib.request.urlopen(req, timeout=86400) as resp:  # 24h for long-thinking models
             full_message: Dict[str, Any] = {"content": "", "reasoning_content": ""}
             buffer = ""
             for line_bytes in resp:

@@ -3676,8 +3676,10 @@
           if (minVal !== maxVal) {
             // min ≠ max → optimize this parameter
             params.push({ name: paramDef.name, label: paramDef.label, type: paramDef.type, min: minVal, max: maxVal, step: stepVal });
+          } else {
+            // min == max → locked; add to baseParams so the locked value is used
+            boolOverrides[paramDef.name] = paramDef.type === 'int' ? Math.round(minVal) : minVal;
           }
-          // else: min == max → locked, value comes from baseParams via the form
         }
       });
 
