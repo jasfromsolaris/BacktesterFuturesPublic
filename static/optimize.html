@@ -251,6 +251,30 @@
           </div>
           <p class="text-[10px] text-slate-600 mt-1">e.g. 8 and 17 = 8:00 AM–5:00 PM EST (converted to CT for your data). Leave blank to use all bars.</p>
         </div>
+
+        <!-- Instrument & Costs (used for PnL; no params-panel on this page so we collect them here) -->
+        <div id="opt-instrument-costs" class="bg-slate-900 border border-slate-800 p-4 mb-4">
+          <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Instrument & Costs</h3>
+          <p class="text-[10px] text-slate-600 mb-3">Tick size, point value, slippage and commission used for every evaluation. Match your data instrument (e.g. MNQ).</p>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div>
+              <label for="opt-tick-size" class="block text-[11px] text-slate-500 mb-0.5">Tick Size</label>
+              <input type="number" id="opt-tick-size" name="TickSize" step="0.25" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none">
+            </div>
+            <div>
+              <label for="opt-point-value" class="block text-[11px] text-slate-500 mb-0.5">Point Value ($)</label>
+              <input type="number" id="opt-point-value" name="PointValue" step="0.5" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none">
+            </div>
+            <div>
+              <label for="opt-slippage-ticks" class="block text-[11px] text-slate-500 mb-0.5">Slippage (ticks)</label>
+              <input type="number" id="opt-slippage-ticks" name="SlippageTicks" step="1" min="0" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none">
+            </div>
+            <div>
+              <label for="opt-commission" class="block text-[11px] text-slate-500 mb-0.5">Commission/contract (per side $)</label>
+              <input type="number" id="opt-commission" name="CommissionPerContract" step="0.01" min="0" class="w-full bg-slate-800 border border-slate-700 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none">
+            </div>
+          </div>
+        </div>
         
         <div class="bg-slate-900 border border-slate-800 p-6">
 
@@ -401,9 +425,15 @@
                   <input type="number" id="opt-budget" value="200" min="10" step="10" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
                   <p class="text-[10px] text-slate-600 mt-0.5">Max number of parameter evaluations</p>
                 </div>
-                <!-- MC Simulation Settings -->
+                <!-- MC Simulation Settings (shown when objective is a prop firm / MC metric) -->
                 <div id="opt-mc-settings">
-                  <label class="block text-[11px] text-slate-500 mb-1">MC Sims per eval (funded objectives)</label>
+                  <label class="block text-[11px] text-slate-500 mb-1">Prop firm template</label>
+                  <select id="opt-prop-template" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
+                    <option value="bulenox50k">Bulenox 50K</option>
+                    <option value="custom">Custom (defaults)</option>
+                  </select>
+                  <p class="text-[10px] text-slate-600 mt-0.5">Rules used for MC (intraday trailing drawdown).</p>
+                  <label class="block text-[11px] text-slate-500 mb-1 mt-2">MC Sims per eval</label>
                   <input type="number" id="opt-mc-sims" value="2000" min="100" step="500" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
                   <p class="text-[10px] text-slate-600 mt-0.5">Lower = faster, less accurate</p>
                 </div>
@@ -780,7 +810,7 @@
     }
     // ── Read form into params object (works without #params-panel by fetching defaults) ──
     async function readForm() {
-      // On optimize page, there's no #params-panel, so fetch defaults from API
+      // On optimize page, there's no #params-panel, so fetch defaults from API and merge Instrument & Costs from this page
       if (!document.getElementById('params-panel')) {
         if (Object.keys(defaults).length === 0) {
           try {
@@ -790,7 +820,17 @@
             return {};
           }
         }
-        return defaults;
+        const params = { ...defaults };
+        const costPanel = document.getElementById('opt-instrument-costs');
+        if (costPanel) {
+          costPanel.querySelectorAll('input[name]').forEach(inp => {
+            const v = inp.value;
+            if (v !== '' && v != null) {
+              params[inp.name] = inp.step === '1' ? parseLocaleNum(v, true) : parseLocaleNum(v, false);
+            }
+          });
+        }
+        return params;
       }
       // Original logic for when #params-panel exists
       const params = {};
@@ -843,6 +883,7 @@
       { name: 'RangeEMAPeriod',        label: 'Range EMA',             group: 'EMA & ATR',        type: 'int',   default: 5,    min: 2,    max: 30,   step: 1 },
       { name: 'EMASlopeThreshold',     label: 'EMA Slope Threshold',   group: 'EMA & ATR',        type: 'float', default: 1.0,  min: 0.0,  max: 5.0,  step: 0.1 },
       // TP / SL
+      { name: 'TPSLMode',              label: 'TP/SL Dollar Mode',    group: 'TP / SL',          type: 'bool',  default: false, min: 0,    max: 1,    step: 1 },
       { name: 'ATRMultiplierTP1',      label: 'TP1 (ATR x)',           group: 'TP / SL',          type: 'float', default: 1.5,  min: 0.5,  max: 5.0,  step: 0.1 },
       { name: 'ATRMultiplierTP2',      label: 'TP2 (ATR x)',           group: 'TP / SL',          type: 'float', default: 2.0,  min: 0.5,  max: 8.0,  step: 0.1 },
       { name: 'ATRMultiplierTP3',      label: 'TP3 (ATR x)',           group: 'TP / SL',          type: 'float', default: 3.0,  min: 1.0,  max: 10.0, step: 0.1 },
@@ -851,6 +892,12 @@
       { name: 'ATRMultiplierSL',       label: 'SL (ATR x)',            group: 'TP / SL',          type: 'float', default: 1.0,  min: 0.3,  max: 5.0,  step: 0.1 },
       { name: 'BreakEvenCushionTicks', label: 'BE Cushion (ticks)',     group: 'TP / SL',          type: 'int',   default: 15,   min: 0,    max: 50,   step: 1 },
       { name: 'NumTPLevels',           label: '# TP Levels',            group: 'TP / SL',          type: 'int',   default: 5,    min: 1,    max: 5,    step: 1 },
+      { name: 'DollarTP1',             label: 'Dollar TP1 ($)',         group: 'TP / SL',          type: 'float', default: 100,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP2',             label: 'Dollar TP2 ($)',         group: 'TP / SL',          type: 'float', default: 150,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP3',             label: 'Dollar TP3 ($)',         group: 'TP / SL',          type: 'float', default: 200,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP4',             label: 'Dollar TP4 ($)',         group: 'TP / SL',          type: 'float', default: 250,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP5',             label: 'Dollar TP5 ($)',         group: 'TP / SL',          type: 'float', default: 300,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarSL',              label: 'Dollar SL ($)',          group: 'TP / SL',          type: 'float', default: 100,  min: 0,    max: 1000, step: 10 },
       // Position & Session
       { name: 'Contracts',             label: 'Contracts',              group: 'Position',         type: 'int',   default: 5,    min: 1,    max: 20,   step: 1 },
       { name: 'RangeMinutes',          label: 'Range Minutes',          group: 'Session',          type: 'int',   default: 15,   min: 5,    max: 60,   step: 5 },
@@ -865,6 +912,7 @@
       { name: 'TrailingSLATRMultiplier',  label: 'Trail ATR Mult',      group: 'Trailing Stop',    type: 'float', default: 1.0,  min: 0.3,  max: 5.0,  step: 0.1 },
       // Risk Management
       { name: 'MaxDailyDrawdown',      label: 'Max Daily DD ($)',       group: 'Risk',             type: 'float', default: 500,  min: 100,  max: 2000, step: 50 },
+      { name: 'TrailingDailyLossLimit', label: 'Trailing Daily Loss Limit', group: 'Risk',          type: 'bool',  default: false, min: 0,    max: 1,    step: 1 },
       { name: 'StopAfterProfitReached', label: 'Profit Target ($)',     group: 'Risk',             type: 'float', default: 0,    min: 0,    max: 3000, step: 50 },
       { name: 'MaxConsecutiveLosses',  label: 'Max Consec Losses',      group: 'Risk',             type: 'int',   default: 3,    min: 1,    max: 10,   step: 1 },
       { name: 'DelayAfterLossMinutes', label: 'Delay After Loss (min)', group: 'Risk',             type: 'int',   default: 0,    min: 0,    max: 60,   step: 5 },
@@ -967,7 +1015,7 @@
         // If check fails, continue anyway (backend might be down)
       }
 
-      const config = readOptimizerConfig();
+      const config = await readOptimizerConfig();
       
       if (config.params.length === 0) {
         await showAlert('No parameters to optimize.\nFor numeric params, set min ≠ max to create a range. For filters, set the toggle to "Optimize".');
@@ -1407,7 +1455,7 @@
       });
     }
 
-    function readOptimizerConfig() {
+    async function readOptimizerConfig() {
       const method    = document.getElementById('opt-method').value;
       const budget    = parseLocaleNum(document.getElementById('opt-budget').value, true) || 200;
       const objective = document.getElementById('opt-objective').value;
@@ -1456,7 +1504,8 @@
         }
       });
 
-      const baseParams = { ...readForm(), ...boolOverrides };
+      const formParams = await readForm();
+      const baseParams = { ...formParams, ...boolOverrides };
       const dataFile = document.getElementById('opt-data-file-select')?.value || '';
 
       const sessionStartEl = document.getElementById('opt-session-start-hour');
@@ -1465,7 +1514,8 @@
       const sessionEndHour = (sessionEndEl && sessionEndEl.value.trim() !== '') ? parseLocaleNum(sessionEndEl.value, true) : null;
       const sessionFilterValid = sessionStartHour != null && !Number.isNaN(sessionStartHour) && sessionEndHour != null && !Number.isNaN(sessionEndHour) && sessionStartHour >= 0 && sessionStartHour <= 23 && sessionEndHour >= 0 && sessionEndHour <= 23 && sessionStartHour !== sessionEndHour;
 
-      const config = { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, DataFile: dataFile };
+      const propFirmTemplate = document.getElementById('opt-prop-template')?.value || 'bulenox50k';
+      const config = { method, budget, objective, direction, customFormula, mcSims, propFirmTemplate, params, baseParams, validation, validationParams, DataFile: dataFile };
       if (sessionFilterValid) { config.sessionStartHour = sessionStartHour; config.sessionEndHour = sessionEndHour; }
       return config;
     }
@@ -1506,9 +1556,9 @@
       
       const groups = {
         'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
-        'TP/SL': ['ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
+        'TP/SL': ['TPSLMode', 'ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'DollarTP1', 'DollarTP2', 'DollarTP3', 'DollarTP4', 'DollarTP5', 'DollarSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
         'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
-        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'TrailingDailyLossLimit', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
         'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
         'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit'],
         'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
@@ -1942,7 +1992,9 @@
         if (paramDef.type === 'bool') {
           const toggle = row.querySelector('.opt-bool-toggle');
           if (toggle) {
-            const state = formParams[name] ? 'true' : 'false';
+            let on = !!formParams[name];
+            if (name === 'TPSLMode') on = (formParams[name] === 'DollarAmount' || formParams[name] === true || formParams[name] === 1);
+            const state = on ? 'true' : 'false';
             const btn = toggle.querySelector(`[data-val="${state}"]`);
             if (btn) btn.click();
           }
@@ -1955,6 +2007,16 @@
           if (minInput) minInput.dispatchEvent(new Event('input'));
         }
       });
+      // On standalone optimize page, also apply Instrument & Costs from saved params
+      const costPanel = document.getElementById('opt-instrument-costs');
+      if (costPanel && formParams) {
+        ['TickSize', 'PointValue', 'SlippageTicks', 'CommissionPerContract'].forEach(key => {
+          if (formParams[key] != null && formParams[key] !== '') {
+            const inp = costPanel.querySelector(`input[name="${key}"]`);
+            if (inp) inp.value = formParams[key];
+          }
+        });
+      }
     }
 
     // ── Optimizer Template Management ──
@@ -1985,6 +2047,7 @@
         method: document.getElementById('opt-method').value,
         budget: parseLocaleNum(document.getElementById('opt-budget').value, true) || 200,
         mcSims: parseLocaleNum(document.getElementById('opt-mc-sims').value, true) || 2000,
+        propFirmTemplate: document.getElementById('opt-prop-template')?.value || 'bulenox50k',
         sessionStartHour: (() => { const el = document.getElementById('opt-session-start-hour'); const v = el && el.value.trim() !== '' ? parseLocaleNum(el.value, true) : null; return (v != null && !Number.isNaN(v) && v >= 0 && v <= 23) ? v : null; })(),
         sessionEndHour: (() => { const el = document.getElementById('opt-session-end-hour'); const v = el && el.value.trim() !== '' ? parseLocaleNum(el.value, true) : null; return (v != null && !Number.isNaN(v) && v >= 0 && v <= 23) ? v : null; })(),
         validation: document.getElementById('opt-validation').value,
@@ -2028,6 +2091,7 @@
       setVal('opt-method', state.method);
       setVal('opt-budget', state.budget);
       setVal('opt-mc-sims', state.mcSims);
+      if (state.propFirmTemplate) setVal('opt-prop-template', state.propFirmTemplate);
       if (state.sessionStartHour != null) setVal('opt-session-start-hour', state.sessionStartHour);
       if (state.sessionEndHour != null) setVal('opt-session-end-hour', state.sessionEndHour);
       setVal('opt-validation', state.validation);
@@ -2183,7 +2247,7 @@
         document.getElementById('opt-results-table-section')?.classList.add('hidden');
         document.getElementById('opt-chart-section')?.classList.add('hidden');
 
-        const config = readOptimizerConfig();
+        const config = await readOptimizerConfig();
         function updateUI(p) {
           const pct = p.evals_total > 0 ? Math.round(p.evals_done / p.evals_total * 100) : 0;
           document.getElementById('opt-progress-bar').style.width = pct + '%';
@@ -2227,10 +2291,18 @@
       // Initialize optimizer UI
       initOptimizerParams();
       
-      // Load defaults for readForm (if #params-panel doesn't exist)
+      // Load defaults for readForm (if #params-panel doesn't exist) and populate Instrument & Costs
       if (!document.getElementById('params-panel')) {
         try {
           defaults = await fetch('/api/defaults').then(r => r.json());
+          const setCost = (id, key) => {
+            const el = document.getElementById(id);
+            if (el && defaults[key] != null) el.value = defaults[key];
+          };
+          setCost('opt-tick-size', 'TickSize');
+          setCost('opt-point-value', 'PointValue');
+          setCost('opt-slippage-ticks', 'SlippageTicks');
+          setCost('opt-commission', 'CommissionPerContract');
         } catch (e) {
           console.error('[OPTIMIZE] Failed to fetch defaults:', e);
         }

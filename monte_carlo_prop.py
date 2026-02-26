@@ -1,7 +1,9 @@
 """
-Monte Carlo Simulation for Bulenox 50K Prop Firm Account
+Monte Carlo Simulation for Prop Firm Accounts (e.g. Bulenox 50K).
 
 Simulates qualification and master account phases based on backtest trade data.
+Trailing drawdown is intraday: each day the breach level is (day high - trailing_drawdown),
+where day high = max(balance at start of day, balance at end of day).
 """
 import random
 from dataclasses import dataclass, field
@@ -96,7 +98,7 @@ def simulate_qualification(
     
     Rules:
     - Start with starting_balance
-    - Trailing drawdown: balance can't drop below (peak_balance - trailing_drawdown)
+    - Trailing drawdown: intraday — each day breach if balance <= (day's high - trailing_drawdown)
     - Profit target: must reach starting_balance + profit_target
     - Max days: max_qualification_days
     """
@@ -106,8 +108,7 @@ def simulate_qualification(
     result = QualificationResult()
     balance = params.starting_balance
     peak_balance = balance
-    trailing_stop = balance - params.trailing_drawdown
-    
+
     # Get list of daily PnLs (randomly sample with replacement)
     daily_pnl_list = list(daily_pnl.values())
     if not daily_pnl_list:
@@ -120,26 +121,28 @@ def simulate_qualification(
     result.balance_history.append(balance)
     
     for day in range(1, params.max_qualification_days + 1):
-        # Sample a random day's PnL
+        balance_start = balance
         day_pnl = random.choice(daily_pnl_list)
         balance += day_pnl
-        
+
         # Track balance history for visualization
         result.balance_history.append(balance)
-        
-        # Update peak and trailing stop
+
+        # Intraday trailing: reference is the high for this day only (max of start, end)
+        day_high = max(balance_start, balance)
+        trailing_stop = day_high - params.trailing_drawdown
+
         if balance > peak_balance:
             peak_balance = balance
-            trailing_stop = peak_balance - params.trailing_drawdown
-        
-        # Check trailing drawdown violation
-        if balance < trailing_stop:
+
+        # Check trailing drawdown violation (intraday: breach if end balance <= day high - dd)
+        if balance <= trailing_stop:
             result.blown = True
             result.days_to_blow = day
             result.final_balance = balance
             result.peak_drawdown = peak_balance - balance
             return result
-        
+
         # Check profit target
         if balance >= target_balance:
             result.passed = True
@@ -147,8 +150,8 @@ def simulate_qualification(
             result.final_balance = balance
             result.peak_drawdown = peak_balance - balance
             return result
-        
-        # Track worst drawdown survived
+
+        # Track worst drawdown survived (from all-time peak for reporting)
         drawdown = peak_balance - balance
         if drawdown > result.worst_drawdown_survived:
             result.worst_drawdown_survived = drawdown
@@ -170,7 +173,7 @@ def simulate_master_account(
     
     Bulenox Rules (50K Account, Option 1):
     - Start with $50,000
-    - Trailing drawdown: $2,500 (follows balance until it locks)
+    - Trailing drawdown: intraday — breach if balance <= (day's high - $2,500) each day
     - Once balance reaches $52,600, trailing stop LOCKS at $50,100 permanently
     - Payouts only when balance > $52,600
     - First 3 payouts: min $1,000, max $1,500
@@ -184,9 +187,8 @@ def simulate_master_account(
     result = MasterAccountResult()
     balance = params.starting_balance  # $50,000
     peak_balance = balance
-    trailing_stop = balance - params.trailing_drawdown  # $47,500 initially
     trailing_locked = False
-    
+
     # Get list of daily PnLs
     daily_pnl_list = list(daily_pnl.values())
     if not daily_pnl_list:
@@ -205,30 +207,32 @@ def simulate_master_account(
     result.balance_history.append(balance)
     
     for day in range(1, max_days + 1):
-        # Sample a random day's PnL
+        balance_start = balance
         day_pnl = random.choice(daily_pnl_list)
         balance += day_pnl
         total_profit += day_pnl
-        
+
         # Track balance history for visualization
         result.balance_history.append(balance)
-        
+
         # Track best day
         if day_pnl > best_day_profit:
             best_day_profit = day_pnl
-        
-        # Update peak and trailing stop (only if not locked)
+
         if balance > peak_balance:
             peak_balance = balance
-            if not trailing_locked:
-                trailing_stop = peak_balance - params.trailing_drawdown
-                
-                # Check if we hit the lock threshold ($52,600)
-                if balance >= params.payout_threshold:
-                    trailing_locked = True
-                    trailing_stop = params.locked_trailing_stop  # $50,100
-        
-        # Check trailing drawdown violation (balance <= trailing stop)
+            # Check if we hit the lock threshold ($52,600) — lock is permanent
+            if not trailing_locked and balance >= params.payout_threshold:
+                trailing_locked = True
+
+        # Intraday trailing (before lock): day high = max(start, end), breach if end <= day_high - dd
+        # After lock: fixed floor at locked_trailing_stop
+        if trailing_locked:
+            trailing_stop = params.locked_trailing_stop
+        else:
+            day_high = max(balance_start, balance)
+            trailing_stop = day_high - params.trailing_drawdown
+
         if balance <= trailing_stop:
             if len(result.payouts) == 0:
                 result.blown_without_payout = True

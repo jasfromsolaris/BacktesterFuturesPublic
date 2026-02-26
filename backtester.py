@@ -19,13 +19,22 @@ class StrategyParams:
     ATRSmoothPeriod: int = 5
     RangeEMAPeriod: int = 5
 
-    # TP / SL multipliers
+    # TP / SL: mode "ATR" or "DollarAmount"
+    TPSLMode: str = "ATR"
+    # TP / SL multipliers (ATR mode)
     ATRMultiplierTP1: float = 1.5
     ATRMultiplierTP2: float = 2.0
     ATRMultiplierTP3: float = 3.0
     ATRMultiplierTP4: float = 4.0
     ATRMultiplierTP5: float = 6.0
     ATRMultiplierSL: float = 1.0
+    # Dollar TP/SL (DollarAmount mode)
+    DollarTP1: float = 100.0
+    DollarTP2: float = 150.0
+    DollarTP3: float = 200.0
+    DollarTP4: float = 250.0
+    DollarTP5: float = 300.0
+    DollarSL: float = 100.0
     BreakEvenCushionTicks: int = 15
 
     # Toggles
@@ -59,6 +68,7 @@ class StrategyParams:
 
     # Risk management
     MaxDailyDrawdown: float = 500.0
+    TrailingDailyLossLimit: bool = False  # When True, DLL trails from intraday high
     StopAfterProfitReached: float = 0.0
 
     # EMA slope
@@ -707,6 +717,7 @@ class BananaBacktester:
 
         # Drawdown trackers
         self.daily_pnl_start = 0.0
+        self.daily_pnl_high_watermark = 0.0  # For trailing DLL
         self.daily_drawdown_breached = False
 
         # Cumulative realized PnL (replaces SystemPerformance.AllTrades)
@@ -817,6 +828,7 @@ class BananaBacktester:
     def session_full_reset(self, i: int):
         """Phase 2: Full session state reset (after trailing stops)."""
         self.daily_pnl_start = self.realized_pnl
+        self.daily_pnl_high_watermark = self.realized_pnl  # For trailing DLL
 
         if self.p.RequireORB:
             self.range_high = -1e18
@@ -1288,17 +1300,33 @@ class BananaBacktester:
 
         self.entry_atr = self.ind.atr[i]
         tick = self.p.TickSize
-
-        # ── TP/SL prices based on signal_price, rounded to tick (matches NT) ──
-        if is_long:
-            self.stop_price = self._round_to_tick(signal_price - self.p.ATRMultiplierSL * self.entry_atr, tick)
-        else:
-            self.stop_price = self._round_to_tick(signal_price + self.p.ATRMultiplierSL * self.entry_atr, tick)
-
-        tps = [self.p.ATRMultiplierTP1, self.p.ATRMultiplierTP2, self.p.ATRMultiplierTP3,
-               self.p.ATRMultiplierTP4, self.p.ATRMultiplierTP5]
-
         size_each = self.p.Contracts // self.p.NumTPLevels
+        pv = self.p.PointValue
+
+        # ── TP/SL prices: ATR mode or Dollar amount mode (matches NT) ──
+        if (self.p.TPSLMode or "").strip().lower() == "dollaramount":
+            sl_dist = (self.p.DollarSL / (pv * self.p.Contracts)) if (pv > 0 and self.p.Contracts > 0) else 0.0
+            self.stop_price = self._round_to_tick(
+                signal_price - sl_dist if is_long else signal_price + sl_dist, tick
+            )
+            dollar_tps = [self.p.DollarTP1, self.p.DollarTP2, self.p.DollarTP3, self.p.DollarTP4, self.p.DollarTP5]
+            tp_prices_list = []
+            for k in range(5):
+                tp_dist = (dollar_tps[k] / (pv * size_each)) if (pv > 0 and size_each > 0) else 0.0
+                tp_p = signal_price + (1 if is_long else -1) * tp_dist
+                tp_prices_list.append(self._round_to_tick(tp_p, tick))
+        else:
+            if is_long:
+                self.stop_price = self._round_to_tick(signal_price - self.p.ATRMultiplierSL * self.entry_atr, tick)
+            else:
+                self.stop_price = self._round_to_tick(signal_price + self.p.ATRMultiplierSL * self.entry_atr, tick)
+            tps = [self.p.ATRMultiplierTP1, self.p.ATRMultiplierTP2, self.p.ATRMultiplierTP3,
+                   self.p.ATRMultiplierTP4, self.p.ATRMultiplierTP5]
+            direction = 1 if is_long else -1
+            tp_prices_list = [
+                self._round_to_tick(signal_price + direction * tps[k] * self.entry_atr, tick)
+                for k in range(5)
+            ]
 
         self.current_trade_tags.clear()
         self.current_trade_lost = False
@@ -1312,8 +1340,7 @@ class BananaBacktester:
 
         for j in range(self.p.NumTPLevels):
             tag = f"{order_tag}_TP_{j + 1}"
-            direction = 1 if is_long else -1
-            tp_price = self._round_to_tick(signal_price + direction * tps[j] * self.entry_atr, tick)
+            tp_price = tp_prices_list[j]
             self.original_tp_list.append(tp_price)
 
             self.order_tags.add(tag)
@@ -1600,8 +1627,12 @@ class BananaBacktester:
                 unrealized = self.get_unrealized_pnl(bar.close)
                 total_d = realized_d + unrealized
 
-                # Daily drawdown
-                daily_loss = -min(0, total_d)
+                # Daily drawdown (static or trailing from intraday high)
+                if self.p.TrailingDailyLossLimit:
+                    self.daily_pnl_high_watermark = max(self.daily_pnl_high_watermark, total_d)
+                    daily_loss = self.daily_pnl_high_watermark - total_d
+                else:
+                    daily_loss = -min(0, total_d)
                 if daily_loss >= self.p.MaxDailyDrawdown and not self.daily_drawdown_breached:
                     self.daily_drawdown_breached = True
                     ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.MaxDailyDrawdown)
@@ -1658,8 +1689,13 @@ class BananaBacktester:
             # ── Bar-level daily drawdown check ──
             real_t = self.realized_pnl - self.daily_pnl_start
             unrl = self.get_unrealized_pnl(bar.close)
-            loss_d = -min(0, real_t + unrl)
-            profit_d = max(0, real_t + unrl)
+            total_pnl_bar = real_t + unrl
+            if self.p.TrailingDailyLossLimit:
+                self.daily_pnl_high_watermark = max(self.daily_pnl_high_watermark, total_pnl_bar)
+                loss_d = self.daily_pnl_high_watermark - total_pnl_bar
+            else:
+                loss_d = -min(0, total_pnl_bar)
+            profit_d = max(0, total_pnl_bar)
 
             if loss_d >= self.p.MaxDailyDrawdown:
                 self.daily_drawdown_breached = True

@@ -66,6 +66,11 @@ def _normalize_params_for_strategy(params_dict: dict) -> dict:
         default_val = defaults[k]
         if isinstance(default_val, bool):
             out[k] = bool(v) if v is not None else default_val
+        elif isinstance(default_val, str):
+            if k == 'TPSLMode' and v in (0, 1, True, False):
+                out[k] = "DollarAmount" if v else "ATR"
+            else:
+                out[k] = str(v).strip() if v is not None else default_val
         elif isinstance(default_val, int):
             out[k] = _normalize_locale_number(v, expect_int=True)
         else:
@@ -1591,6 +1596,7 @@ _opt_direction = "maximize"
 _opt_objective = ""
 _opt_custom_formula = None
 _opt_mc_sims = 2000
+_opt_prop_params = None  # PropFirmParams for MC objectives (set from template when run starts)
 _opt_needs_mc = False
 _opt_validation = "none"
 _opt_wfa_splits = 5
@@ -1612,6 +1618,26 @@ _opt_mc_only_objectives = frozenset({
 # Caches (reset per optimization run)
 _opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
 _opt_result_cache = {}       # combo_key → result dict
+
+# Prop firm template presets for optimizer MC (same as Funded Stats templates; trailing drawdown is intraday)
+OPTIMIZER_PROP_TEMPLATES = {
+    "bulenox50k": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 40.0,
+        "pass_fee": 150.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2500.0,
+        "profit_target": 3000.0,
+        "payout_threshold": 52600.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 1000.0,
+        "max_payout_first_3": 1500.0,
+        "consistency_rule_pct": 0.40,
+        "max_simulation_days": None,
+    },
+}
 
 # MC logging: reasons we've already printed this run (avoid spam)
 _mc_logged_reasons = set()
@@ -1716,7 +1742,7 @@ def _optimizer_process_pool_init(init_data):
     """Initialize worker process with optimizer state (for ProcessPoolExecutor)."""
     global _opt_bar_arrays, _opt_bars, _opt_base_params
     global _opt_direction, _opt_objective, _opt_custom_formula
-    global _opt_mc_sims, _opt_needs_mc, _opt_validation
+    global _opt_mc_sims, _opt_prop_params, _opt_needs_mc, _opt_validation
     global _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_indicator_cache, _opt_result_cache
@@ -1729,6 +1755,8 @@ def _optimizer_process_pool_init(init_data):
     _opt_custom_formula = init_data.get("custom_formula")
     _opt_mc_sims = init_data.get("mc_sims", 2000)
     _opt_needs_mc = init_data.get("needs_mc", False)
+    prop_params_dict = init_data.get("prop_params")
+    _opt_prop_params = PropFirmParams(**prop_params_dict) if prop_params_dict else None
     _opt_validation = init_data.get("validation", "none")
     _opt_wfa_splits = init_data.get("wfa_splits", 5)
     _opt_wfa_anchored = init_data.get("wfa_anchored", True)
@@ -1855,9 +1883,10 @@ def evaluate_combo(combo_dict):
                 print("[OPTIMIZER MC] CPU: MC skipped — daily_pnl empty (trades missing exit_time or pnl?)")
         else:
             from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
-            mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+            prop_p = _opt_prop_params if _opt_prop_params is not None else PropFirmParams(num_simulations=_opt_mc_sims)
+            mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, prop_p)
             if mc_r is None:
-                mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, PropFirmParams(num_simulations=_opt_mc_sims))
+                mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, prop_p)
             if mc_r is None:
                 if "mc_r_none_cpu" not in _mc_logged_reasons:
                     _mc_logged_reasons.add("mc_r_none_cpu")
@@ -2247,7 +2276,7 @@ async def api_optimize(request: Request):
     """
     global optimizer_progress, optimizer_cancel_flag
     global _opt_bar_arrays, _opt_bars, _opt_base_params, _opt_direction
-    global _opt_objective, _opt_custom_formula, _opt_mc_sims, _opt_needs_mc
+    global _opt_objective, _opt_custom_formula, _opt_mc_sims, _opt_prop_params, _opt_needs_mc
     global _opt_validation, _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_indicator_cache, _opt_vwap_cache, _opt_result_cache
@@ -2327,6 +2356,7 @@ async def api_optimize(request: Request):
         direction   = body.get("direction", "maximize")
         custom_formula = body.get("customFormula")
         mc_sims     = body.get("mcSims", 2000)
+        prop_firm_template = body.get("propFirmTemplate") or "custom"  # "bulenox50k" | "custom"
         opt_params  = body.get("params", [])
         base_params = body.get("baseParams", {})
         data_file   = body.get("DataFile", None)  # Optional data file override
@@ -2546,6 +2576,8 @@ async def api_optimize(request: Request):
         needs_mc = objective in mc_objectives
         if needs_mc:
             add_log(f"Monte Carlo simulation enabled: {mc_sims:,} simulations per evaluation", "info")
+            if prop_firm_template == "bulenox50k" and prop_firm_template in OPTIMIZER_PROP_TEMPLATES:
+                add_log("Prop firm template: Bulenox 50K (intraday trailing drawdown)", "info")
             if objective == "custom":
                 add_log("Custom formula may use MC metrics (mc_pass_rate, mc_avg_days_to_pass, etc.)", "info")
             global _mc_logged_reasons
@@ -2622,6 +2654,15 @@ async def api_optimize(request: Request):
         _opt_custom_formula = custom_formula
         _opt_mc_sims = mc_sims
         _opt_needs_mc = needs_mc
+        if needs_mc:
+            if prop_firm_template == "bulenox50k" and prop_firm_template in OPTIMIZER_PROP_TEMPLATES:
+                _opt_prop_params_dict = dict(OPTIMIZER_PROP_TEMPLATES["bulenox50k"])
+                _opt_prop_params_dict["num_simulations"] = mc_sims
+                _opt_prop_params = PropFirmParams(**_opt_prop_params_dict)
+            else:
+                _opt_prop_params = PropFirmParams(num_simulations=mc_sims)
+        else:
+            _opt_prop_params = None
         _opt_validation = validation
         _opt_wfa_splits = wfa_splits
         _opt_wfa_anchored = wfa_anchored
@@ -2715,6 +2756,7 @@ async def api_optimize(request: Request):
                         "custom_formula": custom_formula,
                         "mc_sims": mc_sims,
                         "needs_mc": needs_mc,
+                        "prop_params": asdict(_opt_prop_params) if _opt_prop_params is not None else asdict(PropFirmParams(num_simulations=mc_sims)),
                         "validation": validation,
                         "wfa_splits": wfa_splits,
                         "wfa_anchored": wfa_anchored,

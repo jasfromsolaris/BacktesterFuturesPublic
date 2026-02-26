@@ -228,7 +228,13 @@ F_COMMISSION = 12
 F_ADX_MINIMUM = 13
 F_LONG_MIN_RSI = 14
 F_SHORT_MAX_RSI = 15
-N_FLOAT_PARAMS = 16
+F_DOLLAR_TP1 = 16
+F_DOLLAR_TP2 = 17
+F_DOLLAR_TP3 = 18
+F_DOLLAR_TP4 = 19
+F_DOLLAR_TP5 = 20
+F_DOLLAR_SL = 21
+N_FLOAT_PARAMS = 22
 
 # Bool params (as int8: 0/1)
 B_ALLOW_TRADE_IN_RANGE = 0
@@ -242,7 +248,9 @@ B_USE_VWAP_STDDEV_FILTER = 7
 B_USE_ADX_FILTER = 8
 B_USE_RSI_FILTER = 9
 B_ENABLE_CONSEC_LOSS_STOP = 10
-N_BOOL_PARAMS = 11
+B_TRAILING_DAILY_LOSS_LIMIT = 11
+B_TPSL_DOLLAR = 12
+N_BOOL_PARAMS = 13
 
 
 def params_to_arrays(p):
@@ -298,6 +306,12 @@ def params_to_arrays(p):
     float_p[F_ADX_MINIMUM] = p.ADXMinimum
     float_p[F_LONG_MIN_RSI] = p.LongMinimumRSI
     float_p[F_SHORT_MAX_RSI] = p.ShortMaximumRSI
+    float_p[F_DOLLAR_TP1] = p.DollarTP1
+    float_p[F_DOLLAR_TP2] = p.DollarTP2
+    float_p[F_DOLLAR_TP3] = p.DollarTP3
+    float_p[F_DOLLAR_TP4] = p.DollarTP4
+    float_p[F_DOLLAR_TP5] = p.DollarTP5
+    float_p[F_DOLLAR_SL] = p.DollarSL
     
     bool_p[B_ALLOW_TRADE_IN_RANGE] = int(p.AllowTradingInRangeAfterBreak)
     bool_p[B_ENABLE_BE] = int(p.EnableBreakEvenSL)
@@ -310,6 +324,9 @@ def params_to_arrays(p):
     bool_p[B_USE_ADX_FILTER] = int(p.UseADXFilter)
     bool_p[B_USE_RSI_FILTER] = int(p.UseRSIFilter)
     bool_p[B_ENABLE_CONSEC_LOSS_STOP] = int(p.EnableConsecutiveLossStop)
+    bool_p[B_TRAILING_DAILY_LOSS_LIMIT] = int(p.TrailingDailyLossLimit)
+    tpsl_str = (p.TPSLMode or "").strip().lower()
+    bool_p[B_TPSL_DOLLAR] = 1 if tpsl_str == "dollaramount" else 0
     
     return int_p, float_p, bool_p
 
@@ -409,6 +426,14 @@ def backtest_kernel(
     use_adx_filter = bool_p[B_USE_ADX_FILTER] != 0
     use_rsi_filter = bool_p[B_USE_RSI_FILTER] != 0
     enable_consec_loss_stop = bool_p[B_ENABLE_CONSEC_LOSS_STOP] != 0
+    trailing_daily_loss_limit = bool_p[B_TRAILING_DAILY_LOSS_LIMIT] != 0
+    tpsl_dollar = bool_p[B_TPSL_DOLLAR] != 0
+    dollar_tp1 = float_p[F_DOLLAR_TP1]
+    dollar_tp2 = float_p[F_DOLLAR_TP2]
+    dollar_tp3 = float_p[F_DOLLAR_TP3]
+    dollar_tp4 = float_p[F_DOLLAR_TP4]
+    dollar_tp5 = float_p[F_DOLLAR_TP5]
+    dollar_sl = float_p[F_DOLLAR_SL]
     
     # Time as minutes from midnight
     start_tod = start_hour_ct * 60 + start_min
@@ -429,6 +454,7 @@ def backtest_kernel(
     entry_atr = 0.0
     is_trailing_active = False
     daily_pnl_start = 0.0
+    daily_pnl_high_watermark = 0.0  # For trailing DLL
     daily_dd_breached = False
     profit_target_reached = False
     prev_macd = 0.0
@@ -706,8 +732,13 @@ def backtest_kernel(
                         unrl += (tp_entry[j] - bar_c) * q * point_value
             total_d = realized_d + unrl
             
-            # Daily drawdown
-            daily_loss = -min(0.0, total_d)
+            # Daily drawdown (static or trailing from intraday high)
+            if trailing_daily_loss_limit:
+                if total_d > daily_pnl_high_watermark:
+                    daily_pnl_high_watermark = total_d
+                daily_loss = daily_pnl_high_watermark - total_d
+            else:
+                daily_loss = -min(0.0, total_d)
             if daily_loss >= max_daily_dd and not daily_dd_breached:
                 daily_dd_breached = True
                 # Compute intrabar breach price that caps loss at max_daily_dd
@@ -815,6 +846,7 @@ def backtest_kernel(
             
             daily_dd_breached = False
             profit_target_reached = False
+            daily_pnl_high_watermark = realized_pnl  # For trailing DLL
         
         # ── If drawdown/profit breached, skip ──
         if daily_dd_breached:
@@ -960,6 +992,7 @@ def backtest_kernel(
         # ── Phase 2 session reset (full state reset) ──
         if is_new_session:
             daily_pnl_start = realized_pnl
+            daily_pnl_high_watermark = realized_pnl  # For trailing DLL
             
             if require_orb:
                 range_high = -1e18
@@ -1017,7 +1050,12 @@ def backtest_kernel(
                         unrl += (tp_entry[j] - bar_c) * q * point_value
         total_session = real_t + unrl
         
-        loss_d = -min(0.0, total_session)
+        if trailing_daily_loss_limit:
+            if total_session > daily_pnl_high_watermark:
+                daily_pnl_high_watermark = total_session
+            loss_d = daily_pnl_high_watermark - total_session
+        else:
+            loss_d = -min(0.0, total_session)
         profit_d = max(0.0, total_session)
         
         if i >= DBG_START and i <= DBG_END:
@@ -1268,7 +1306,17 @@ def backtest_kernel(
                             fill_epoch = bar_epoch[i]
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         
                         position = 1
                         position_qty = size_each * num_tp
@@ -1277,7 +1325,6 @@ def backtest_kernel(
                         any_reversed = False
                         for j in range(num_tp):
                             tp_entry[j] = fill_p
-                            tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                             tp_sl[j] = stop_price
                             tp_qty[j] = size_each
                             tp_filled[j] = 0
@@ -1301,7 +1348,17 @@ def backtest_kernel(
                             fill_epoch = bar_epoch[i]
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         
                         position = -1
                         position_qty = size_each * num_tp
@@ -1310,7 +1367,6 @@ def backtest_kernel(
                         any_reversed = False
                         for j in range(num_tp):
                             tp_entry[j] = fill_p
-                            tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                             tp_sl[j] = stop_price
                             tp_qty[j] = size_each
                             tp_filled[j] = 0
@@ -1334,7 +1390,17 @@ def backtest_kernel(
                             fill_p = bar_close[i] + slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         position = 1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1342,7 +1408,6 @@ def backtest_kernel(
                         any_reversed = False
                         for j in range(num_tp):
                             tp_entry[j] = fill_p
-                            tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                             tp_sl[j] = stop_price
                             tp_qty[j] = size_each
                             tp_filled[j] = 0
@@ -1361,7 +1426,17 @@ def backtest_kernel(
                             fill_p = bar_close[i] - slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         position = -1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1369,7 +1444,6 @@ def backtest_kernel(
                         any_reversed = False
                         for j in range(num_tp):
                             tp_entry[j] = fill_p
-                            tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                             tp_sl[j] = stop_price
                             tp_qty[j] = size_each
                             tp_filled[j] = 0
@@ -1393,7 +1467,17 @@ def backtest_kernel(
                             fill_p = bar_close[i] + slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         position = 1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1401,7 +1485,6 @@ def backtest_kernel(
                         any_reversed = False
                         for j in range(num_tp):
                             tp_entry[j] = fill_p
-                            tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                             tp_sl[j] = stop_price
                             tp_qty[j] = size_each
                             tp_filled[j] = 0
@@ -1420,7 +1503,17 @@ def backtest_kernel(
                             fill_p = bar_close[i] - slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         position = -1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1428,7 +1521,6 @@ def backtest_kernel(
                         any_reversed = False
                         for j in range(num_tp):
                             tp_entry[j] = fill_p
-                            tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                             tp_sl[j] = stop_price
                             tp_qty[j] = size_each
                             tp_filled[j] = 0
@@ -1541,7 +1633,17 @@ def backtest_kernel(
                             fill_p = bar_close[i] + slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         position = 1
                     else:
                         if i + 1 < n:
@@ -1550,7 +1652,17 @@ def backtest_kernel(
                             fill_p = bar_close[i] - slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
-                        stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                        if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
+                            sl_dist = dollar_sl / (point_value * contracts)
+                            stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
+                            dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
+                            for j in range(num_tp):
+                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
+                        else:
+                            stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
+                            for j in range(num_tp):
+                                tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         position = -1
                     
                     position_qty = size_each * num_tp
@@ -1560,10 +1672,6 @@ def backtest_kernel(
                     
                     for j in range(num_tp):
                         tp_entry[j] = fill_p
-                        if new_is_long:
-                            tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
-                        else:
-                            tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         tp_sl[j] = stop_price
                         tp_qty[j] = size_each
                         tp_filled[j] = 0

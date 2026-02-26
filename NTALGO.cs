@@ -52,6 +52,15 @@ namespace NinjaTrader.NinjaScript.Strategies
         NZDT,   // UTC+13 — New Zealand (summer)
     }
 
+    /// <summary>
+    /// TP/SL mode: ATR = use ATR multipliers; DollarAmount = use fixed $ per level.
+    /// </summary>
+    public enum TPSLMode
+    {
+        ATR,         // TP/SL distances from ATR multipliers
+        DollarAmount // TP/SL as dollar profit/loss per level
+    }
+
     public class BananaAlgo : Strategy
     {
         #region User Parameters
@@ -61,12 +70,36 @@ namespace NinjaTrader.NinjaScript.Strategies
         [NinjaScriptProperty] [Range(1, 500)]   public int ATRSmoothPeriod { get; set; } = 5;
         [NinjaScriptProperty] [Range(1, 500)]  public int RangeEMAPeriod  { get; set; } = 5;
 
+        [NinjaScriptProperty]
+        [Display(Name = "TP/SL Mode", Description = "ATR = distances from ATR multipliers. Dollar Amount = fixed $ profit/loss per level.", GroupName = "TP / SL", Order = 0)]
+        public TPSLMode TPSLMode { get; set; } = TPSLMode.ATR;
+
         [NinjaScriptProperty] public double ATRMultiplierTP1 { get; set; } = 1.5;
         [NinjaScriptProperty] public double ATRMultiplierTP2 { get; set; } = 2;
         [NinjaScriptProperty] public double ATRMultiplierTP3 { get; set; } = 3;
         [NinjaScriptProperty] public double ATRMultiplierTP4 { get; set; } = 4;
         [NinjaScriptProperty] public double ATRMultiplierTP5 { get; set; } = 6;
         [NinjaScriptProperty] public double ATRMultiplierSL  { get; set; } = 1;
+
+        [NinjaScriptProperty]
+        [Display(Name = "Dollar TP1 ($)", Description = "Profit target $ for level 1 (used when TP/SL Mode = Dollar Amount).", GroupName = "TP / SL", Order = 10)]
+        [Range(0, 10000)] public double DollarTP1 { get; set; } = 100;
+        [NinjaScriptProperty]
+        [Display(Name = "Dollar TP2 ($)", Description = "Profit target $ for level 2.", GroupName = "TP / SL", Order = 11)]
+        [Range(0, 10000)] public double DollarTP2 { get; set; } = 150;
+        [NinjaScriptProperty]
+        [Display(Name = "Dollar TP3 ($)", Description = "Profit target $ for level 3.", GroupName = "TP / SL", Order = 12)]
+        [Range(0, 10000)] public double DollarTP3 { get; set; } = 200;
+        [NinjaScriptProperty]
+        [Display(Name = "Dollar TP4 ($)", Description = "Profit target $ for level 4.", GroupName = "TP / SL", Order = 13)]
+        [Range(0, 10000)] public double DollarTP4 { get; set; } = 250;
+        [NinjaScriptProperty]
+        [Display(Name = "Dollar TP5 ($)", Description = "Profit target $ for level 5.", GroupName = "TP / SL", Order = 14)]
+        [Range(0, 10000)] public double DollarTP5 { get; set; } = 300;
+        [NinjaScriptProperty]
+        [Display(Name = "Dollar SL ($)", Description = "Stop loss $ for entire position (used when TP/SL Mode = Dollar Amount).", GroupName = "TP / SL", Order = 15)]
+        [Range(0, 10000)] public double DollarSL { get; set; } = 100;
+
         [NinjaScriptProperty] public int    BreakEvenCushionTicks { get; set; } = 15;
         [NinjaScriptProperty]
         public bool AllowTradingInRangeAfterBreak { get; set; } = false;
@@ -98,7 +131,14 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Chart Timezone", Description = "Select your NinjaTrader chart timezone. All session times are entered in EST — the strategy converts internally.", GroupName = "Session", Order = 10)]
         public NTChartTimezone UserTimeZone { get; set; } = NTChartTimezone.EST;
 
-        [NinjaScriptProperty] [Range(100,10000)] public double MaxDailyDrawdown        { get; set; } = 500;
+        [NinjaScriptProperty]
+        [Display(Name = "Max daily loss limit", Description = "Maximum allowed daily loss in currency. With trailing mode, this is the max drawdown from intraday high.", GroupName = "Risk", Order = 0)]
+        [Range(100, 10000)]
+        public double MaxDailyDrawdown { get; set; } = 500;
+
+        [NinjaScriptProperty]
+        [Display(Name = "Trailing daily loss limit", Description = "When true, limit trails from intraday high (e.g. up $1500 then down $1000 = stop at $500). When false, limit is static from session start.", GroupName = "Risk", Order = 1)]
+        public bool TrailingDailyLossLimit { get; set; } = false;
 
         [NinjaScriptProperty] [Range(0,10000)]   public double StopAfterProfitReached  { get; set; } = 0; // Stop trading after reaching this profit level
 
@@ -245,6 +285,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private Dictionary<string, DateTime> _tradeEntryTimes = new Dictionary<string, DateTime>(); // Track when trades were entered
         private Dictionary<string, double> _tradeEntryPrices = new Dictionary<string, double>(); // Track entry prices for validation
         private Dictionary<string, bool> _reversedTrades = new Dictionary<string, bool>(); // Track which trades were reversed
+        private HashSet<string> _entryFillReceived = new HashSet<string>(); // So we treat first non-exit execution as entry fill, not Reverse/Time exit
         private bool _vwapExitPending; // Track if VWAP exit has been initiated
         private DateTime _vwapExitAttemptTime; // Track when exit was attempted
         private int _vwapExitAttemptBar; // Track which bar the exit was attempted on
@@ -270,6 +311,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         // Drawdown trackers
         private double         _dailyPnlStart;
+        private double         _dailyPnlHighWatermark; // For trailing DLL: intraday high of (realized + unrealized) PnL
         private DateTimeOffset _dailyDrawdownTime;
         private bool           _dailyDrawdownBreached;
 
@@ -376,6 +418,9 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             else if (State == State.DataLoaded)
             {
+                // Log primary series so we can confirm bar type (e.g. 1-min). Entry time in real-time = when feed delivers bar close.
+                if (BarsPeriods != null && BarsPeriods.Length > 0)
+                    DebugPrint($"[BAR TYPE] Primary series: {BarsPeriods[0].BarsPeriodType}, Value={BarsPeriods[0].Value} (real-time entry time = when data feed delivers bar close)");
                 _fastEma   = EMA(FastEMAPeriod);
                 _slowEma   = EMA(SlowEMAPeriod);
                 _atr       = ATR(ATRPeriod);
@@ -1021,11 +1066,18 @@ namespace NinjaTrader.NinjaScript.Strategies
                 double totalPnL = realizedPnL + unrealizedPnL;
                 
                 // Daily drawdown check (realized + unrealized)
-                double dailyLoss = -Math.Min(0, totalPnL);
+                double dailyLoss;
+                if (TrailingDailyLossLimit)
+                {
+                    _dailyPnlHighWatermark = Math.Max(_dailyPnlHighWatermark, totalPnL);
+                    dailyLoss = _dailyPnlHighWatermark - totalPnL; // drawdown from intraday high
+                }
+                else
+                    dailyLoss = -Math.Min(0, totalPnL);
                 if (dailyLoss >= MaxDailyDrawdown && !_dailyDrawdownBreached)
                 {
                     _dailyDrawdownBreached = true;
-                    DebugPrint($"[REALTIME DRAWDOWN] Daily loss limit breached mid-trade! Loss: -${dailyLoss:F2} >= Max: ${MaxDailyDrawdown:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
+                    DebugPrint($"[REALTIME DRAWDOWN] Daily loss limit breached mid-trade! " + (TrailingDailyLossLimit ? $"Drawdown from high: ${dailyLoss:F2}" : $"Loss: -${dailyLoss:F2}") + $" >= Max: ${MaxDailyDrawdown:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
                     ExitPosition("MaxDailyLoss_Realtime");
                     return;
                 }
@@ -1075,6 +1127,10 @@ namespace NinjaTrader.NinjaScript.Strategies
             
             // VWAP readiness check
             if (double.IsNaN(_vwapValue) || double.IsNaN(_vwapStdDev2Upper) || double.IsNaN(_vwapStdDev2Lower))
+                return;
+
+            // Enforce bar-close only for entry and bar-level logic. If Calculate is ever OnEachTick in real-time, we still enter only when the new bar forms.
+            if (!IsFirstTickOfBar)
                 return;
 
             // --- Break-Even Stop Loss Check (for historical data gap protection) ---
@@ -1236,6 +1292,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 // reset all
                 _dailyPnlStart            = cum;
+                _dailyPnlHighWatermark    = cum; // trailing DLL will trail from this intraday high
                 _dailyTradesStartCount    = totalTrades;
                 _dailyDrawdownTime        = Time[0];
                 _dailyDrawdownBreached    = false;
@@ -1267,6 +1324,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _currentTradeLost = false;
                 _tradeEntryTimes.Clear();
                 _tradeEntryPrices.Clear();
+                _entryFillReceived.Clear();
                 _reversedTrades.Clear();
                 _tradeEntryBars.Clear(); // Clear entry bars for new session
                 _tradeTPPrices.Clear();
@@ -1354,8 +1412,16 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             double realT = SystemPerformance.AllTrades.TradesPerformance.Currency.CumProfit - _dailyPnlStart;
             double unrl  = Position.GetUnrealizedProfitLoss(PerformanceUnit.Currency, Close[0]);
-            double lossD = -Math.Min(0, realT + unrl);
-            double profitD = Math.Max(0, realT + unrl); // Calculate current profit
+            double totalPnLBar = realT + unrl;
+            double lossD;
+            if (TrailingDailyLossLimit)
+            {
+                _dailyPnlHighWatermark = Math.Max(_dailyPnlHighWatermark, totalPnLBar);
+                lossD = _dailyPnlHighWatermark - totalPnLBar; // drawdown from intraday high
+            }
+            else
+                lossD = -Math.Min(0, totalPnLBar);
+            double profitD = Math.Max(0, totalPnLBar); // Calculate current profit
 
             if (lossD >= MaxDailyDrawdown) { ExitOnDrawdown("MaxLossHit", lossD); return; }
             
@@ -1484,6 +1550,8 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         private void EnterEntry(bool isLong)
         {
+            // With 1-min bars, we run when the feed delivers the bar close. If that's 27s into the next minute, entry time will show 6:47:27 (feed delay).
+            DebugPrint($"[ENTRY SUBMIT] Bar Time[0]={Time[0]:yyyy-MM-dd HH:mm:ss}, wall clock={DateTime.Now:yyyy-MM-dd HH:mm:ss}, isLong={isLong}");
             DebugPrint($"Checkpoint 9: EnterEntry called, isLong={isLong}");
             if (_orderTags == null) { DebugPrint("Checkpoint 10: _orderTags is null"); return; }
             if (_entryPrices == null) { DebugPrint("Checkpoint 11: _entryPrices is null"); return; }
@@ -1491,15 +1559,41 @@ namespace NinjaTrader.NinjaScript.Strategies
             _orderTag  = (isLong ? "L_" : "S_") + _rangeTag + "_" + CurrentBar;
             _entryPrice= isLong ? GetCurrentAsk() : GetCurrentBid();
             _entryAtr  = _atr[0];
-            
-            _stopPrice = isLong
-                ? _entryPrice - ATRMultiplierSL * _entryAtr
-                : _entryPrice + ATRMultiplierSL * _entryAtr;
-
-            // Use TP multipliers
-            double[] tps = { ATRMultiplierTP1, ATRMultiplierTP2, ATRMultiplierTP3, ATRMultiplierTP4, ATRMultiplierTP5 };
-            
             int sizeEach = Contracts / NumTPLevels;
+            double pointValue = Instrument.MasterInstrument.PointValue;
+
+            double[] tpPricesArr;
+            if (TPSLMode == TPSLMode.ATR)
+            {
+                _stopPrice = isLong
+                    ? _entryPrice - ATRMultiplierSL * _entryAtr
+                    : _entryPrice + ATRMultiplierSL * _entryAtr;
+                double[] atrTps = { ATRMultiplierTP1, ATRMultiplierTP2, ATRMultiplierTP3, ATRMultiplierTP4, ATRMultiplierTP5 };
+                tpPricesArr = new double[5];
+                for (int k = 0; k < 5; k++)
+                    tpPricesArr[k] = _entryPrice + (isLong ? 1 : -1) * atrTps[k] * _entryAtr;
+            }
+            else
+            {
+                // Dollar amount mode: $ to price distance via PointValue and quantity; round to tick
+                double slDistance = (pointValue > 0 && Contracts > 0)
+                    ? DollarSL / (pointValue * Contracts)
+                    : 0;
+                _stopPrice = isLong
+                    ? _entryPrice - slDistance
+                    : _entryPrice + slDistance;
+                _stopPrice = TickSize > 0 ? Math.Round(_stopPrice / TickSize) * TickSize : _stopPrice;
+                double[] dollarTps = { DollarTP1, DollarTP2, DollarTP3, DollarTP4, DollarTP5 };
+                tpPricesArr = new double[5];
+                for (int k = 0; k < 5; k++)
+                {
+                    double tpDistance = (pointValue > 0 && sizeEach > 0)
+                        ? dollarTps[k] / (pointValue * sizeEach)
+                        : 0;
+                    tpPricesArr[k] = _entryPrice + (isLong ? 1 : -1) * tpDistance;
+                    tpPricesArr[k] = TickSize > 0 ? Math.Round(tpPricesArr[k] / TickSize) * TickSize : tpPricesArr[k];
+                }
+            }
 
             // Reset current trade tracking
             _currentTradeTags.Clear();
@@ -1521,7 +1615,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 else         EnterShort(sizeEach, tag);
 
                 SetStopLoss(tag, CalculationMode.Price, _stopPrice, false);
-                double tpPrice = _entryPrice + (isLong ? 1 : -1) * tps[i] * _entryAtr;
+                double tpPrice = tpPricesArr[i];
                 SetProfitTarget(tag, CalculationMode.Price, tpPrice);
 
                 _orderTags.Add(tag);
@@ -1772,6 +1866,24 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
 
             var tradeResult = _tradeResults[orderTag];
+
+            // Entry order fill: use actual fill price for correct PnL (don't treat as exit)
+            // First execution per tag that isn't TP/SL/VWAP = entry fill; later ones = Reverse/Time exit
+            bool isExitOrder = execution.Order != null
+                && (execution.Order.Name.ToUpper().Contains("PROFIT TARGET")
+                    || execution.Order.Name.ToUpper().Contains("STOP LOSS")
+                    || execution.Order.Name.ToUpper().Contains("VWAP"));
+            if (!isExitOrder && !tradeResult.IsComplete && !_entryFillReceived.Contains(orderTag))
+            {
+                _entryFillReceived.Add(orderTag);
+                tradeResult.EntryPrice = price;
+                tradeResult.Quantity = quantity;
+                if (_tradeEntryPrices != null) _tradeEntryPrices[orderTag] = price;
+                if (_entryPrices != null) _entryPrices[orderTag] = price;
+                DebugPrint($"[ENTRY FILL] {orderTag} filled at {price:F2} (using actual fill for PnL)");
+                ValidateCurrentTradeSet();
+                return;
+            }
 
             // Handle profit target executions
             if (execution.Order != null && execution.Order.Name.ToUpper().Contains("PROFIT TARGET"))
@@ -2502,8 +2614,15 @@ namespace NinjaTrader.NinjaScript.Strategies
             sb.AppendLine($"```");
             sb.AppendLine($"EMAs: Fast={FastEMAPeriod}, Slow={SlowEMAPeriod}, Range={RangeEMAPeriod}");
             sb.AppendLine($"ATR: Period={ATRPeriod}, Smooth={ATRSmoothPeriod}");
-            sb.AppendLine($"TPs: {ATRMultiplierTP1}/{ATRMultiplierTP2}/{ATRMultiplierTP3}/{ATRMultiplierTP4}/{ATRMultiplierTP5} ATR");
-            sb.AppendLine($"SL: {ATRMultiplierSL} ATR | Contracts: {Contracts} | TP Levels: {NumTPLevels}");
+            if (TPSLMode == TPSLMode.ATR)
+            {
+                sb.AppendLine($"TP/SL Mode: ATR | TPs: {ATRMultiplierTP1}/{ATRMultiplierTP2}/{ATRMultiplierTP3}/{ATRMultiplierTP4}/{ATRMultiplierTP5} ATR | SL: {ATRMultiplierSL} ATR");
+            }
+            else
+            {
+                sb.AppendLine($"TP/SL Mode: $ | TPs: ${DollarTP1}/${DollarTP2}/${DollarTP3}/${DollarTP4}/${DollarTP5} | SL: ${DollarSL}");
+            }
+            sb.AppendLine($"Contracts: {Contracts} | TP Levels: {NumTPLevels}");
             string tzName = UserTimeZone.ToString();
             sb.AppendLine($"Session: {StartHour:D2}:{StartMinute:D2}-{EndHour:D2}:{EndMinute:D2} (EST) | Chart TZ: {tzName} | Range: {RangeMinutes}min");
             sb.AppendLine($"Last Entry: {LastEntryHour:D2}:{LastEntryMinute:D2} (EST)");

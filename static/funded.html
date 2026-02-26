@@ -191,6 +191,16 @@
               <p class="text-[10px] text-slate-600 leading-tight">Use different backtests for the qualification and funded phases if your eval and funded strategies differ.</p>
             </div>
 
+            <h3 class="text-sm font-semibold text-slate-300 mb-4">Account Template</h3>
+            <div class="mb-4">
+              <label class="block text-xs text-slate-500 mb-1">Preset</label>
+              <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
+                <option value="bulenox50k">Bulenox 50K</option>
+                <option value="custom">Custom</option>
+              </select>
+              <p class="text-[10px] text-slate-600 mt-1">Load a preset or choose Custom to edit values manually. Trailing drawdown is intraday (from day high).</p>
+            </div>
+
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Simulation Parameters</h3>
             
             <div class="space-y-4">
@@ -508,6 +518,49 @@
       const n = isInt ? parseInt(s, 10) : parseFloat(s);
       return Number.isNaN(n) ? (isInt ? 0 : 0) : n;
     }
+    // ── Funded Account Templates (presets for prop sim) ──
+    const FUNDED_ACCOUNT_TEMPLATES = {
+      bulenox50k: {
+        label: 'Bulenox 50K',
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 40,
+        pass_fee: 150,
+        starting_balance: 50000,
+        trailing_drawdown: 2500,
+        profit_target: 3000,
+        payout_threshold: 52600,
+        min_payout: 1000,
+        max_payout_first_3: 1500,
+        consistency_rule_pct: 40,
+        max_simulation_days: null,
+      },
+      custom: { label: 'Custom' },
+    };
+
+    function applyFundedTemplate(templateId) {
+      const t = FUNDED_ACCOUNT_TEMPLATES[templateId];
+      if (!t || templateId === 'custom') return;
+      const set = (id, val) => {
+        const el = document.getElementById(id);
+        if (el && val != null) el.value = val === null ? '' : val;
+      };
+      set('prop-num-sims', t.num_simulations);
+      set('prop-max-qual-days', t.max_qualification_days);
+      set('prop-master-days', t.master_account_sim_length_days);
+      set('prop-eval-cost', t.eval_cost);
+      set('prop-pass-fee', t.pass_fee);
+      set('prop-starting-balance', t.starting_balance);
+      set('prop-trailing-dd', t.trailing_drawdown);
+      set('prop-profit-target', t.profit_target);
+      set('prop-payout-threshold', t.payout_threshold);
+      set('prop-min-payout', t.min_payout);
+      set('prop-max-payout', t.max_payout_first_3);
+      set('prop-consistency-pct', t.consistency_rule_pct);
+      set('prop-max-sim-days', t.max_simulation_days);
+    }
+
     // ── Prop Simulation Functions ──
     function readPropParams() {
       const maxSimDays = document.getElementById('prop-max-sim-days').value;
@@ -1320,6 +1373,13 @@
       const $rerunPropSimBtn = document.getElementById('rerun-prop-sim-btn');
       if ($rerunPropSimBtn) {
         $rerunPropSimBtn.addEventListener('click', runPropSimulation);
+      }
+
+      // Account template: apply preset when selection changes; load Bulenox 50K on first load
+      const propTemplateSelect = document.getElementById('prop-template-select');
+      if (propTemplateSelect) {
+        propTemplateSelect.addEventListener('change', () => applyFundedTemplate(propTemplateSelect.value));
+        applyFundedTemplate('bulenox50k');
       }
       
       // Load data info

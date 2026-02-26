@@ -32,20 +32,23 @@ def _simulate_qualification_one(
     np.random.seed(seed)
     balance = starting_balance
     peak_balance = balance
-    trailing_stop = balance - trailing_drawdown
     target_balance = starting_balance + profit_target
     worst_dd_survived = 0.0
 
     for day in range(1, n_days + 1):
+        balance_start = balance
         idx = np.random.randint(0, len(daily_pnl_arr))
         day_pnl = daily_pnl_arr[idx]
         balance += day_pnl
 
+        # Intraday trailing: day_high = max(start, end), breach if end <= day_high - dd
+        day_high = max(balance_start, balance)
+        trailing_stop = day_high - trailing_drawdown
+
         if balance > peak_balance:
             peak_balance = balance
-            trailing_stop = peak_balance - trailing_drawdown
 
-        if balance < trailing_stop:
+        if balance <= trailing_stop:
             return (0, 1, 0, day, peak_balance - balance, worst_dd_survived, balance)
 
         if balance >= target_balance:
@@ -116,7 +119,6 @@ def _simulate_master_one(
     np.random.seed(seed)
     balance = starting_balance
     peak_balance = balance
-    trailing_stop = balance - trailing_drawdown
     trailing_locked = False
     total_profit = 0.0
     best_day_profit = 0.0
@@ -129,6 +131,7 @@ def _simulate_master_one(
     drawdown_locked = 0
 
     for day in range(1, max_days + 1):
+        balance_start = balance
         idx = np.random.randint(0, len(daily_pnl_arr))
         day_pnl = daily_pnl_arr[idx]
         balance += day_pnl
@@ -139,12 +142,16 @@ def _simulate_master_one(
 
         if balance > peak_balance:
             peak_balance = balance
-            if not trailing_locked:
-                trailing_stop = peak_balance - trailing_drawdown
-                if balance >= payout_threshold:
-                    trailing_locked = True
-                    drawdown_locked = 1
-                    trailing_stop = locked_trailing_stop
+            if not trailing_locked and balance >= payout_threshold:
+                trailing_locked = True
+                drawdown_locked = 1
+
+        # Intraday trailing before lock; fixed floor after lock
+        if trailing_locked:
+            trailing_stop = locked_trailing_stop
+        else:
+            day_high = max(balance_start, balance)
+            trailing_stop = day_high - trailing_drawdown
 
         if balance <= trailing_stop:
             blown_wo = 1 if n_payouts == 0 else 0

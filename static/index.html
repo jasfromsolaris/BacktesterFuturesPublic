@@ -314,6 +314,13 @@
         <!-- TP / SL -->
         <div>
           <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Take Profit / Stop Loss</h3>
+          <div class="mb-3">
+            <label class="block"><span class="text-[11px] text-slate-500">TP/SL Mode</span>
+              <select name="TPSLMode" class="w-full mt-0.5 bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
+                <option value="ATR">ATR (multipliers)</option>
+                <option value="DollarAmount">Dollar amount</option>
+              </select></label>
+          </div>
           <div class="grid grid-cols-2 gap-x-3 gap-y-3">
             <label class="block"><span class="text-[11px] text-slate-500">TP1 (ATR x)</span>
               <input type="number" name="ATRMultiplierTP1" step="0.1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
@@ -331,6 +338,19 @@
               <input type="number" name="BreakEvenCushionTicks" step="1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
             <label class="block"><span class="text-[11px] text-slate-500"># TP Levels</span>
               <input type="number" name="NumTPLevels" step="1" min="1" max="5" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+            <label class="block col-span-2 text-[11px] text-slate-500 mt-1">Dollar mode ($)</label>
+            <label class="block"><span class="text-[11px] text-slate-500">Dollar TP1 ($)</span>
+              <input type="number" name="DollarTP1" step="10" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+            <label class="block"><span class="text-[11px] text-slate-500">Dollar TP2 ($)</span>
+              <input type="number" name="DollarTP2" step="10" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+            <label class="block"><span class="text-[11px] text-slate-500">Dollar TP3 ($)</span>
+              <input type="number" name="DollarTP3" step="10" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+            <label class="block"><span class="text-[11px] text-slate-500">Dollar TP4 ($)</span>
+              <input type="number" name="DollarTP4" step="10" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+            <label class="block"><span class="text-[11px] text-slate-500">Dollar TP5 ($)</span>
+              <input type="number" name="DollarTP5" step="10" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+            <label class="block"><span class="text-[11px] text-slate-500">Dollar SL ($)</span>
+              <input type="number" name="DollarSL" step="10" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
           </div>
           <div class="mt-2 space-y-2">
             <label class="flex items-center justify-between"><span class="text-sm text-slate-400">Enable Break-Even SL</span>
@@ -394,6 +414,8 @@
               <input type="number" name="DelayAfterLossMinutes" step="1" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
           </div>
           <div class="mt-2 space-y-2">
+            <label class="flex items-center justify-between"><span class="text-sm text-slate-400">Trailing daily loss limit</span>
+              <input type="checkbox" name="TrailingDailyLossLimit" class="toggle"></label>
             <label class="flex items-center justify-between"><span class="text-sm text-slate-400">Enable Consec. Loss Stop</span>
               <input type="checkbox" name="EnableConsecutiveLossStop" class="toggle"></label>
           </div>
@@ -572,6 +594,16 @@
                 </select>
               </div>
               <p class="text-[10px] text-slate-600 leading-tight">Use different backtests for the qualification and funded phases if your eval and funded strategies differ.</p>
+            </div>
+
+            <h3 class="text-sm font-semibold text-slate-300 mb-4">Account Template</h3>
+            <div class="mb-4">
+              <label class="block text-xs text-slate-500 mb-1">Preset</label>
+              <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
+                <option value="bulenox50k">Bulenox 50K</option>
+                <option value="custom">Custom</option>
+              </select>
+              <p class="text-[10px] text-slate-600 mt-1">Trailing drawdown is intraday (from day high).</p>
             </div>
 
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Simulation Parameters</h3>
@@ -1015,6 +1047,13 @@
           console.log('Re-running prop firm simulation with updated parameters');
           runPropSimulation();
         });
+      }
+
+      // Account template: apply preset when selection changes; load Bulenox 50K on first load
+      const propTemplateSelect = document.getElementById('prop-template-select');
+      if (propTemplateSelect) {
+        propTemplateSelect.addEventListener('change', () => applyFundedTemplate(propTemplateSelect.value));
+        applyFundedTemplate('bulenox50k');
       }
       
       // Equity chart axis toggle button
@@ -2192,6 +2231,47 @@
     // Prop Firm Simulation
     // ═══════════════════════════════════════════
 
+    // Funded account presets (Bulenox 50K = default; trailing drawdown is intraday)
+    const FUNDED_ACCOUNT_TEMPLATES = {
+      bulenox50k: {
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 40,
+        pass_fee: 150,
+        starting_balance: 50000,
+        trailing_drawdown: 2500,
+        profit_target: 3000,
+        payout_threshold: 52600,
+        min_payout: 1000,
+        max_payout_first_3: 1500,
+        consistency_rule_pct: 40,
+        max_simulation_days: null,
+      },
+      custom: {},
+    };
+    function applyFundedTemplate(templateId) {
+      const t = FUNDED_ACCOUNT_TEMPLATES[templateId];
+      if (!t || templateId === 'custom' || !t.starting_balance) return;
+      const set = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.value = val === null ? '' : val;
+      };
+      set('prop-num-sims', t.num_simulations);
+      set('prop-max-qual-days', t.max_qualification_days);
+      set('prop-master-days', t.master_account_sim_length_days);
+      set('prop-eval-cost', t.eval_cost);
+      set('prop-pass-fee', t.pass_fee);
+      set('prop-starting-balance', t.starting_balance);
+      set('prop-trailing-dd', t.trailing_drawdown);
+      set('prop-profit-target', t.profit_target);
+      set('prop-payout-threshold', t.payout_threshold);
+      set('prop-min-payout', t.min_payout);
+      set('prop-max-payout', t.max_payout_first_3);
+      set('prop-consistency-pct', t.consistency_rule_pct);
+      set('prop-max-sim-days', t.max_simulation_days);
+    }
+
     function readPropParams() {
       const maxSimDays = document.getElementById('prop-max-sim-days').value;
       const sb = parseLocaleNum(document.getElementById('prop-starting-balance').value, false) || 50000;
@@ -3018,6 +3098,7 @@
       { name: 'RangeEMAPeriod',        label: 'Range EMA',             group: 'EMA & ATR',        type: 'int',   default: 5,    min: 2,    max: 30,   step: 1 },
       { name: 'EMASlopeThreshold',     label: 'EMA Slope Threshold',   group: 'EMA & ATR',        type: 'float', default: 1.0,  min: 0.0,  max: 5.0,  step: 0.1 },
       // TP / SL
+      { name: 'TPSLMode',              label: 'TP/SL Dollar Mode',    group: 'TP / SL',          type: 'bool',  default: false, min: 0,    max: 1,    step: 1 },
       { name: 'ATRMultiplierTP1',      label: 'TP1 (ATR x)',           group: 'TP / SL',          type: 'float', default: 1.5,  min: 0.5,  max: 5.0,  step: 0.1 },
       { name: 'ATRMultiplierTP2',      label: 'TP2 (ATR x)',           group: 'TP / SL',          type: 'float', default: 2.0,  min: 0.5,  max: 8.0,  step: 0.1 },
       { name: 'ATRMultiplierTP3',      label: 'TP3 (ATR x)',           group: 'TP / SL',          type: 'float', default: 3.0,  min: 1.0,  max: 10.0, step: 0.1 },
@@ -3026,6 +3107,12 @@
       { name: 'ATRMultiplierSL',       label: 'SL (ATR x)',            group: 'TP / SL',          type: 'float', default: 1.0,  min: 0.3,  max: 5.0,  step: 0.1 },
       { name: 'BreakEvenCushionTicks', label: 'BE Cushion (ticks)',     group: 'TP / SL',          type: 'int',   default: 15,   min: 0,    max: 50,   step: 1 },
       { name: 'NumTPLevels',           label: '# TP Levels',            group: 'TP / SL',          type: 'int',   default: 5,    min: 1,    max: 5,    step: 1 },
+      { name: 'DollarTP1',             label: 'Dollar TP1 ($)',         group: 'TP / SL',          type: 'float', default: 100,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP2',             label: 'Dollar TP2 ($)',         group: 'TP / SL',          type: 'float', default: 150,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP3',             label: 'Dollar TP3 ($)',         group: 'TP / SL',          type: 'float', default: 200,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP4',             label: 'Dollar TP4 ($)',         group: 'TP / SL',          type: 'float', default: 250,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarTP5',             label: 'Dollar TP5 ($)',         group: 'TP / SL',          type: 'float', default: 300,  min: 0,    max: 1000, step: 10 },
+      { name: 'DollarSL',              label: 'Dollar SL ($)',          group: 'TP / SL',          type: 'float', default: 100,  min: 0,    max: 1000, step: 10 },
       // Position & Session
       { name: 'Contracts',             label: 'Contracts',              group: 'Position',         type: 'int',   default: 5,    min: 1,    max: 20,   step: 1 },
       { name: 'RangeMinutes',          label: 'Range Minutes',          group: 'Session',          type: 'int',   default: 15,   min: 5,    max: 60,   step: 5 },
@@ -3040,6 +3127,7 @@
       { name: 'TrailingSLATRMultiplier',  label: 'Trail ATR Mult',      group: 'Trailing Stop',    type: 'float', default: 1.0,  min: 0.3,  max: 5.0,  step: 0.1 },
       // Risk Management
       { name: 'MaxDailyDrawdown',      label: 'Max Daily DD ($)',       group: 'Risk',             type: 'float', default: 500,  min: 100,  max: 2000, step: 50 },
+      { name: 'TrailingDailyLossLimit', label: 'Trailing Daily Loss Limit', group: 'Risk',          type: 'bool',  default: false, min: 0,    max: 1,    step: 1 },
       { name: 'StopAfterProfitReached', label: 'Profit Target ($)',     group: 'Risk',             type: 'float', default: 0,    min: 0,    max: 3000, step: 50 },
       { name: 'MaxConsecutiveLosses',  label: 'Max Consec Losses',      group: 'Risk',             type: 'int',   default: 3,    min: 1,    max: 10,   step: 1 },
       { name: 'DelayAfterLossMinutes', label: 'Delay After Loss (min)', group: 'Risk',             type: 'int',   default: 0,    min: 0,    max: 60,   step: 5 },
@@ -3414,8 +3502,9 @@
           // Set 3-way toggle to the saved value (true or false), not optimize
           const toggle = row.querySelector('.opt-bool-toggle');
           if (toggle) {
-            const state = formParams[name] ? 'true' : 'false';
-            // Trigger the same logic as clicking the button
+            let on = !!formParams[name];
+            if (name === 'TPSLMode') on = (formParams[name] === 'DollarAmount' || formParams[name] === true || formParams[name] === 1);
+            const state = on ? 'true' : 'false';
             const btn = toggle.querySelector(`[data-val="${state}"]`);
             if (btn) btn.click();
           }
@@ -3685,6 +3774,7 @@
 
       const baseParams = { ...readForm(), ...boolOverrides };
       const dataFile = document.getElementById('opt-data-file-select')?.value || '';
+      const propFirmTemplate = document.getElementById('opt-prop-template')?.value || 'bulenox50k';
 
       const sessionStartEl = document.getElementById('opt-session-start-hour');
       const sessionEndEl = document.getElementById('opt-session-end-hour');
@@ -3692,7 +3782,7 @@
       const sessionEndHour = (sessionEndEl && sessionEndEl.value.trim() !== '') ? parseLocaleNum(sessionEndEl.value, true) : null;
       const sessionFilterValid = sessionStartHour != null && !Number.isNaN(sessionStartHour) && sessionEndHour != null && !Number.isNaN(sessionEndHour) && sessionStartHour >= 0 && sessionStartHour <= 23 && sessionEndHour >= 0 && sessionEndHour <= 23 && sessionStartHour !== sessionEndHour;
 
-      const config = { method, budget, objective, direction, customFormula, mcSims, params, baseParams, validation, validationParams, DataFile: dataFile };
+      const config = { method, budget, objective, direction, customFormula, mcSims, propFirmTemplate, params, baseParams, validation, validationParams, DataFile: dataFile };
       if (sessionFilterValid) { config.sessionStartHour = sessionStartHour; config.sessionEndHour = sessionEndHour; }
       return config;
     }
@@ -3881,6 +3971,11 @@
           if (input) {
             if (input.type === 'checkbox') input.checked = !!val;
             else input.value = val;
+          }
+          const sel = document.querySelector(`#params-panel select[name="${key}"]`);
+          if (sel) {
+            if (key === 'TPSLMode') sel.value = (val === 1 || val === true) ? 'DollarAmount' : 'ATR';
+            else sel.value = val;
           }
         }
         showAlert('Best parameters applied to the Backtest tab.');
@@ -4100,9 +4195,9 @@
       
       const groups = {
         'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
-        'TP/SL': ['ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
+        'TP/SL': ['TPSLMode', 'ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'DollarTP1', 'DollarTP2', 'DollarTP3', 'DollarTP4', 'DollarTP5', 'DollarSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
         'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
-        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'TrailingDailyLossLimit', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
         'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
         'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit'],
         'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
