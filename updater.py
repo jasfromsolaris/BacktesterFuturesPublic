@@ -462,6 +462,9 @@ def apply_bundled_update(download_url: str):
                 f"tasklist /FI \"IMAGENAME eq {exe_name}\" 2>NUL | find /I \"{exe_name}\" >NUL && (timeout /t 1 /nobreak >NUL & goto wait)\n"
                 f'copy /Y "%NEW_EXE%" "%TARGET_DIR%\\{exe_name}"\n'
                 f'copy /Y "%NEW_VER%" "%TARGET_DIR%\\VERSION.txt"\n'
+                f'if not exist "%TARGET_DIR%\\webview_data" mkdir "%TARGET_DIR%\\webview_data"\n'
+                f'if not exist "%TARGET_DIR%\\saved_backtests" mkdir "%TARGET_DIR%\\saved_backtests"\n'
+                f'if not exist "%TARGET_DIR%\\optimizer_templates" mkdir "%TARGET_DIR%\\optimizer_templates"\n'
                 f'start "" "%TARGET_DIR%\\{exe_name}"\n'
                 f"timeout /t 2 /nobreak >NUL\n"
                 f'rmdir /s /q "%TMPDIR%"\n',
@@ -487,11 +490,14 @@ def apply_bundled_update(download_url: str):
                 # Copy .app to same directory as current app (exe_dir is .../MacOS when running from .app)
                 app_parent = exe_dir.parent.parent.parent  # e.g. /Applications when running from /Applications/BananaAlgo.app
                 target_app = app_parent / "BananaAlgo.app"
+                macos_dir = target_app / "Contents" / "MacOS"
                 script_content = (
                     "#!/bin/bash\n"
                     f'sleep 2\n'
                     f'cp -R "{new_app_bundle}" "{app_parent}/"\n'
                     f'cp "{new_version}" "{target_version}"\n'
+                    f'mkdir -p "{macos_dir}/webview_data"\n'
+                    f'mkdir -p "{exe_dir}/saved_backtests" "{exe_dir}/optimizer_templates"\n'
                     f'rm -rf "{tmpdir}"\n'
                     f'open -a "BananaAlgo"\n'
                 )
@@ -502,6 +508,8 @@ def apply_bundled_update(download_url: str):
                     f'cp "{new_exe}" "{target_binary}"\n'
                     f'cp "{new_version}" "{target_version}"\n'
                     f'chmod +x "{target_binary}"\n'
+                    f'mkdir -p "$(dirname "{target_binary}")/webview_data"\n'
+                    f'mkdir -p "$(dirname "{target_binary}")/saved_backtests" "$(dirname "{target_binary}")/optimizer_templates"\n'
                     f'rm -rf "{tmpdir}"\n'
                     f'nohup "{target_binary}" > /dev/null 2>&1 &\n'
                 )

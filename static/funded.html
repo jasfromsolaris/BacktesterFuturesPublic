@@ -5,6 +5,9 @@
   <link rel="stylesheet" href="/static/theme.css">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>Funded Stats - BananaAlgo</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
@@ -145,7 +148,7 @@
         <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
           Stats
         </a>
-        <a href="/funded" class="nav-link active w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block">
+        <a href="/funded" class="nav-link active w-full px-4 py-2.5 text-sm font-medium transition-colors bg-slate-800 text-slate-100 block" onclick="this.href='/funded?t='+Date.now();">
           Funded Stats
         </a>
         <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
@@ -169,6 +172,20 @@
       <div class="flex-1 flex overflow-hidden">
         <!-- Parameters Sidebar -->
         <div class="w-80 shrink-0 bg-slate-900/60 border-r border-slate-800 p-4 overflow-y-auto">
+            <!-- Account Template: first so it's always visible -->
+            <h3 class="text-sm font-semibold text-slate-300 mb-2">Account Template</h3>
+            <div class="mb-5 p-3 rounded-lg bg-slate-800 border-2 border-slate-600">
+              <div class="flex items-center gap-2 mb-2">
+                <img src="/static/bulenox-logo.png" alt="Bulenox" class="h-9 w-auto object-contain" />
+                <span class="text-xs font-medium text-slate-300">Preset</span>
+              </div>
+              <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-600 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none font-medium">
+                <option value="bulenox50k" selected>Bulenox 50K</option>
+                <option value="custom">Custom</option>
+              </select>
+              <p class="text-[10px] text-slate-500 mt-1.5">Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target. Trailing resets each day from day high.</p>
+            </div>
+
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Trade Data Sources</h3>
             
             <!-- Eval / Funded trade source selectors -->
@@ -189,16 +206,6 @@
                 </select>
               </div>
               <p class="text-[10px] text-slate-600 leading-tight">Use different backtests for the qualification and funded phases if your eval and funded strategies differ.</p>
-            </div>
-
-            <h3 class="text-sm font-semibold text-slate-300 mb-4">Account Template</h3>
-            <div class="mb-4">
-              <label class="block text-xs text-slate-500 mb-1">Preset</label>
-              <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
-                <option value="bulenox50k">Bulenox 50K</option>
-                <option value="custom">Custom</option>
-              </select>
-              <p class="text-[10px] text-slate-600 mt-1">Load a preset or choose Custom to edit values manually. Trailing drawdown is intraday (from day high).</p>
             </div>
 
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Simulation Parameters</h3>

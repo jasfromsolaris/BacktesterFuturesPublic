@@ -196,7 +196,7 @@
         <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
           Stats
         </a>
-        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block" onclick="this.href='/funded?t='+Date.now();">
           Funded Stats
         </a>
         <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
@@ -1663,10 +1663,11 @@
           loadSavedBacktest(id);
         });
         
-        // Position tooltip on hover (keep within viewport)
+        // Position tooltip on hover; hide on mouseleave so it never persists (CSS :hover can stick in WebEngine)
         const tooltip = el.querySelector('.saved-settings-tooltip-content');
         if (tooltip) {
           el.addEventListener('mouseenter', () => {
+            list.querySelectorAll('.saved-settings-tooltip-content').forEach(t => { t.style.visibility = 'hidden'; t.style.opacity = '0'; });
             const rect = el.getBoundingClientRect();
             const gap = 8;
             const pad = 8;
@@ -1678,6 +1679,12 @@
             if (top < pad) top = pad;
             tooltip.style.left = left + 'px';
             tooltip.style.top = top + 'px';
+            tooltip.style.visibility = 'visible';
+            tooltip.style.opacity = '1';
+          });
+          el.addEventListener('mouseleave', () => {
+            tooltip.style.visibility = 'hidden';
+            tooltip.style.opacity = '0';
           });
         }
         

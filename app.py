@@ -318,7 +318,14 @@ def _find_bar_index(target_dt):
 
 @app.get("/")
 async def root():
-    return FileResponse(str(BASE_DIR / "static" / "index.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "index.html"),
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+    )
 
 
 @app.get("/optimize")
@@ -345,7 +352,14 @@ async def stats_page():
 
 @app.get("/funded")
 async def funded_page():
-    return FileResponse(str(BASE_DIR / "static" / "funded.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "funded.html"),
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+    )
 
 
 @app.get("/guide")

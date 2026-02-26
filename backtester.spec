@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec file for BananaAlgo
+PyInstaller spec file for BananaAlgo (Qt/PySide6 + WebEngine).
+If the built exe fails to start (missing Qt/WebEngine), try:
+  pyinstaller --collect-all PySide6 backtester.spec
 """
 
 import os
@@ -72,14 +74,12 @@ hiddenimports = [
     'optuna.trial',
     'cma',
     'psutil',
-    'webview',
-    'webview.platforms',
-    'webview.platforms.winforms',
-    'webview.platforms.edgechromium',
-    'webview.platforms.cef',
-    'webview.platforms.gtk',
-    'webview.platforms.cocoa',
-    'webview.platforms.qt',
+    'PySide6',
+    'PySide6.QtCore',
+    'PySide6.QtGui',
+    'PySide6.QtWidgets',
+    'PySide6.QtWebEngineCore',
+    'PySide6.QtWebEngineWidgets',
 ]
 
 # Binaries (DLLs and shared libraries)

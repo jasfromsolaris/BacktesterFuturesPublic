@@ -5,6 +5,9 @@
   <link rel="stylesheet" href="/static/theme.css">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>BananaAlgo</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
@@ -241,7 +244,7 @@
         <a href="/stats" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
           Stats
         </a>
-        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
+        <a href="/funded" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block" onclick="this.href='/funded?t='+Date.now();">
           Funded Stats
         </a>
         <a href="/guide" class="nav-link w-full px-4 py-2.5 text-sm font-medium transition-colors text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 block">
@@ -312,16 +315,16 @@
         </div>
 
         <!-- TP / SL -->
-        <div>
+        <div id="backtest-tpsl-section">
           <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Take Profit / Stop Loss</h3>
           <div class="mb-3">
             <label class="block"><span class="text-[11px] text-slate-500">TP/SL Mode</span>
-              <select name="TPSLMode" class="w-full mt-0.5 bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
+              <select name="TPSLMode" id="backtest-tpsl-mode" class="w-full mt-0.5 bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
                 <option value="ATR">ATR (multipliers)</option>
                 <option value="DollarAmount">Dollar amount</option>
               </select></label>
           </div>
-          <div class="grid grid-cols-2 gap-x-3 gap-y-3">
+          <div id="backtest-tpsl-atr" class="grid grid-cols-2 gap-x-3 gap-y-3">
             <label class="block"><span class="text-[11px] text-slate-500">TP1 (ATR x)</span>
               <input type="number" name="ATRMultiplierTP1" step="0.1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
             <label class="block"><span class="text-[11px] text-slate-500">TP2 (ATR x)</span>
@@ -338,7 +341,9 @@
               <input type="number" name="BreakEvenCushionTicks" step="1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
             <label class="block"><span class="text-[11px] text-slate-500"># TP Levels</span>
               <input type="number" name="NumTPLevels" step="1" min="1" max="5" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
-            <label class="block col-span-2 text-[11px] text-slate-500 mt-1">Dollar mode ($)</label>
+          </div>
+          <div id="backtest-tpsl-dollar" class="grid grid-cols-2 gap-x-3 gap-y-3 mt-3" style="display: none;">
+            <span class="col-span-2 text-[11px] font-medium text-slate-400">Dollar amounts ($)</span>
             <label class="block"><span class="text-[11px] text-slate-500">Dollar TP1 ($)</span>
               <input type="number" name="DollarTP1" step="10" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
             <label class="block"><span class="text-[11px] text-slate-500">Dollar TP2 ($)</span>
@@ -574,6 +579,20 @@
       <div id="tab-funded" class="tab-content hidden flex-1 flex overflow-hidden">
         <!-- Parameters Sidebar -->
         <div class="w-80 shrink-0 bg-slate-900/60 border-r border-slate-800 p-4 overflow-y-auto">
+            <!-- Account Template: first so it's always visible -->
+            <h3 class="text-sm font-semibold text-slate-300 mb-2">Account Template</h3>
+            <div class="mb-5 p-3 rounded-lg bg-slate-800 border-2 border-slate-600">
+              <div class="flex items-center gap-2 mb-2">
+                <img src="/static/bulenox-logo.png" alt="Bulenox" class="h-9 w-auto object-contain" />
+                <span class="text-xs font-medium text-slate-300">Preset</span>
+              </div>
+              <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-600 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none font-medium">
+                <option value="bulenox50k" selected>Bulenox 50K</option>
+                <option value="custom">Custom</option>
+              </select>
+              <p class="text-[10px] text-slate-500 mt-1.5">Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target.</p>
+            </div>
+
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Trade Data Sources</h3>
             
             <!-- Eval / Funded trade source selectors -->
@@ -594,16 +613,6 @@
                 </select>
               </div>
               <p class="text-[10px] text-slate-600 leading-tight">Use different backtests for the qualification and funded phases if your eval and funded strategies differ.</p>
-            </div>
-
-            <h3 class="text-sm font-semibold text-slate-300 mb-4">Account Template</h3>
-            <div class="mb-4">
-              <label class="block text-xs text-slate-500 mb-1">Preset</label>
-              <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
-                <option value="bulenox50k">Bulenox 50K</option>
-                <option value="custom">Custom</option>
-              </select>
-              <p class="text-[10px] text-slate-600 mt-1">Trailing drawdown is intraday (from day high).</p>
             </div>
 
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Simulation Parameters</h3>
@@ -1049,6 +1058,13 @@
         });
       }
 
+      // TP/SL mode: show ATR or Dollar inputs based on dropdown (backtest page)
+      const backtestTpslMode = document.getElementById('backtest-tpsl-mode');
+      if (backtestTpslMode) {
+        backtestTpslMode.addEventListener('change', updateTPSLModeVisibility);
+        updateTPSLModeVisibility();
+      }
+
       // Account template: apply preset when selection changes; load Bulenox 50K on first load
       const propTemplateSelect = document.getElementById('prop-template-select');
       if (propTemplateSelect) {
@@ -1393,14 +1409,28 @@
     // ── Populate form from params object ──
     function populateForm(params) {
       for (const [key, val] of Object.entries(params)) {
-        const input = document.querySelector(`[name="${key}"]`);
+        const input = document.querySelector(`#params-panel [name="${key}"]`);
         if (!input) continue;
         if (input.type === 'checkbox') {
           input.checked = !!val;
+        } else if (input.tagName === 'SELECT' && key === 'TPSLMode') {
+          input.value = (val === 1 || val === true || val === 'DollarAmount') ? 'DollarAmount' : 'ATR';
         } else {
           input.value = val;
         }
       }
+      updateTPSLModeVisibility();
+    }
+
+    // ── Show/hide ATR vs Dollar TP/SL inputs based on mode (backtest page) ──
+    function updateTPSLModeVisibility() {
+      const modeEl = document.getElementById('backtest-tpsl-mode');
+      const atrBlock = document.getElementById('backtest-tpsl-atr');
+      const dollarBlock = document.getElementById('backtest-tpsl-dollar');
+      if (!modeEl || !atrBlock || !dollarBlock) return;
+      const isDollar = modeEl.value === 'DollarAmount';
+      atrBlock.style.display = isDollar ? 'none' : 'grid';
+      dollarBlock.style.display = isDollar ? 'grid' : 'none';
     }
 
     // ── Read form into params object ──
@@ -3978,6 +4008,7 @@
             else sel.value = val;
           }
         }
+        if (typeof updateTPSLModeVisibility === 'function') updateTPSLModeVisibility();
         showAlert('Best parameters applied to the Backtest tab.');
       };
 
@@ -4321,10 +4352,11 @@
           loadSettings(id);
         });
         
-        // Position tooltip on hover (keep within viewport)
+        // Position tooltip on hover; hide on mouseleave so it never persists (CSS :hover can stick in WebEngine)
         const tooltip = el.querySelector('.saved-settings-tooltip-content');
         if (tooltip) {
           el.addEventListener('mouseenter', () => {
+            list.querySelectorAll('.saved-settings-tooltip-content').forEach(t => { t.style.visibility = 'hidden'; t.style.opacity = '0'; });
             const rect = el.getBoundingClientRect();
             const gap = 8;
             const pad = 8;
@@ -4336,6 +4368,12 @@
             if (top < pad) top = pad;
             tooltip.style.left = left + 'px';
             tooltip.style.top = top + 'px';
+            tooltip.style.visibility = 'visible';
+            tooltip.style.opacity = '1';
+          });
+          el.addEventListener('mouseleave', () => {
+            tooltip.style.visibility = 'hidden';
+            tooltip.style.opacity = '0';
           });
         }
         
