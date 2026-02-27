@@ -272,7 +272,8 @@ class MainWindow:
 
         profile = QWebEngineProfile("BananaAlgo", self._win)
         profile.setPersistentStoragePath(str(self._storage_path))
-        profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
+        # No HTTP cache so HTML/CSS/JS updates are always visible (avoids stale Settings, etc.)
+        profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
 
         self._page = _create_web_page(profile, self, self._win)
         self._view = QWebEngineView()

@@ -48,3 +48,46 @@ html.theme-jet-black .loading-bar { background: #1a1a1a !important; }
 /* Jet Black: additional variants */
 html.theme-jet-black .bg-slate-900\/60 { background-color: rgba(10, 10, 10, 0.6) !important; }
 html.theme-jet-black .text-slate-600 { color: #525252 !important; }
+
+/* Custom theme: main bg, panels, accent; text from --theme-text/--theme-text-muted (set by JS from bg luminance) */
+html.theme-custom .bg-slate-950 { background-color: var(--theme-bg) !important; }
+html.theme-custom .bg-slate-900 { background-color: var(--theme-bg) !important; }
+html.theme-custom .bg-slate-900\/60 { background-color: var(--theme-bg) !important; }
+html.theme-custom .bg-slate-800 { background-color: var(--theme-panels) !important; }
+html.theme-custom .bg-slate-800\/30 { background-color: var(--theme-panels) !important; }
+html.theme-custom .bg-slate-800\/50 { background-color: var(--theme-panels) !important; }
+html.theme-custom .bg-slate-700 { background-color: var(--theme-panels) !important; }
+html.theme-custom .bg-slate-600 { background-color: var(--theme-panels) !important; }
+html.theme-custom .border-slate-800,
+html.theme-custom .border-slate-700,
+html.theme-custom .hover\:border-slate-700:hover { border-color: var(--theme-panels) !important; }
+html.theme-custom .text-slate-100,
+html.theme-custom .text-slate-200,
+html.theme-custom .text-slate-300 { color: var(--theme-text) !important; }
+html.theme-custom .text-slate-400,
+html.theme-custom .text-slate-500,
+html.theme-custom .text-slate-600 { color: var(--theme-text-muted) !important; }
+html.theme-custom .hover\:text-slate-200:hover,
+html.theme-custom .hover\:text-slate-300:hover { color: var(--theme-text) !important; }
+html.theme-custom .modal-content { background-color: var(--theme-panels) !important; border-color: var(--theme-panels) !important; }
+html.theme-custom .stat-tooltip .tooltip-text { background: var(--theme-panels) !important; color: var(--theme-text) !important; border-color: var(--theme-panels) !important; }
+html.theme-custom .stat-tooltip .tooltip-text strong { color: var(--theme-accent) !important; }
+html.theme-custom .stat-tooltip .tooltip-text::after { border-color: transparent transparent transparent var(--theme-panels) !important; }
+html.theme-custom .loading-bar { background-color: var(--theme-panels) !important; }
+html.theme-custom ::-webkit-scrollbar-thumb { background: var(--theme-panels) !important; }
+html.theme-custom ::-webkit-scrollbar-thumb:hover { background: var(--theme-text-muted) !important; }
+/* Accent: buttons, focus, links */
+html.theme-custom .text-blue-400,
+html.theme-custom .text-blue-500,
+html.theme-custom .text-blue-600 { color: var(--theme-accent) !important; }
+html.theme-custom .bg-blue-500,
+html.theme-custom .bg-blue-600,
+html.theme-custom button.bg-blue-600 { background-color: var(--theme-accent) !important; }
+html.theme-custom .bg-blue-700,
+html.theme-custom .hover\:bg-blue-700:hover { background-color: var(--theme-accent) !important; }
+html.theme-custom .border-blue-500,
+html.theme-custom .focus\:border-blue-500:focus { border-color: var(--theme-accent) !important; }
+html.theme-custom .focus\:ring-blue-500:focus,
+html.theme-custom .focus\:ring-blue-400:focus { --tw-ring-color: var(--theme-accent) !important; }
+html.theme-custom input[type="radio"].text-blue-600,
+html.theme-custom input[type="checkbox"].text-blue-600 { accent-color: var(--theme-accent); }

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
-  <script>(function(){var t;try{t=localStorage.getItem('bananaalgo-ui-theme')||'slate-dark';}catch(e){t='slate-dark';}document.documentElement.classList.add(t==='jet-black'?'theme-jet-black':'theme-slate-dark');})();</script>
+  <script>(function(){var t;try{t=localStorage.getItem('bananaalgo-ui-theme')||'slate-dark';}catch(e){t='slate-dark';}var h=document.documentElement;h.classList.remove('theme-slate-dark','theme-jet-black','theme-custom');if(t==='jet-black')h.classList.add('theme-jet-black');else if(t==='custom'){h.classList.add('theme-custom');var bg=localStorage.getItem('bananaalgo-custom-bg')||'#0f172a';var p=localStorage.getItem('bananaalgo-custom-panels')||'#1e293b';var a=localStorage.getItem('bananaalgo-custom-accent')||'#3b82f6';h.style.setProperty('--theme-bg',bg);h.style.setProperty('--theme-panels',p);h.style.setProperty('--theme-accent',a);var m=/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(bg);if(m){var r=parseInt(m[1],16)/255,g=parseInt(m[2],16)/255,b=parseInt(m[3],16)/255;var lin=function(c){return c<=0.03928?c/12.92:Math.pow((c+0.055)/1.055,2.4);};var Y=0.2126*lin(r)+0.7152*lin(g)+0.0722*lin(b);h.style.setProperty('--theme-text',Y>0.2?'#0f172a':'#f8fafc');h.style.setProperty('--theme-text-muted',Y>0.2?'#475569':'#94a3b8');}}else h.classList.add('theme-slate-dark');})();</script>
   <link rel="stylesheet" href="/static/theme.css">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -859,11 +859,11 @@
       if (!tbody) return;
 
       const html = [];
-      for (const t of trades) {
+      trades.forEach((t, i) => {
         const pnlColor = t.pnl > 0 ? 'text-emerald-400' : t.pnl < 0 ? 'text-red-400' : 'text-slate-400';
         const dirColor = t.direction === 'Long' ? 'text-blue-400' : 'text-orange-400';
-        html.push(`<tr class="hover:bg-slate-800/40 transition-colors cursor-pointer" onclick="viewTrade(${t.id - 1})">
-          <td class="px-3 py-1.5 text-slate-500">${t.id}</td>
+        html.push(`<tr class="hover:bg-slate-800/40 transition-colors cursor-pointer" onclick="viewTrade(${i})">
+          <td class="px-3 py-1.5 text-slate-500">${i + 1}</td>
           <td class="px-3 py-1.5 text-slate-300">${t.entry_time}</td>
           <td class="px-3 py-1.5 text-slate-300">${t.exit_time}</td>
           <td class="px-3 py-1.5 font-medium ${dirColor}">${t.direction}</td>
@@ -873,7 +873,7 @@
           <td class="px-3 py-1.5 text-right font-medium ${pnlColor}">$${t.pnl.toFixed(2)}</td>
           <td class="px-3 py-1.5 text-right text-slate-500">${t.duration_min}</td>
         </tr>`);
-      }
+      });
       tbody.innerHTML = html.join('');
     }
 
@@ -1546,6 +1546,20 @@
           }
           renderResults(checkData.data);
           setTimeout(() => resizeAllCharts(), 200);
+          // Restore this preset on the server so trade charts match the displayed list
+          (async () => {
+            try {
+              const params = checkData.params || {};
+              const dataFile = params.data_file ?? null;
+              await fetch('/api/restore-backtest', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ params: params, data_file: dataFile })
+              });
+            } catch (e) {
+              console.error('[STATS] Restore for trade charts failed:', e);
+            }
+          })();
         } else if (checkData.params) {
           // No data but has params - need to run backtest
           // Check if we already have this backtest loaded

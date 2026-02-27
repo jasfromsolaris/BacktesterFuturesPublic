@@ -347,7 +347,10 @@ async def optimize_page():
 
 @app.get("/stats")
 async def stats_page():
-    return FileResponse(str(BASE_DIR / "static" / "stats.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "stats.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+    )
 
 
 @app.get("/funded")
@@ -364,17 +367,26 @@ async def funded_page():
 
 @app.get("/guide")
 async def guide_page():
-    return FileResponse(str(BASE_DIR / "static" / "guide.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "guide.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+    )
 
 
 @app.get("/community")
 async def community_page():
-    return FileResponse(str(BASE_DIR / "static" / "community.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "community.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+    )
 
 
 @app.get("/downloads")
 async def downloads_page():
-    return FileResponse(str(BASE_DIR / "static" / "downloads.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "downloads.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+    )
 
 
 # Download links — change these URLs in the backend to point to your algo/data-loader files
@@ -392,12 +404,18 @@ async def get_download_links():
 
 @app.get("/settings")
 async def settings_page():
-    return FileResponse(str(BASE_DIR / "static" / "settings.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "settings.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+    )
 
 
 @app.get("/agent")
 async def agent_page():
-    return FileResponse(str(BASE_DIR / "static" / "agent.html"))
+    return FileResponse(
+        str(BASE_DIR / "static" / "agent.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+    )
 
 
 @app.get("/api/info")

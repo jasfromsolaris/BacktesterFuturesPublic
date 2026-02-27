@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
-  <script>(function(){var t;try{t=localStorage.getItem('bananaalgo-ui-theme')||'slate-dark';}catch(e){t='slate-dark';}document.documentElement.classList.add(t==='jet-black'?'theme-jet-black':'theme-slate-dark');})();</script>
+  <script>(function(){var t;try{t=localStorage.getItem('bananaalgo-ui-theme')||'slate-dark';}catch(e){t='slate-dark';}var h=document.documentElement;h.classList.remove('theme-slate-dark','theme-jet-black','theme-custom');if(t==='jet-black')h.classList.add('theme-jet-black');else if(t==='custom'){h.classList.add('theme-custom');var bg=localStorage.getItem('bananaalgo-custom-bg')||'#0f172a';var p=localStorage.getItem('bananaalgo-custom-panels')||'#1e293b';var a=localStorage.getItem('bananaalgo-custom-accent')||'#3b82f6';h.style.setProperty('--theme-bg',bg);h.style.setProperty('--theme-panels',p);h.style.setProperty('--theme-accent',a);var m=/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(bg);if(m){var r=parseInt(m[1],16)/255,g=parseInt(m[2],16)/255,b=parseInt(m[3],16)/255;var lin=function(c){return c<=0.03928?c/12.92:Math.pow((c+0.055)/1.055,2.4);};var Y=0.2126*lin(r)+0.7152*lin(g)+0.0722*lin(b);h.style.setProperty('--theme-text',Y>0.2?'#0f172a':'#f8fafc');h.style.setProperty('--theme-text-muted',Y>0.2?'#475569':'#94a3b8');}}else h.classList.add('theme-slate-dark');})();</script>
   <link rel="stylesheet" href="/static/theme.css">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -116,7 +116,30 @@
                 <span class="text-slate-200">Jet Black</span>
                 <span class="text-slate-500 text-xs">(true black)</span>
               </label>
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="ui-theme" value="custom" class="w-4 h-4 text-blue-600 bg-slate-800 border-slate-600 focus:ring-blue-500">
+                <span class="text-slate-200">Custom</span>
+                <span class="text-slate-500 text-xs">(choose colors)</span>
+              </label>
             </div>
+            <div id="custom-theme-colors" class="mt-3 flex flex-wrap items-center gap-4 hidden">
+              <div class="flex items-center gap-2">
+                <label for="custom-bg" class="text-sm text-slate-400">Main background</label>
+                <input type="color" id="custom-bg" value="#0f172a" class="h-8 w-12 cursor-pointer rounded border border-slate-600 bg-slate-800 p-0">
+                <span id="custom-bg-hex" class="text-xs text-slate-500">#0f172a</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <label for="custom-panels" class="text-sm text-slate-400">Panels / boxes</label>
+                <input type="color" id="custom-panels" value="#1e293b" class="h-8 w-12 cursor-pointer rounded border border-slate-600 bg-slate-800 p-0">
+                <span id="custom-panels-hex" class="text-xs text-slate-500">#1e293b</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <label for="custom-accent" class="text-sm text-slate-400">Accent</label>
+                <input type="color" id="custom-accent" value="#3b82f6" class="h-8 w-12 cursor-pointer rounded border border-slate-600 bg-slate-800 p-0">
+                <span id="custom-accent-hex" class="text-xs text-slate-500">#3b82f6</span>
+              </div>
+            </div>
+            <p class="mt-2 text-xs text-slate-500 hidden" id="custom-theme-text-hint">Text is automatic: dark on light backgrounds, light on dark.</p>
           </div>
         </div>
 
@@ -276,7 +299,6 @@
               <p>• Updates are checked automatically on startup</p>
               <p>• Updates are applied automatically when available</p>
               <p>• Restart the app after updates to use the new version</p>
-              <p class="text-yellow-500 mt-2">• Private repo: Ensure git credentials are configured (see SETUP_GIT_AUTH.md)</p>
             </div>
           </div>
         </div>
@@ -443,15 +465,58 @@
     // ── Theme selector ──
     function initThemeSelector() {
       const radios = document.querySelectorAll('input[name="ui-theme"]');
+      const customPanel = document.getElementById('custom-theme-colors');
+      const customHint = document.getElementById('custom-theme-text-hint');
+      const bgInput = document.getElementById('custom-bg');
+      const panelsInput = document.getElementById('custom-panels');
+      const accentInput = document.getElementById('custom-accent');
+      const bgHex = document.getElementById('custom-bg-hex');
+      const panelsHex = document.getElementById('custom-panels-hex');
+      const accentHex = document.getElementById('custom-accent-hex');
       const current = (typeof window.getUITheme === 'function' ? window.getUITheme() : 'slate-dark');
+      const customColors = (typeof window.getUICustomColors === 'function' ? window.getUICustomColors() : { bg: '#0f172a', panels: '#1e293b', accent: '#3b82f6' });
+
+      function applyCustomColors() {
+        if (typeof window.setUITheme === 'function') {
+          window.setUITheme('custom', {
+            bg: bgInput?.value || customColors.bg,
+            panels: panelsInput?.value || customColors.panels,
+            accent: accentInput?.value || customColors.accent
+          });
+        }
+      }
+      function updateCustomVisibility() {
+        const customSelected = document.querySelector('input[name="ui-theme"]:checked')?.value === 'custom';
+        if (customPanel) customPanel.classList.toggle('hidden', !customSelected);
+        if (customHint) customHint.classList.toggle('hidden', !customSelected);
+      }
+
       radios.forEach(r => {
         r.checked = r.value === current;
         r.addEventListener('change', () => {
           if (r.checked && typeof window.setUITheme === 'function') {
-            window.setUITheme(r.value);
+            if (r.value === 'custom') {
+              updateCustomVisibility();
+              applyCustomColors();
+            } else {
+              window.setUITheme(r.value);
+              updateCustomVisibility();
+            }
           }
         });
       });
+      [bgInput, panelsInput, accentInput].forEach((input, i) => {
+        if (!input) return;
+        const hexEl = [bgHex, panelsHex, accentHex][i];
+        const key = ['bg', 'panels', 'accent'][i];
+        input.value = customColors[key];
+        if (hexEl) hexEl.textContent = customColors[key];
+        input.addEventListener('input', () => {
+          if (hexEl) hexEl.textContent = input.value;
+          applyCustomColors();
+        });
+      });
+      updateCustomVisibility();
     }
 
     // ── Update Management ──
