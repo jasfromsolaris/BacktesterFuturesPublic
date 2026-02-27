@@ -741,13 +741,17 @@ def backtest_kernel(
                 daily_loss = -min(0.0, total_d)
             if daily_loss >= max_daily_dd and not daily_dd_breached:
                 daily_dd_breached = True
-                # Compute intrabar breach price that caps loss at max_daily_dd
+                # Target total_d after exit: trailing = high - max_dd, else -max_dd
+                if trailing_daily_loss_limit:
+                    target_total_d = daily_pnl_high_watermark - max_daily_dd
+                else:
+                    target_total_d = -max_daily_dd
                 ep = bar_c
-                if total_qty_u > 0:
+                if total_qty_u > 0 and point_value > 0:
                     if position == 1:
-                        breach_price = (-max_daily_dd - realized_d + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        breach_price = (target_total_d - realized_d + sum_entry_qty_pv) / (total_qty_u * point_value)
                     else:
-                        breach_price = (sum_entry_qty_pv + max_daily_dd + realized_d) / (total_qty_u * point_value)
+                        breach_price = (sum_entry_qty_pv + realized_d - target_total_d) / (total_qty_u * point_value)
                     if bar_l <= breach_price <= bar_h:
                         ep = breach_price
                 if position == 1:
@@ -1066,12 +1070,16 @@ def backtest_kernel(
             if i >= DBG_START and i <= DBG_END:
                 print("  SKIP: bar-level DD breached, loss_d=", loss_d, "max=", max_daily_dd)
             if position != 0:
+                if trailing_daily_loss_limit:
+                    target_total_d = daily_pnl_high_watermark - max_daily_dd
+                else:
+                    target_total_d = -max_daily_dd
                 ep = bar_c
-                if total_qty_u > 0:
+                if total_qty_u > 0 and point_value > 0:
                     if position == 1:
-                        breach_price = (-max_daily_dd - real_t + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        breach_price = (target_total_d - real_t + sum_entry_qty_pv) / (total_qty_u * point_value)
                     else:
-                        breach_price = (sum_entry_qty_pv + max_daily_dd + real_t) / (total_qty_u * point_value)
+                        breach_price = (sum_entry_qty_pv + real_t - target_total_d) / (total_qty_u * point_value)
                     if bar_l <= breach_price <= bar_h:
                         ep = breach_price
                 if position == 1:
@@ -1317,6 +1325,13 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
+                        # Cap initial stop so one full stop-out does not exceed max daily DD
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (signal_price - stop_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price - max_sl_pts, tick_size)
                         
                         position = 1
                         position_qty = size_each * num_tp
@@ -1359,6 +1374,13 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
+                        # Cap initial stop so one full stop-out does not exceed max daily DD
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (stop_price - signal_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price + max_sl_pts, tick_size)
                         
                         position = -1
                         position_qty = size_each * num_tp
@@ -1401,6 +1423,12 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (signal_price - stop_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price - max_sl_pts, tick_size)
                         position = 1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1437,6 +1465,12 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (stop_price - signal_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price + max_sl_pts, tick_size)
                         position = -1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1478,6 +1512,12 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (signal_price - stop_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price - max_sl_pts, tick_size)
                         position = 1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1514,6 +1554,12 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (stop_price - signal_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price + max_sl_pts, tick_size)
                         position = -1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
@@ -1644,6 +1690,12 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (signal_price - stop_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price - max_sl_pts, tick_size)
                         position = 1
                     else:
                         if i + 1 < n:
@@ -1663,6 +1715,12 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
+                        if point_value > 0 and contracts > 0:
+                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if room > 0:
+                                max_sl_pts = room / (point_value * contracts)
+                                if (stop_price - signal_price) > max_sl_pts:
+                                    stop_price = _round_to_tick(signal_price + max_sl_pts, tick_size)
                         position = -1
                     
                     position_qty = size_each * num_tp

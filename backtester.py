@@ -760,8 +760,10 @@ class BananaBacktester:
                     total += (tr.entry_price - current_price) * tr.quantity * pv
         return total
 
-    def _drawdown_exit_fill_price(self, bar, real_t: float, max_dd: float) -> float:
-        """Compute intrabar fill price that caps loss at max_dd, or bar.close ± slip if not reachable."""
+    def _drawdown_exit_fill_price(self, bar, real_t: float, max_dd: float, target_total_d: Optional[float] = None) -> float:
+        """Compute intrabar fill price so that after exit total_d = target_total_d.
+        When target_total_d is None (non-trailing): target = -max_dd.
+        When trailing: caller passes daily_pnl_high_watermark - max_dd."""
         pv = self.p.PointValue
         slip = self.p.SlippageTicks * self.p.TickSize
         total_qty_u = 0.0
@@ -773,12 +775,14 @@ class BananaBacktester:
                 q = tr.quantity
                 total_qty_u += q
                 sum_entry_qty_pv += tr.entry_price * q * pv
-        if total_qty_u <= 0:
+        if total_qty_u <= 0 or pv <= 0:
             return bar.close - slip if is_long else bar.close + slip
+        if target_total_d is None:
+            target_total_d = -max_dd
         if is_long:
-            breach_price = (-max_dd - real_t + sum_entry_qty_pv) / (total_qty_u * pv)
+            breach_price = (target_total_d - real_t + sum_entry_qty_pv) / (total_qty_u * pv)
         else:
-            breach_price = (sum_entry_qty_pv + max_dd + real_t) / (total_qty_u * pv)
+            breach_price = (sum_entry_qty_pv + real_t - target_total_d) / (total_qty_u * pv)
         if bar.low <= breach_price <= bar.high:
             ep = breach_price - slip if is_long else breach_price + slip
         else:
@@ -1328,6 +1332,19 @@ class BananaBacktester:
                 for k in range(5)
             ]
 
+        # Cap initial stop so one full stop-out does not exceed room before DD breach
+        # Room = current daily PnL + max DD (e.g. up $300 with $50 DD -> room $350)
+        if pv > 0 and self.p.Contracts > 0:
+            room = (self.realized_pnl - self.daily_pnl_start) + self.p.MaxDailyDrawdown
+            if room > 0:
+                max_sl_points = room / (pv * self.p.Contracts)
+                if is_long:
+                    if (signal_price - self.stop_price) > max_sl_points:
+                        self.stop_price = self._round_to_tick(signal_price - max_sl_points, tick)
+                else:
+                    if (self.stop_price - signal_price) > max_sl_points:
+                        self.stop_price = self._round_to_tick(signal_price + max_sl_points, tick)
+
         self.current_trade_tags.clear()
         self.current_trade_lost = False
 
@@ -1635,7 +1652,8 @@ class BananaBacktester:
                     daily_loss = -min(0, total_d)
                 if daily_loss >= self.p.MaxDailyDrawdown and not self.daily_drawdown_breached:
                     self.daily_drawdown_breached = True
-                    ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.MaxDailyDrawdown)
+                    target = (self.daily_pnl_high_watermark - self.p.MaxDailyDrawdown) if self.p.TrailingDailyLossLimit else None
+                    ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.MaxDailyDrawdown, target_total_d=target)
                     self.exit_position("MaxDailyLoss_Realtime", i, fill_price=ep)
                     # fall through to session reset below (matches NT: no return)
 
@@ -1700,7 +1718,8 @@ class BananaBacktester:
             if loss_d >= self.p.MaxDailyDrawdown:
                 self.daily_drawdown_breached = True
                 if self.position != "flat":
-                    ep = self._drawdown_exit_fill_price(bar, real_t, self.p.MaxDailyDrawdown)
+                    target = (self.daily_pnl_high_watermark - self.p.MaxDailyDrawdown) if self.p.TrailingDailyLossLimit else None
+                    ep = self._drawdown_exit_fill_price(bar, real_t, self.p.MaxDailyDrawdown, target_total_d=target)
                     self.exit_position("MaxLossHit", i, fill_price=ep)
                 continue
 
