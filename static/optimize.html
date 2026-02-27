@@ -430,9 +430,15 @@
                   <label class="block text-[11px] text-slate-500 mb-1">Prop firm template</label>
                   <select id="opt-prop-template" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-200 focus:border-blue-500 focus:outline-none">
                     <option value="bulenox50k">Bulenox 50K</option>
+                    <option value="lucidpro50k">LucidPro 50K</option>
+                    <option value="lucidblack50k">LucidBlack 50K</option>
+                    <option value="lucidflex50k">LucidFlex 50K</option>
+                    <option value="tradeifyselect50kflex">Tradeify Select 50K Flex</option>
+                    <option value="tradeifyselect50kdaily">Tradeify Select 50K Daily</option>
+                    <option value="tradeifygrowth50k">Tradeify Growth 50K</option>
                     <option value="custom">Custom (defaults)</option>
                   </select>
-                  <p class="text-[10px] text-slate-600 mt-0.5">Rules used for MC (intraday trailing drawdown).</p>
+                  <p class="text-[10px] text-slate-600 mt-0.5">Rules used for MC (Bulenox: intraday trailing; LucidPro: EOD MLL + DLL).</p>
                   <label class="block text-[11px] text-slate-500 mb-1 mt-2">MC Sims per eval</label>
                   <input type="number" id="opt-mc-sims" value="2000" min="100" step="500" class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none">
                   <p class="text-[10px] text-slate-600 mt-0.5">Lower = faster, less accurate</p>

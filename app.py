@@ -379,7 +379,7 @@ async def downloads_page():
 
 # Download links — change these URLs in the backend to point to your algo/data-loader files
 DOWNLOAD_LINKS = [
-    {"name": "BananaAlgo Algorithm", "description": "The complete NinjaTrader trading algorithm (BananaAlgoV1.1.6.0). Import this into NinjaTrader to run the strategy live or for additional backtesting.", "url": "https://www.dropbox.com/scl/fi/zcuxtovbtfped2buebq07/BananaAlgoV1.1.6.0.zip?rlkey=ep9na2kyvyn3kntdiczhtmswq&st=su7ttpi9&dl=1"},
+    {"name": "BananaAlgo Algorithm", "description": "The complete NinjaTrader trading algorithm (BananaAlgoV1.1.7.0). Import this into NinjaTrader to run the strategy live or for additional backtesting.", "url": "https://www.dropbox.com/scl/fi/ci3xi97dxevwkjfcb56t4/BananaAlgoV1.1.7.0.zip?rlkey=8dw4ag5exhbz2v6lahwn8csvk&st=jlndmo0g&dl=1"},
     {"name": "ExportBars.cs", "description": "NinjaScript strategy to export bar data from NinjaTrader in the exact format BananaAlgo expects. See the Data Loading Guide for instructions.", "url": "https://www.dropbox.com/scl/fi/bche6vdlz6w0xd4ekocyq/ExportBars.zip?rlkey=mk9ucatz4ric76sp3pwdz9wc5&st=rb1yugj1&dl=1"},
 ]
 
@@ -1185,6 +1185,30 @@ async def api_prop_sim(request: Request):
         "max_payout_first_3": _p("max_payout_first_3", 1500.0, False),
         "consistency_rule_pct": _p("consistency_rule_pct", 0.40, False),
         "max_simulation_days": int(_normalize_locale_number(max_sim_days, True)) if max_sim_days is not None and str(max_sim_days).strip() else None,
+        "template_id": body.get("template_id"),
+        "drawdown_type": body.get("drawdown_type"),
+        "max_loss_limit": _p("max_loss_limit", None, False) if body.get("max_loss_limit") is not None else None,
+        "daily_loss_limit": _p("daily_loss_limit", None, False) if body.get("daily_loss_limit") is not None else None,
+        "initial_trail_balance": _p("initial_trail_balance", None, False) if body.get("initial_trail_balance") is not None else None,
+        "lucid_scale_dll_pct": _p("lucid_scale_dll_pct", None, False) if body.get("lucid_scale_dll_pct") is not None else None,
+        "min_profit_days": int(_normalize_locale_number(body.get("min_profit_days"), True)) if body.get("min_profit_days") is not None else None,
+        "min_profit_per_day": _p("min_profit_per_day", None, False) if body.get("min_profit_per_day") is not None else None,
+        "days_to_payout": int(_normalize_locale_number(body.get("days_to_payout"), True)) if body.get("days_to_payout") is not None else None,
+        "max_payout_tiers": body.get("max_payout_tiers") if isinstance(body.get("max_payout_tiers"), list) else None,
+        "close_after_payout_number": int(_normalize_locale_number(body.get("close_after_payout_number"), True)) if body.get("close_after_payout_number") is not None else None,
+        "profit_goal_per_cycle": _p("profit_goal_per_cycle", None, False) if body.get("profit_goal_per_cycle") is not None else None,
+        "bonus_profit_goal": _p("bonus_profit_goal", None, False) if body.get("bonus_profit_goal") is not None else None,
+        "bonus_payout_from_payout": int(_normalize_locale_number(body.get("bonus_payout_from_payout"), True)) if body.get("bonus_payout_from_payout") is not None else None,
+        "bonus_payout_through_payout": int(_normalize_locale_number(body.get("bonus_payout_through_payout"), True)) if body.get("bonus_payout_through_payout") is not None else None,
+        "max_standard_payout": _p("max_standard_payout", None, False) if body.get("max_standard_payout") is not None else None,
+        "max_payout_with_bonus": _p("max_payout_with_bonus", None, False) if body.get("max_payout_with_bonus") is not None else None,
+        "use_profit_goal_instead_of_buffer": bool(body.get("use_profit_goal_instead_of_buffer")) if body.get("use_profit_goal_instead_of_buffer") is not None else None,
+        "eval_consistency_rule_pct": _p("eval_consistency_rule_pct", None, False) if body.get("eval_consistency_rule_pct") is not None else None,
+        "max_payout_pct_of_profit": _p("max_payout_pct_of_profit", None, False) if body.get("max_payout_pct_of_profit") is not None else None,
+        "max_payout_dollar": _p("max_payout_dollar", None, False) if body.get("max_payout_dollar") is not None else None,
+        "use_total_profit_for_payout": bool(body.get("use_total_profit_for_payout")) if body.get("use_total_profit_for_payout") is not None else None,
+        "trader_payout_pct": _p("trader_payout_pct", None, False) if body.get("trader_payout_pct") is not None else None,
+        "payout_multiplier_of_cycle": _p("payout_multiplier_of_cycle", None, False) if body.get("payout_multiplier_of_cycle") is not None else None,
     }
 
     params = PropFirmParams(**params_dict)
@@ -1633,7 +1657,7 @@ _opt_mc_only_objectives = frozenset({
 _opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
 _opt_result_cache = {}       # combo_key → result dict
 
-# Prop firm template presets for optimizer MC (same as Funded Stats templates; trailing drawdown is intraday)
+# Prop firm template presets for optimizer MC (same as Funded Stats templates)
 OPTIMIZER_PROP_TEMPLATES = {
     "bulenox50k": {
         "num_simulations": 10000,
@@ -1650,6 +1674,172 @@ OPTIMIZER_PROP_TEMPLATES = {
         "max_payout_first_3": 1500.0,
         "consistency_rule_pct": 0.40,
         "max_simulation_days": None,
+    },
+    "lucidpro50k": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 112.0,
+        "pass_fee": 0.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2000.0,
+        "profit_target": 3000.0,
+        "payout_threshold": 52100.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 500.0,
+        "max_payout_first_3": 1500.0,
+        "consistency_rule_pct": 0.40,
+        "max_simulation_days": None,
+        "template_id": "lucidpro50k",
+        "drawdown_type": "eod",
+        "max_loss_limit": 2000.0,
+        "daily_loss_limit": 1200.0,
+        "initial_trail_balance": 52100.0,
+        "lucid_scale_dll_pct": 0.60,
+        "min_profit_days": 5,
+        "min_profit_per_day": 100.0,
+        "days_to_payout": 5,
+        "max_payout_tiers": [1500.0, 1500.0, 2000.0, 2000.0, 2500.0, 2500.0],
+        "close_after_payout_number": 6,
+    },
+    "lucidblack50k": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 126.0,
+        "pass_fee": 0.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2000.0,
+        "profit_target": 3000.0,
+        "payout_threshold": 52100.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 500.0,
+        "max_payout_first_3": 1500.0,
+        "consistency_rule_pct": 0.40,
+        "max_simulation_days": None,
+        "template_id": "lucidblack50k",
+        "drawdown_type": "eod",
+        "max_loss_limit": 2000.0,
+        "daily_loss_limit": None,
+        "initial_trail_balance": 52100.0,
+        "lucid_scale_dll_pct": None,
+        "close_after_payout_number": 4,
+        "profit_goal_per_cycle": 3000.0,
+        "bonus_profit_goal": 5000.0,
+        "bonus_payout_from_payout": 2,
+        "bonus_payout_through_payout": 4,
+        "max_standard_payout": 1500.0,
+        "max_payout_with_bonus": 3000.0,
+        "use_profit_goal_instead_of_buffer": True,
+        "eval_consistency_rule_pct": 0.60,
+    },
+    "lucidflex50k": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 91.0,
+        "pass_fee": 0.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2000.0,
+        "profit_target": 3000.0,
+        "payout_threshold": 52100.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 500.0,
+        "max_payout_first_3": 2000.0,
+        "consistency_rule_pct": 1.0,
+        "max_simulation_days": None,
+        "template_id": "lucidflex50k",
+        "drawdown_type": "eod",
+        "max_loss_limit": 2000.0,
+        "daily_loss_limit": None,
+        "initial_trail_balance": 52100.0,
+        "lucid_scale_dll_pct": None,
+        "min_profit_days": 5,
+        "min_profit_per_day": 150.0,
+        "days_to_payout": None,
+        "close_after_payout_number": 6,
+        "max_payout_pct_of_profit": 0.50,
+        "max_payout_dollar": 2000.0,
+        "eval_consistency_rule_pct": 0.50,
+    },
+    "tradeifyselect50kflex": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 111.0,
+        "pass_fee": 0.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2000.0,
+        "profit_target": 2500.0,
+        "payout_threshold": 52100.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 0.0,
+        "max_payout_first_3": 3000.0,
+        "consistency_rule_pct": 1.0,
+        "max_simulation_days": None,
+        "template_id": "tradeifyselect50kflex",
+        "drawdown_type": "eod",
+        "max_loss_limit": 2000.0,
+        "daily_loss_limit": None,
+        "initial_trail_balance": 52100.0,
+        "min_profit_days": 5,
+        "min_profit_per_day": 150.0,
+        "close_after_payout_number": 5,
+        "max_payout_pct_of_profit": 0.50,
+        "max_payout_dollar": 3000.0,
+        "eval_consistency_rule_pct": 0.40,
+    },
+    "tradeifyselect50kdaily": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 111.0,
+        "pass_fee": 0.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2000.0,
+        "profit_target": 2500.0,
+        "payout_threshold": 52100.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 250.0,
+        "max_payout_first_3": 1000.0,
+        "consistency_rule_pct": 1.0,
+        "max_simulation_days": None,
+        "template_id": "tradeifyselect50kdaily",
+        "drawdown_type": "eod",
+        "max_loss_limit": 2000.0,
+        "daily_loss_limit": 1000.0,
+        "initial_trail_balance": 52100.0,
+        "close_after_payout_number": 5,
+        "payout_multiplier_of_cycle": 2.0,
+        "max_payout_dollar": 1000.0,
+        "trader_payout_pct": 0.90,
+        "eval_consistency_rule_pct": 0.40,
+    },
+    "tradeifygrowth50k": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 97.0,
+        "pass_fee": 0.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2000.0,
+        "profit_target": 3000.0,
+        "payout_threshold": 53000.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 500.0,
+        "max_payout_first_3": 1500.0,
+        "consistency_rule_pct": 0.35,
+        "max_simulation_days": None,
+        "template_id": "tradeifygrowth50k",
+        "drawdown_type": "eod",
+        "max_loss_limit": 2000.0,
+        "daily_loss_limit": 1250.0,
+        "initial_trail_balance": 52100.0,
+        "min_profit_days": 5,
+        "min_profit_per_day": 150.0,
+        "close_after_payout_number": 5,
+        "max_payout_tiers": [1500.0, 2000.0, 2500.0, 3000.0, 3000.0],
+        "eval_consistency_rule_pct": None,
     },
 }
 
@@ -2590,8 +2780,8 @@ async def api_optimize(request: Request):
         needs_mc = objective in mc_objectives
         if needs_mc:
             add_log(f"Monte Carlo simulation enabled: {mc_sims:,} simulations per evaluation", "info")
-            if prop_firm_template == "bulenox50k" and prop_firm_template in OPTIMIZER_PROP_TEMPLATES:
-                add_log("Prop firm template: Bulenox 50K (intraday trailing drawdown)", "info")
+            if prop_firm_template in OPTIMIZER_PROP_TEMPLATES:
+                add_log(f"Prop firm template: {prop_firm_template}", "info")
             if objective == "custom":
                 add_log("Custom formula may use MC metrics (mc_pass_rate, mc_avg_days_to_pass, etc.)", "info")
             global _mc_logged_reasons
@@ -2669,8 +2859,8 @@ async def api_optimize(request: Request):
         _opt_mc_sims = mc_sims
         _opt_needs_mc = needs_mc
         if needs_mc:
-            if prop_firm_template == "bulenox50k" and prop_firm_template in OPTIMIZER_PROP_TEMPLATES:
-                _opt_prop_params_dict = dict(OPTIMIZER_PROP_TEMPLATES["bulenox50k"])
+            if prop_firm_template in OPTIMIZER_PROP_TEMPLATES:
+                _opt_prop_params_dict = dict(OPTIMIZER_PROP_TEMPLATES[prop_firm_template])
                 _opt_prop_params_dict["num_simulations"] = mc_sims
                 _opt_prop_params = PropFirmParams(**_opt_prop_params_dict)
             else:

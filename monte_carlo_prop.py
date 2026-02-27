@@ -1,13 +1,13 @@
 """
-Monte Carlo Simulation for Prop Firm Accounts (e.g. Bulenox 50K).
+Monte Carlo Simulation for Prop Firm Accounts (e.g. Bulenox 50K, LucidPro 50K).
 
-Simulates qualification and master account phases based on backtest trade data.
-Trailing drawdown is intraday: each day the breach level is (day high - trailing_drawdown),
-where day high = max(balance at start of day, balance at end of day).
+Bulenox: intraday trailing drawdown; breach = balance <= day_high - trailing_drawdown.
+LucidPro: EOD drawdown (MLL), daily loss limit (DLL), optional LucidScale DLL above trail;
+  min profit days, days-to-payout, tiered max payouts, close after N payouts.
 """
 import random
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Any
 from datetime import datetime, timedelta
 from collections import defaultdict
 
@@ -21,14 +21,42 @@ class PropFirmParams:
     eval_cost: float = 40.0
     pass_fee: float = 150.0
     starting_balance: float = 50000.0
-    trailing_drawdown: float = 2500.0  # 5% of 50k
+    trailing_drawdown: float = 2500.0  # 5% of 50k (Bulenox intraday)
     profit_target: float = 3000.0  # 6% of 50k
     payout_threshold: float = 52600.0  # Balance needed to take payout (starting + $2,600)
     locked_trailing_stop: float = 50100.0  # Where trailing locks permanently after hitting payout threshold
     min_payout: float = 1000.0  # Minimum payout amount
-    max_payout_first_3: float = 1500.0  # Maximum for first 3 payouts
+    max_payout_first_3: float = 1500.0  # Maximum for first 3 payouts (Bulenox)
     consistency_rule_pct: float = 0.40  # 40% max from single day
     max_simulation_days: Optional[int] = None  # Filter for long-lived accounts
+    # LucidPro / EOD rule set (when template_id == "lucidpro50k")
+    template_id: Optional[str] = None  # "bulenox50k" | "lucidpro50k" | None => Bulenox
+    drawdown_type: Optional[str] = None  # "intraday" | "eod"
+    max_loss_limit: Optional[float] = None  # EOD MLL amount (e.g. 2000)
+    daily_loss_limit: Optional[float] = None  # DLL (e.g. 1200)
+    initial_trail_balance: Optional[float] = None  # Above this use LucidScale DLL (e.g. 52100)
+    lucid_scale_dll_pct: Optional[float] = None  # e.g. 0.60
+    min_profit_days: Optional[int] = None  # Min days with >= min_profit_per_day in payout cycle (e.g. 5)
+    min_profit_per_day: Optional[float] = None  # e.g. 100
+    days_to_payout: Optional[int] = None  # Min days between payouts (e.g. 5)
+    max_payout_tiers: Optional[List[float]] = None  # Max per payout number, e.g. [1500,1500,2000,2000,2500,2500]
+    close_after_payout_number: Optional[int] = None  # Close account after this payout (e.g. 6)
+    # LucidBlack: profit-goal per cycle (no buffer), bonus goal for payouts 2-4, eval consistency
+    profit_goal_per_cycle: Optional[float] = None  # e.g. 3000 (min profit since last payout to be eligible)
+    bonus_profit_goal: Optional[float] = None  # e.g. 5000 (unlocks bonus max for that cycle)
+    bonus_payout_from_payout: Optional[int] = None  # Bonus available from this payout number (e.g. 2)
+    bonus_payout_through_payout: Optional[int] = None  # Bonus available through this payout number (e.g. 4)
+    max_standard_payout: Optional[float] = None  # e.g. 1500
+    max_payout_with_bonus: Optional[float] = None  # e.g. 3000 (when bonus goal met on payouts 2-4)
+    use_profit_goal_instead_of_buffer: Optional[bool] = None  # True = eligibility by profit in cycle, no buffer
+    eval_consistency_rule_pct: Optional[float] = None  # e.g. 0.60 (eval pass only if best day <= this of total)
+    # LucidFlex: 50% of profit up to max_payout_dollar; no buffer; min profit days reset each cycle
+    max_payout_pct_of_profit: Optional[float] = None  # e.g. 0.50 (max payout = min(pct * cycle_profit, max_payout_dollar))
+    max_payout_dollar: Optional[float] = None  # e.g. 2000
+    # Tradeify Select: eval has EOD MLL but no lock; Flex = 50% of total profit cap; Daily = 2× cycle cap, 90% to trader
+    use_total_profit_for_payout: Optional[bool] = None  # True = Flex: payout from (balance - starting), not cycle
+    trader_payout_pct: Optional[float] = None  # e.g. 0.90 (Daily: trader receives this fraction of requested payout)
+    payout_multiplier_of_cycle: Optional[float] = None  # e.g. 2.0 (Daily: can request up to this × cycle profit, capped)
 
 
 @dataclass
@@ -88,13 +116,56 @@ def aggregate_daily_pnl(trades: List) -> Dict[str, float]:
     return dict(daily)
 
 
+def _is_lucidpro(params: PropFirmParams) -> bool:
+    return (params.template_id or "").lower() == "lucidpro50k"
+
+
+def _is_lucidblack(params: PropFirmParams) -> bool:
+    return (params.template_id or "").lower() == "lucidblack50k"
+
+
+def _is_lucidflex(params: PropFirmParams) -> bool:
+    return (params.template_id or "").lower() == "lucidflex50k"
+
+
+def _is_tradeify_flex(params: PropFirmParams) -> bool:
+    return (params.template_id or "").lower() == "tradeifyselect50kflex"
+
+
+def _is_tradeify_daily(params: PropFirmParams) -> bool:
+    return (params.template_id or "").lower() == "tradeifyselect50kdaily"
+
+
+def _is_tradeify_growth(params: PropFirmParams) -> bool:
+    return (params.template_id or "").lower() == "tradeifygrowth50k"
+
+
 def simulate_qualification(
     daily_pnl: Dict[str, float],
     params: PropFirmParams,
     random_seed: Optional[int] = None
 ) -> QualificationResult:
+    """Dispatch to Bulenox, LucidPro, LucidBlack, LucidFlex, or Tradeify qualification."""
+    if _is_lucidpro(params):
+        return simulate_qualification_lucidpro(daily_pnl, params, random_seed)
+    if _is_lucidblack(params):
+        return simulate_qualification_lucidblack(daily_pnl, params, random_seed)
+    if _is_lucidflex(params):
+        return simulate_qualification_lucidflex(daily_pnl, params, random_seed)
+    if _is_tradeify_flex(params) or _is_tradeify_daily(params):
+        return simulate_qualification_tradeify(daily_pnl, params, random_seed)
+    if _is_tradeify_growth(params):
+        return simulate_qualification_tradeify_growth(daily_pnl, params, random_seed)
+    return simulate_qualification_bulenox(daily_pnl, params, random_seed)
+
+
+def simulate_qualification_bulenox(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> QualificationResult:
     """
-    Simulate a single qualification attempt.
+    Simulate a single qualification attempt (Bulenox: intraday trailing).
     
     Rules:
     - Start with starting_balance
@@ -163,33 +234,344 @@ def simulate_qualification(
     return result
 
 
+def simulate_qualification_lucidpro(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> QualificationResult:
+    """
+    LucidPro eval: EOD drawdown (MLL), DLL, profit target; no consistency.
+    - MLL: breach if EOD balance < (peak_eod_balance - max_loss_limit); peak tracks EOD balance.
+    - DLL: breach if day_pnl < -daily_loss_limit (loss > DLL in a day).
+    - Profit target: starting_balance + profit_target.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = QualificationResult()
+    balance = params.starting_balance
+    peak_eod_balance = balance
+    mll = params.max_loss_limit or 2000.0
+    dll = params.daily_loss_limit or 1200.0
+    target_balance = params.starting_balance + params.profit_target
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        result.timed_out = True
+        return result
+    result.balance_history.append(balance)
+    for day in range(1, params.max_qualification_days + 1):
+        balance_start = balance
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        result.balance_history.append(balance)
+        # DLL: breach if daily loss > dll
+        if day_pnl < -dll:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        # EOD MLL: floor = peak_eod_balance - mll; peak = max(peak, balance) at EOD
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        floor = peak_eod_balance - mll
+        if balance < floor:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        if balance >= target_balance:
+            result.passed = True
+            result.days_to_pass = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        drawdown = peak_eod_balance - balance
+        if drawdown > result.worst_drawdown_survived:
+            result.worst_drawdown_survived = drawdown
+    result.timed_out = True
+    result.final_balance = balance
+    result.peak_drawdown = peak_eod_balance - balance
+    return result
+
+
+def simulate_qualification_lucidblack(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> QualificationResult:
+    """
+    LucidBlack eval: EOD MLL $2000, lock at 52100/50100; no DLL; profit target $3000;
+    60% consistency at pass — if target reached but consistency fails, keep trading (can pass later).
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = QualificationResult()
+    balance = params.starting_balance
+    peak_eod_balance = balance
+    mll = params.max_loss_limit or 2000.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    target_balance = params.starting_balance + params.profit_target
+    eval_consistency = params.eval_consistency_rule_pct if params.eval_consistency_rule_pct is not None else 0.60
+    total_profit = 0.0
+    best_day_profit = 0.0
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        result.timed_out = True
+        return result
+    result.balance_history.append(balance)
+    mll_floor = balance - mll
+    above_trail = False
+    for day in range(1, params.max_qualification_days + 1):
+        balance_start = balance
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        if balance >= target_balance and total_profit > 0:
+            if eval_consistency >= 1.0 or best_day_profit <= total_profit * eval_consistency:
+                result.passed = True
+                result.days_to_pass = day
+                result.final_balance = balance
+                result.peak_drawdown = peak_eod_balance - balance
+                return result
+        drawdown = peak_eod_balance - balance
+        if drawdown > result.worst_drawdown_survived:
+            result.worst_drawdown_survived = drawdown
+    result.timed_out = True
+    result.final_balance = balance
+    result.peak_drawdown = peak_eod_balance - balance
+    return result
+
+
+def simulate_qualification_lucidflex(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> QualificationResult:
+    """
+    LucidFlex eval: EOD MLL $2000, lock at 52100/50100; no DLL; profit target $3000;
+    50% consistency at pass.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = QualificationResult()
+    balance = params.starting_balance
+    peak_eod_balance = balance
+    mll = params.max_loss_limit or 2000.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    target_balance = params.starting_balance + params.profit_target
+    eval_consistency = params.eval_consistency_rule_pct if params.eval_consistency_rule_pct is not None else 0.50
+    total_profit = 0.0
+    best_day_profit = 0.0
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        result.timed_out = True
+        return result
+    result.balance_history.append(balance)
+    mll_floor = balance - mll
+    above_trail = False
+    for day in range(1, params.max_qualification_days + 1):
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        if balance >= target_balance and total_profit > 0:
+            if eval_consistency >= 1.0 or best_day_profit <= total_profit * eval_consistency:
+                result.passed = True
+                result.days_to_pass = day
+                result.final_balance = balance
+                result.peak_drawdown = peak_eod_balance - balance
+                return result
+        drawdown = peak_eod_balance - balance
+        if drawdown > result.worst_drawdown_survived:
+            result.worst_drawdown_survived = drawdown
+    result.timed_out = True
+    result.final_balance = balance
+    result.peak_drawdown = peak_eod_balance - balance
+    return result
+
+
+def simulate_qualification_tradeify(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> QualificationResult:
+    """
+    Tradeify Select eval: $2,500 target, EOD MLL $2,000, no lock (floor = peak EOD - 2000).
+    No DLL. 40% consistency at pass.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = QualificationResult()
+    balance = params.starting_balance
+    peak_eod_balance = balance
+    mll = params.max_loss_limit or 2000.0
+    target_balance = params.starting_balance + params.profit_target
+    eval_consistency = params.eval_consistency_rule_pct if params.eval_consistency_rule_pct is not None else 0.40
+    total_profit = 0.0
+    best_day_profit = 0.0
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        result.timed_out = True
+        return result
+    result.balance_history.append(balance)
+    mll_floor = balance - mll
+    for day in range(1, params.max_qualification_days + 1):
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        if balance >= target_balance and total_profit > 0:
+            if eval_consistency >= 1.0 or best_day_profit <= total_profit * eval_consistency:
+                result.passed = True
+                result.days_to_pass = day
+                result.final_balance = balance
+                result.peak_drawdown = peak_eod_balance - balance
+                return result
+        drawdown = peak_eod_balance - balance
+        if drawdown > result.worst_drawdown_survived:
+            result.worst_drawdown_survived = drawdown
+    result.timed_out = True
+    result.final_balance = balance
+    result.peak_drawdown = peak_eod_balance - balance
+    return result
+
+
+def simulate_qualification_tradeify_growth(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> QualificationResult:
+    """
+    Tradeify Growth eval: $3,000 target, EOD MLL $2,000 no lock. Soft DLL $1,250 (cap day loss, don't blow).
+    No consistency — pass as soon as balance >= target.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = QualificationResult()
+    balance = params.starting_balance
+    peak_eod_balance = balance
+    mll = params.max_loss_limit or 2000.0
+    dll_cap = params.daily_loss_limit or 1250.0
+    target_balance = params.starting_balance + params.profit_target
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        result.timed_out = True
+        return result
+    result.balance_history.append(balance)
+    mll_floor = balance - mll
+    for day in range(1, params.max_qualification_days + 1):
+        day_pnl = random.choice(daily_pnl_list)
+        day_pnl_effective = max(day_pnl, -dll_cap)
+        balance += day_pnl_effective
+        result.balance_history.append(balance)
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        if balance >= target_balance:
+            result.passed = True
+            result.days_to_pass = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        drawdown = peak_eod_balance - balance
+        if drawdown > result.worst_drawdown_survived:
+            result.worst_drawdown_survived = drawdown
+    result.timed_out = True
+    result.final_balance = balance
+    result.peak_drawdown = peak_eod_balance - balance
+    return result
+
+
 def simulate_master_account(
     daily_pnl: Dict[str, float],
     params: PropFirmParams,
     random_seed: Optional[int] = None
 ) -> MasterAccountResult:
+    """Dispatch to Bulenox, LucidPro, LucidBlack, LucidFlex, or Tradeify master account simulation."""
+    if _is_lucidpro(params):
+        return simulate_master_account_lucidpro(daily_pnl, params, random_seed)
+    if _is_lucidblack(params):
+        return simulate_master_account_lucidblack(daily_pnl, params, random_seed)
+    if _is_lucidflex(params):
+        return simulate_master_account_lucidflex(daily_pnl, params, random_seed)
+    if _is_tradeify_flex(params):
+        return simulate_master_account_tradeify_flex(daily_pnl, params, random_seed)
+    if _is_tradeify_daily(params):
+        return simulate_master_account_tradeify_daily(daily_pnl, params, random_seed)
+    if _is_tradeify_growth(params):
+        return simulate_master_account_tradeify_growth(daily_pnl, params, random_seed)
+    return simulate_master_account_bulenox(daily_pnl, params, random_seed)
+
+
+def simulate_master_account_bulenox(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
     """
-    Simulate a master account after passing qualification.
-    
-    Bulenox Rules (50K Account, Option 1):
-    - Start with $50,000
-    - Trailing drawdown: intraday — breach if balance <= (day's high - $2,500) each day
-    - Once balance reaches $52,600, trailing stop LOCKS at $50,100 permanently
-    - Payouts only when balance > $52,600
-    - First 3 payouts: min $1,000, max $1,500
-    - After 3rd payout: min $1,000, no maximum
-    - Consistency rule: no single day > 30% of total profit since last payout
-    - Account blown if balance <= trailing stop at any time
+    Bulenox master: intraday trailing; lock at payout_threshold; consistency; first-3 max then no max.
     """
     if random_seed is not None:
         random.seed(random_seed)
     
     result = MasterAccountResult()
-    balance = params.starting_balance  # $50,000
+    balance = params.starting_balance
     peak_balance = balance
     trailing_locked = False
 
-    # Get list of daily PnLs
     daily_pnl_list = list(daily_pnl.values())
     if not daily_pnl_list:
         return result
@@ -300,6 +682,575 @@ def simulate_master_account(
     return result
 
 
+def simulate_master_account_lucidpro(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
+    """
+    LucidPro funded: EOD MLL (lock at 50100 when above 52100); DLL then LucidScale 60%;
+    consistency 40%; min 5 days with >= $100 profit; 5 days between payouts;
+    buffer = payout_threshold (52100); min $500; tiered max [1500,1500,2000,2000,2500,2500]; close after 6th.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        return result
+    mll = params.max_loss_limit or 2000.0
+    dll_fixed = params.daily_loss_limit or 1200.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    lucid_pct = params.lucid_scale_dll_pct or 0.60
+    min_days_profit = params.min_profit_days or 5
+    min_profit_per_day = params.min_profit_per_day or 100.0
+    days_to_payout = params.days_to_payout or 5
+    tiers = params.max_payout_tiers or [1500.0, 1500.0, 2000.0, 2000.0, 2500.0, 2500.0]
+    close_after = params.close_after_payout_number or 6
+    buffer = params.payout_threshold or 52100.0
+    min_pay = params.min_payout or 500.0
+    consistency_pct = params.consistency_rule_pct or 0.40
+    max_days = params.max_simulation_days or params.master_account_sim_length_days
+    peak_eod_balance = balance
+    mll_floor = balance - mll
+    above_trail = False
+    peak_eod_profit = 0.0
+    total_profit = 0.0
+    best_day_profit = 0.0
+    last_payout_day = 0
+    days_with_min_profit = 0
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        balance_start = balance
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if day_pnl >= min_profit_per_day:
+            days_with_min_profit += 1
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+            result.drawdown_locked = True
+            result.days_to_drawdown_lock = day
+        eod_profit = balance - params.starting_balance
+        if eod_profit > peak_eod_profit:
+            peak_eod_profit = eod_profit
+        if above_trail:
+            lucid_dll = peak_eod_profit * lucid_pct
+        else:
+            lucid_dll = dll_fixed
+        if day_pnl < -lucid_dll:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        num_payouts = len(result.payouts)
+        if num_payouts >= close_after:
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        days_since_payout = day - last_payout_day
+        if balance <= buffer or days_since_payout < days_to_payout:
+            continue
+        available = balance - buffer
+        if available < min_pay:
+            continue
+        if days_with_min_profit < min_days_profit:
+            continue
+        if total_profit > 0 and consistency_pct < 1.0:
+            max_allowed = total_profit * consistency_pct
+            if best_day_profit > max_allowed:
+                result.consistency_blocks.append({"start_day": day, "end_day": day, "days_blocked": days_to_payout})
+                continue
+        max_for_this = tiers[num_payouts] if num_payouts < len(tiers) else available
+        payout_amount = min(available, max_for_this)
+        if payout_amount < min_pay:
+            continue
+        balance -= payout_amount
+        total_withdrawn = sum(p["amount"] for p in result.payouts) + payout_amount
+        result.payouts.append({
+            "payout_number": num_payouts + 1,
+            "day": day,
+            "amount": payout_amount,
+            "cumulative_withdrawn": total_withdrawn,
+            "balance_after": balance,
+        })
+        last_payout_day = day
+        total_profit = 0.0
+        best_day_profit = 0.0
+        days_with_min_profit = 0
+    result.days_simulated = max_days
+    result.final_balance = balance
+    return result
+
+
+def simulate_master_account_lucidblack(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
+    """
+    LucidBlack funded: EOD MLL $2000 lock at 52100/50100; no DLL; no buffer.
+    Eligibility = profit_since_last_payout >= profit_goal_per_cycle ($3000).
+    Standard max $1500, min $500. Bonus (payouts 2-4): if cycle profit >= $5000, max $3000.
+    Close after 4th payout.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        return result
+    mll = params.max_loss_limit or 2000.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    profit_goal = params.profit_goal_per_cycle or 3000.0
+    bonus_goal = params.bonus_profit_goal or 5000.0
+    bonus_from = params.bonus_payout_from_payout or 2
+    bonus_through = params.bonus_payout_through_payout or 4
+    max_standard = params.max_standard_payout or 1500.0
+    max_with_bonus = params.max_payout_with_bonus or 3000.0
+    min_pay = params.min_payout or 500.0
+    consistency_pct = params.consistency_rule_pct or 0.40
+    close_after = params.close_after_payout_number or 4
+    max_days = params.max_simulation_days or params.master_account_sim_length_days
+    peak_eod_balance = balance
+    mll_floor = balance - mll
+    above_trail = False
+    total_profit = 0.0
+    best_day_profit = 0.0
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        balance_start = balance
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+            result.drawdown_locked = True
+            result.days_to_drawdown_lock = day
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        num_payouts = len(result.payouts)
+        if num_payouts >= close_after:
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if total_profit < profit_goal:
+            continue
+        if total_profit > 0 and consistency_pct < 1.0:
+            max_allowed = total_profit * consistency_pct
+            if best_day_profit > max_allowed:
+                result.consistency_blocks.append({"start_day": day, "end_day": day, "days_blocked": 0})
+                continue
+        can_bonus = bonus_from <= (num_payouts + 1) <= bonus_through and total_profit >= bonus_goal
+        max_for_this = max_with_bonus if can_bonus else max_standard
+        payout_amount = min(total_profit, max_for_this)
+        if payout_amount < min_pay:
+            continue
+        balance -= payout_amount
+        total_withdrawn = sum(p["amount"] for p in result.payouts) + payout_amount
+        result.payouts.append({
+            "payout_number": num_payouts + 1,
+            "day": day,
+            "amount": payout_amount,
+            "cumulative_withdrawn": total_withdrawn,
+            "balance_after": balance,
+        })
+        total_profit = 0.0
+        best_day_profit = 0.0
+    result.days_simulated = max_days
+    result.final_balance = balance
+    return result
+
+
+def simulate_master_account_lucidflex(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
+    """
+    LucidFlex funded: EOD MLL $2000 lock at 52100/50100; no DLL; no buffer.
+    Eligibility: 5 days with >= $150 profit in cycle, positive cycle profit.
+    Payout = min(50% of cycle profit, $2000), min $500. Close after 6 payouts.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        return result
+    mll = params.max_loss_limit or 2000.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    min_days_profit = params.min_profit_days or 5
+    min_profit_per_day = params.min_profit_per_day or 150.0
+    min_pay = params.min_payout or 500.0
+    pct_of_profit = params.max_payout_pct_of_profit if params.max_payout_pct_of_profit is not None else 0.50
+    max_dollar = params.max_payout_dollar if params.max_payout_dollar is not None else 2000.0
+    close_after = params.close_after_payout_number or 6
+    max_days = params.max_simulation_days or params.master_account_sim_length_days
+    peak_eod_balance = balance
+    mll_floor = balance - mll
+    above_trail = False
+    total_profit = 0.0
+    last_payout_day = 0
+    days_with_min_profit = 0
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl >= min_profit_per_day:
+            days_with_min_profit += 1
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+            result.drawdown_locked = True
+            result.days_to_drawdown_lock = day
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        num_payouts = len(result.payouts)
+        if num_payouts >= close_after:
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if total_profit <= 0 or days_with_min_profit < min_days_profit:
+            continue
+        payout_amount = min(total_profit * pct_of_profit, max_dollar)
+        if payout_amount < min_pay:
+            continue
+        balance -= payout_amount
+        total_withdrawn = sum(p["amount"] for p in result.payouts) + payout_amount
+        result.payouts.append({
+            "payout_number": num_payouts + 1,
+            "day": day,
+            "amount": payout_amount,
+            "cumulative_withdrawn": total_withdrawn,
+            "balance_after": balance,
+        })
+        last_payout_day = day
+        total_profit = 0.0
+        days_with_min_profit = 0
+    result.days_simulated = max_days
+    result.final_balance = balance
+    return result
+
+
+def simulate_master_account_tradeify_flex(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
+    """
+    Tradeify Select Flex funded: EOD MLL $2k, lock at 50,100 when balance > 52,100. No DLL.
+    5 winning days (>= $150/day), 2nd+ need positive cycle profit. Payout = min(50% of total profit, $3k), no min.
+    Close after 5 payouts.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        return result
+    mll = params.max_loss_limit or 2000.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    min_days_profit = params.min_profit_days or 5
+    min_profit_per_day = params.min_profit_per_day or 150.0
+    pct_of_total = params.max_payout_pct_of_profit if params.max_payout_pct_of_profit is not None else 0.50
+    max_dollar = params.max_payout_dollar if params.max_payout_dollar is not None else 3000.0
+    close_after = params.close_after_payout_number or 5
+    max_days = params.max_simulation_days or params.master_account_sim_length_days
+    peak_eod_balance = balance
+    mll_floor = balance - mll
+    above_trail = False
+    total_profit = 0.0
+    days_with_min_profit = 0
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl >= min_profit_per_day:
+            days_with_min_profit += 1
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+            result.drawdown_locked = True
+            result.days_to_drawdown_lock = day
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        num_payouts = len(result.payouts)
+        if num_payouts >= close_after:
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if days_with_min_profit < min_days_profit:
+            continue
+        if num_payouts >= 1 and total_profit <= 0:
+            continue
+        total_profit_since_start = balance - params.starting_balance
+        payout_amount = min(total_profit_since_start * pct_of_total, max_dollar)
+        if payout_amount <= 0:
+            continue
+        balance -= payout_amount
+        total_withdrawn = sum(p["amount"] for p in result.payouts) + payout_amount
+        result.payouts.append({
+            "payout_number": num_payouts + 1,
+            "day": day,
+            "amount": payout_amount,
+            "cumulative_withdrawn": total_withdrawn,
+            "balance_after": balance,
+        })
+        total_profit = 0.0
+        days_with_min_profit = 0
+    result.days_simulated = max_days
+    result.final_balance = balance
+    return result
+
+
+def simulate_master_account_tradeify_daily(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
+    """
+    Tradeify Select Daily funded: Buffer 52,100, EOD MLL $2k lock at 50,100 when > 52,100. DLL $1,000.
+    Payout = min(2 × cycle profit, $1,000), min $250; trader receives 90%. Close after 5 payouts.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        return result
+    mll = params.max_loss_limit or 2000.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    dll = params.daily_loss_limit or 1000.0
+    buffer_balance = params.payout_threshold or 52100.0
+    min_pay = params.min_payout or 250.0
+    multiplier = params.payout_multiplier_of_cycle if params.payout_multiplier_of_cycle is not None else 2.0
+    max_dollar = params.max_payout_dollar if params.max_payout_dollar is not None else 1000.0
+    trader_pct = params.trader_payout_pct if params.trader_payout_pct is not None else 0.90
+    close_after = params.close_after_payout_number or 5
+    max_days = params.max_simulation_days or params.master_account_sim_length_days
+    peak_eod_balance = balance
+    mll_floor = balance - mll
+    above_trail = False
+    total_profit = 0.0
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl < -dll:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+            result.drawdown_locked = True
+            result.days_to_drawdown_lock = day
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        num_payouts = len(result.payouts)
+        if num_payouts >= close_after:
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if balance <= buffer_balance or total_profit <= 0:
+            continue
+        requested = min(total_profit * multiplier, max_dollar)
+        if requested < min_pay:
+            continue
+        available_above_buffer = balance - buffer_balance
+        payout_requested = min(requested, available_above_buffer)
+        if payout_requested < min_pay:
+            continue
+        payout_to_trader = payout_requested * trader_pct
+        balance -= payout_requested
+        total_withdrawn = sum(p["amount"] for p in result.payouts) + payout_to_trader
+        result.payouts.append({
+            "payout_number": num_payouts + 1,
+            "day": day,
+            "amount": payout_to_trader,
+            "cumulative_withdrawn": total_withdrawn,
+            "balance_after": balance,
+        })
+        total_profit = 0.0
+    result.days_simulated = max_days
+    result.final_balance = balance
+    return result
+
+
+def simulate_master_account_tradeify_growth(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
+    """
+    Tradeify Growth funded: Buffer $53,000 (payout threshold); lock at $52,100 -> floor $50,100.
+    Soft DLL $1,250 (cap day loss). 5 winning days (>= $150/day), 35% consistency. Min $500, tiers [1500,2000,2500,3000,3000...]. Close after 5.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        return result
+    mll = params.max_loss_limit or 2000.0
+    dll_cap = params.daily_loss_limit or 1250.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    buffer_balance = params.payout_threshold or 53000.0
+    min_pay = params.min_payout or 500.0
+    tiers = params.max_payout_tiers or [1500.0, 2000.0, 2500.0, 3000.0, 3000.0]
+    consistency_pct = params.consistency_rule_pct if params.consistency_rule_pct is not None else 0.35
+    min_days_profit = params.min_profit_days or 5
+    min_profit_per_day = params.min_profit_per_day or 150.0
+    close_after = params.close_after_payout_number or 5
+    max_days = params.max_simulation_days or params.master_account_sim_length_days
+    peak_eod_balance = balance
+    mll_floor = balance - mll
+    above_trail = False
+    total_profit = 0.0
+    best_day_profit = 0.0
+    days_with_min_profit = 0
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        day_pnl = random.choice(daily_pnl_list)
+        day_pnl_effective = max(day_pnl, -dll_cap)
+        balance += day_pnl_effective
+        total_profit += day_pnl_effective
+        result.balance_history.append(balance)
+        if day_pnl_effective > best_day_profit:
+            best_day_profit = day_pnl_effective
+        if day_pnl_effective >= min_profit_per_day:
+            days_with_min_profit += 1
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+            result.drawdown_locked = True
+            result.days_to_drawdown_lock = day
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        num_payouts = len(result.payouts)
+        if num_payouts >= close_after:
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if balance <= buffer_balance:
+            continue
+        if days_with_min_profit < min_days_profit:
+            continue
+        available = balance - buffer_balance
+        if available < min_pay:
+            continue
+        if total_profit > 0 and consistency_pct < 1.0:
+            max_allowed = total_profit * consistency_pct
+            if best_day_profit > max_allowed:
+                result.consistency_blocks.append({"start_day": day, "end_day": day, "days_blocked": 0})
+                continue
+        max_for_this = tiers[num_payouts] if num_payouts < len(tiers) else (tiers[-1] if tiers else available)
+        payout_amount = min(available, max_for_this)
+        if payout_amount < min_pay:
+            continue
+        balance -= payout_amount
+        total_withdrawn = sum(p["amount"] for p in result.payouts) + payout_amount
+        result.payouts.append({
+            "payout_number": num_payouts + 1,
+            "day": day,
+            "amount": payout_amount,
+            "cumulative_withdrawn": total_withdrawn,
+            "balance_after": balance,
+        })
+        total_profit = 0.0
+        best_day_profit = 0.0
+        days_with_min_profit = 0
+    result.days_simulated = max_days
+    result.final_balance = balance
+    return result
+
+
 def run_monte_carlo(
     trades: List,
     params: PropFirmParams
@@ -326,8 +1277,10 @@ def run_monte_carlo_from_daily_pnl_fast(
 ) -> Optional[SimulationResults]:
     """
     Fast Numba path for optimizer (metrics only, no curves).
-    Returns SimulationResults-like object or None if Numba unavailable.
+    Returns SimulationResults-like object or None if Numba unavailable or template is LucidPro (use full path).
     """
+    if _is_lucidpro(params) or _is_lucidblack(params) or _is_lucidflex(params) or _is_tradeify_flex(params) or _is_tradeify_daily(params) or _is_tradeify_growth(params):
+        return None
     try:
         from monte_carlo_numba import run_monte_carlo_fast
         fast = run_monte_carlo_fast(

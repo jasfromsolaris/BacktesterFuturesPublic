@@ -583,14 +583,19 @@
             <h3 class="text-sm font-semibold text-slate-300 mb-2">Account Template</h3>
             <div class="mb-5 p-3 rounded-lg bg-slate-800 border-2 border-slate-600">
               <div class="flex items-center gap-2 mb-2">
-                <img src="/static/bulenox-logo.png" alt="Bulenox" class="h-9 w-auto object-contain" />
                 <span class="text-xs font-medium text-slate-300">Preset</span>
               </div>
               <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-600 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none font-medium">
                 <option value="bulenox50k" selected>Bulenox 50K</option>
+                <option value="lucidpro50k">LucidPro 50K</option>
+                <option value="lucidblack50k">LucidBlack 50K</option>
+                <option value="lucidflex50k">LucidFlex 50K</option>
+                <option value="tradeifyselect50kflex">Tradeify Select 50K Flex</option>
+                <option value="tradeifyselect50kdaily">Tradeify Select 50K Daily</option>
+                <option value="tradeifygrowth50k">Tradeify Growth 50K</option>
                 <option value="custom">Custom</option>
               </select>
-              <p class="text-[10px] text-slate-500 mt-1.5">Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target.</p>
+              <p class="text-[10px] text-slate-500 mt-1.5" id="prop-template-desc">Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target.</p>
             </div>
 
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Trade Data Sources</h3>
@@ -2261,7 +2266,7 @@
     // Prop Firm Simulation
     // ═══════════════════════════════════════════
 
-    // Funded account presets (Bulenox 50K = default; trailing drawdown is intraday)
+    // Funded account presets (Bulenox 50K, LucidPro 50K)
     const FUNDED_ACCOUNT_TEMPLATES = {
       bulenox50k: {
         num_simulations: 10000,
@@ -2278,10 +2283,112 @@
         consistency_rule_pct: 40,
         max_simulation_days: null,
       },
+      lucidpro50k: {
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 112,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        payout_threshold: 52100,
+        min_payout: 500,
+        max_payout_first_3: 1500,
+        consistency_rule_pct: 40,
+        max_simulation_days: null,
+      },
+      lucidblack50k: {
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 126,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        payout_threshold: 52100,
+        min_payout: 500,
+        max_payout_first_3: 1500,
+        consistency_rule_pct: 40,
+        max_simulation_days: null,
+      },
+      lucidflex50k: {
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 91,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        payout_threshold: 52100,
+        min_payout: 500,
+        max_payout_first_3: 2000,
+        consistency_rule_pct: 100,
+        max_simulation_days: null,
+      },
+      tradeifyselect50kflex: {
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 111,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 2500,
+        payout_threshold: 52100,
+        min_payout: 0,
+        max_payout_first_3: 3000,
+        consistency_rule_pct: 100,
+        max_simulation_days: null,
+      },
+      tradeifyselect50kdaily: {
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 111,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 2500,
+        payout_threshold: 52100,
+        min_payout: 250,
+        max_payout_first_3: 1000,
+        consistency_rule_pct: 100,
+        max_simulation_days: null,
+      },
+      tradeifygrowth50k: {
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 97,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        payout_threshold: 53000,
+        min_payout: 500,
+        max_payout_first_3: 1500,
+        consistency_rule_pct: 35,
+        max_simulation_days: null,
+      },
       custom: {},
+    };
+    const PROP_TEMPLATE_DESCRIPTIONS = {
+      bulenox50k: 'Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target.',
+      lucidpro50k: 'LucidPro 50K: $112 one-time, no activation fee. $50k start, EOD MLL $2k, DLL $1.2k, LucidScale 60% above trail. $3k profit target (eval). Consistency 40%, 5×$100 days, 5 days to payout.',
+      lucidblack50k: 'LucidBlack 50K: $126 one-time, no activation fee. EOD MLL $2k, lock at $52.1k/$50.1k. No DLL. Eval: $3k target, 60% consistency. Funded: $3k profit goal/cycle, 40% consistency. Standard max $1.5k; bonus $5k goal (payouts 2–4) max $3k. Close after 4th payout.',
+      lucidflex50k: 'LucidFlex 50K: $91 one-time, no activation fee. Eval: $3k target, EOD MLL $2k, no DLL, 50% consistency. Funded: 50% of profit up to $2k (min $500), 5 days × $150; close after 6 payouts.',
+      tradeifyselect50kflex: 'Tradeify Select 50K Flex: $111 one-time, no activation fee. Eval: $2.5k target, EOD $2k MLL (no lock), 40% consistency. Funded: 5 winning days (≥$150/day), 50% of total profit up to $3k; close after 5 payouts.',
+      tradeifyselect50kdaily: 'Tradeify Select 50K Daily: $111 one-time, no activation fee. Eval: $2.5k target, EOD $2k MLL (no lock), 40% consistency. Funded: buffer $52,100, 2× cycle profit cap $1k (min $250), 90% to trader, DLL $1k; close after 5 payouts.',
+      tradeifygrowth50k: 'Tradeify Growth 50K: $97 one-time, no activation fee. Eval: $3k target, EOD $2k MLL (no lock), soft DLL $1,250, no consistency. Funded: buffer $53k, lock $52.1k→$50.1k, 5 winning days (≥$150), 35% consistency, tiers $1.5k/$2k/$2.5k/$3k; close after 5.',
+      custom: '',
     };
     function applyFundedTemplate(templateId) {
       const t = FUNDED_ACCOUNT_TEMPLATES[templateId];
+      const descEl = document.getElementById('prop-template-desc');
+      if (descEl) descEl.textContent = PROP_TEMPLATE_DESCRIPTIONS[templateId] || '';
       if (!t || templateId === 'custom' || !t.starting_balance) return;
       const set = (id, val) => {
         const el = document.getElementById(id);
@@ -2305,7 +2412,8 @@
     function readPropParams() {
       const maxSimDays = document.getElementById('prop-max-sim-days').value;
       const sb = parseLocaleNum(document.getElementById('prop-starting-balance').value, false) || 50000;
-      return {
+      const templateId = document.getElementById('prop-template-select')?.value || 'bulenox50k';
+      const params = {
         num_simulations: parseLocaleNum(document.getElementById('prop-num-sims').value, true) || 10000,
         max_qualification_days: parseLocaleNum(document.getElementById('prop-max-qual-days').value, true) || 30,
         master_account_sim_length_days: parseLocaleNum(document.getElementById('prop-master-days').value, true) || 365,
@@ -2321,6 +2429,99 @@
         consistency_rule_pct: (parseLocaleNum(document.getElementById('prop-consistency-pct').value, false) || 40) / 100,
         max_simulation_days: maxSimDays ? parseLocaleNum(maxSimDays, true) : null,
       };
+      if (templateId === 'lucidpro50k') {
+        params.template_id = 'lucidpro50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = 2000;
+        params.daily_loss_limit = 1200;
+        params.initial_trail_balance = 52100;
+        params.lucid_scale_dll_pct = 0.6;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 100;
+        params.days_to_payout = 5;
+        params.max_payout_tiers = [1500, 1500, 2000, 2000, 2500, 2500];
+        params.close_after_payout_number = 6;
+      }
+      if (templateId === 'lucidblack50k') {
+        params.template_id = 'lucidblack50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.close_after_payout_number = 4;
+        params.profit_goal_per_cycle = 3000;
+        params.bonus_profit_goal = 5000;
+        params.bonus_payout_from_payout = 2;
+        params.bonus_payout_through_payout = 4;
+        params.max_standard_payout = 1500;
+        params.max_payout_with_bonus = 3000;
+        params.use_profit_goal_instead_of_buffer = true;
+        params.eval_consistency_rule_pct = 0.6;
+      }
+      if (templateId === 'lucidflex50k') {
+        params.template_id = 'lucidflex50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.eval_consistency_rule_pct = 0.5;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 150;
+        params.min_payout = 500;
+        params.max_payout_pct_of_profit = 0.5;
+        params.max_payout_dollar = 2000;
+        params.close_after_payout_number = 6;
+        params.consistency_rule_pct = 1.0;
+      }
+      if (templateId === 'tradeifyselect50kflex') {
+        params.template_id = 'tradeifyselect50kflex';
+        params.drawdown_type = 'eod';
+        params.profit_target = 2500;
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.eval_consistency_rule_pct = 0.40;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 150;
+        params.max_payout_pct_of_profit = 0.5;
+        params.max_payout_dollar = 3000;
+        params.close_after_payout_number = 5;
+        params.consistency_rule_pct = 1.0;
+      }
+      if (templateId === 'tradeifyselect50kdaily') {
+        params.template_id = 'tradeifyselect50kdaily';
+        params.drawdown_type = 'eod';
+        params.profit_target = 2500;
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.payout_threshold = 52100;
+        params.daily_loss_limit = 1000;
+        params.eval_consistency_rule_pct = 0.40;
+        params.min_payout = 250;
+        params.payout_multiplier_of_cycle = 2.0;
+        params.max_payout_dollar = 1000;
+        params.trader_payout_pct = 0.90;
+        params.close_after_payout_number = 5;
+        params.consistency_rule_pct = 1.0;
+      }
+      if (templateId === 'tradeifygrowth50k') {
+        params.template_id = 'tradeifygrowth50k';
+        params.drawdown_type = 'eod';
+        params.profit_target = 3000;
+        params.max_loss_limit = 2000;
+        params.daily_loss_limit = 1250;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.payout_threshold = 53000;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 150;
+        params.consistency_rule_pct = 0.35;
+        params.min_payout = 500;
+        params.max_payout_tiers = [1500, 2000, 2500, 3000, 3000];
+        params.close_after_payout_number = 5;
+      }
+      return params;
     }
 
     async function getTradesFromSource(sourceValue) {

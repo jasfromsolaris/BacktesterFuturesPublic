@@ -176,14 +176,19 @@
             <h3 class="text-sm font-semibold text-slate-300 mb-2">Account Template</h3>
             <div class="mb-5 p-3 rounded-lg bg-slate-800 border-2 border-slate-600">
               <div class="flex items-center gap-2 mb-2">
-                <img src="/static/bulenox-logo.png" alt="Bulenox" class="h-9 w-auto object-contain" />
                 <span class="text-xs font-medium text-slate-300">Preset</span>
               </div>
               <select id="prop-template-select" class="w-full bg-slate-800 border border-slate-600 px-2.5 py-1.5 text-sm text-slate-200 focus:border-blue-500 focus:outline-none font-medium">
                 <option value="bulenox50k" selected>Bulenox 50K</option>
+                <option value="lucidpro50k">LucidPro 50K</option>
+                <option value="lucidblack50k">LucidBlack 50K</option>
+                <option value="lucidflex50k">LucidFlex 50K</option>
+                <option value="tradeifyselect50kflex">Tradeify Select 50K Flex</option>
+                <option value="tradeifyselect50kdaily">Tradeify Select 50K Daily</option>
+                <option value="tradeifygrowth50k">Tradeify Growth 50K</option>
                 <option value="custom">Custom</option>
               </select>
-              <p class="text-[10px] text-slate-500 mt-1.5">Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target. Trailing resets each day from day high.</p>
+              <p class="text-[10px] text-slate-500 mt-1.5" id="prop-template-desc">Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target. Trailing resets each day from day high.</p>
             </div>
 
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Trade Data Sources</h3>
@@ -210,70 +215,361 @@
 
             <h3 class="text-sm font-semibold text-slate-300 mb-4">Simulation Parameters</h3>
             
-            <div class="space-y-4">
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Number of Simulations</label>
-                <input type="number" id="prop-num-sims" value="10000" min="100" step="1000" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+            <div class="space-y-4" id="prop-params-container">
+              <!-- Common to all presets -->
+              <div class="prop-param-common">
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Number of Simulations</label>
+                  <input type="number" id="prop-num-sims" value="10000" min="100" step="1000" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Qualification Days</label>
+                  <input type="number" id="prop-max-qual-days" value="30" min="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Master Account Sim Length (days)</label>
+                  <input type="number" id="prop-master-days" value="365" min="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Eval Cost ($)</label>
+                  <input type="number" id="prop-eval-cost" value="40" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Pass Fee ($)</label>
+                  <input type="number" id="prop-pass-fee" value="150" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Starting Balance ($)</label>
+                  <input type="number" id="prop-starting-balance" value="50000" step="1000" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Profit Target — Eval ($)</label>
+                  <input type="number" id="prop-profit-target" value="3000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Max Qualification Days</label>
-                <input type="number" id="prop-max-qual-days" value="30" min="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+
+              <!-- Bulenox: intraday trailing, buffer, consistency -->
+              <div class="prop-param-bulenox space-y-4" id="prop-section-bulenox">
+                <p class="text-[10px] text-slate-500 uppercase tracking-wider font-medium mt-2">Bulenox — Intraday trailing</p>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Trailing Drawdown ($)</label>
+                  <input type="number" id="prop-trailing-dd" value="2500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Payout Threshold / Buffer ($)</label>
+                  <input type="number" id="prop-payout-threshold" value="52600" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
+                  <input type="number" id="prop-min-payout" value="1000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Payout — First 3 ($)</label>
+                  <input type="number" id="prop-max-payout" value="1500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Consistency — Funded (%)</label>
+                  <input type="number" id="prop-consistency-pct" value="40" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                  <input type="number" id="prop-max-sim-days" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Master Account Sim Length (days)</label>
-                <input type="number" id="prop-master-days" value="365" min="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+
+              <!-- LucidPro: EOD MLL, DLL, LucidScale, min profit days, days to payout -->
+              <div class="prop-param-lucidpro space-y-4 hidden" id="prop-section-lucidpro">
+                <p class="text-[10px] text-slate-500 uppercase tracking-wider font-medium mt-2">LucidPro — EOD MLL, DLL, LucidScale</p>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Loss Limit — EOD ($)</label>
+                  <input type="number" id="prop-max-loss-limit" value="2000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Daily Loss Limit ($)</label>
+                  <input type="number" id="prop-daily-loss-limit" value="1200" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Initial Trail Balance ($)</label>
+                  <input type="number" id="prop-initial-trail-balance" value="52100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Locked MLL Balance ($)</label>
+                  <input type="number" id="prop-locked-trailing-stop" value="50100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">LucidScale DLL (%)</label>
+                  <input type="number" id="prop-lucid-scale-dll-pct" value="60" step="5" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit Days per cycle</label>
+                  <input type="number" id="prop-min-profit-days" value="5" min="0" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit per Day ($)</label>
+                  <input type="number" id="prop-min-profit-per-day" value="100" step="50" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Days to Payout (min between)</label>
+                  <input type="number" id="prop-days-to-payout" value="5" min="0" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Payout Threshold / Buffer ($)</label>
+                  <input type="number" id="prop-payout-threshold-lp" value="52100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
+                  <input type="number" id="prop-min-payout-lp" value="500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Consistency — Funded (%)</label>
+                  <input type="number" id="prop-consistency-pct-lp" value="40" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                  <input type="number" id="prop-max-sim-days-lp" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Eval Cost ($)</label>
-                <input type="number" id="prop-eval-cost" value="40" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+
+              <!-- LucidBlack: EOD MLL, profit goal per cycle, bonus, eval consistency -->
+              <div class="prop-param-lucidblack space-y-4 hidden" id="prop-section-lucidblack">
+                <p class="text-[10px] text-slate-500 uppercase tracking-wider font-medium mt-2">LucidBlack — EOD MLL, profit goal, bonus</p>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Loss Limit — EOD ($)</label>
+                  <input type="number" id="prop-max-loss-limit-lb" value="2000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Initial Trail Balance ($)</label>
+                  <input type="number" id="prop-initial-trail-balance-lb" value="52100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Locked MLL Balance ($)</label>
+                  <input type="number" id="prop-locked-trailing-stop-lb" value="50100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Profit Goal per Cycle ($)</label>
+                  <input type="number" id="prop-profit-goal-per-cycle" value="3000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Bonus Profit Goal ($)</label>
+                  <input type="number" id="prop-bonus-profit-goal" value="5000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Standard Payout ($)</label>
+                  <input type="number" id="prop-max-standard-payout" value="1500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Payout with Bonus ($)</label>
+                  <input type="number" id="prop-max-payout-with-bonus" value="3000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Eval Consistency (%)</label>
+                  <input type="number" id="prop-eval-consistency-pct" value="60" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Consistency — Funded (%)</label>
+                  <input type="number" id="prop-consistency-pct-lb" value="40" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
+                  <input type="number" id="prop-min-payout-lb" value="500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                  <input type="number" id="prop-max-sim-days-lb" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Pass Fee ($)</label>
-                <input type="number" id="prop-pass-fee" value="150" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+
+              <!-- LucidFlex: EOD MLL, 50% of profit up to $2k, 5 days × $150, no consistency -->
+              <div class="prop-param-lucidflex space-y-4 hidden" id="prop-section-lucidflex">
+                <p class="text-[10px] text-slate-500 uppercase tracking-wider font-medium mt-2">LucidFlex — 50% of profit up to $2k, no buffer</p>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Loss Limit — EOD ($)</label>
+                  <input type="number" id="prop-max-loss-limit-lf" value="2000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Initial Trail Balance ($)</label>
+                  <input type="number" id="prop-initial-trail-balance-lf" value="52100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Locked MLL Balance ($)</label>
+                  <input type="number" id="prop-locked-trailing-stop-lf" value="50100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Eval Consistency (%)</label>
+                  <input type="number" id="prop-eval-consistency-pct-lf" value="50" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit Days (per payout cycle)</label>
+                  <input type="number" id="prop-min-profit-days-lf" value="5" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit per Day ($)</label>
+                  <input type="number" id="prop-min-profit-per-day-lf" value="150" step="50" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
+                  <input type="number" id="prop-min-payout-lf" value="500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Payout — % of Profit</label>
+                  <input type="number" id="prop-max-payout-pct-lf" value="50" step="5" min="1" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Payout — Dollar Cap ($)</label>
+                  <input type="number" id="prop-max-payout-dollar-lf" value="2000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Close After Payout #</label>
+                  <input type="number" id="prop-close-after-payout-lf" value="6" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                  <input type="number" id="prop-max-sim-days-lf" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Starting Balance ($)</label>
-                <input type="number" id="prop-starting-balance" value="50000" step="1000" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+
+              <!-- Tradeify Select Flex: 5 winning days, 50% total profit cap $3k, close after 5 -->
+              <div class="prop-param-tradeify space-y-4 hidden" id="prop-section-tradeify-flex">
+                <p class="text-[10px] text-slate-500 uppercase tracking-wider font-medium mt-2">Tradeify Select Flex — 5 winning days, 50% of total profit (cap $3k)</p>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Loss Limit — EOD ($)</label>
+                  <input type="number" id="prop-max-loss-limit-tf" value="2000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Initial Trail Balance ($)</label>
+                  <input type="number" id="prop-initial-trail-balance-tf" value="52100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Locked MLL Balance ($)</label>
+                  <input type="number" id="prop-locked-trailing-stop-tf" value="50100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit Days (winning days)</label>
+                  <input type="number" id="prop-min-profit-days-tf" value="5" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit per Day — Winning Day ($)</label>
+                  <input type="number" id="prop-min-profit-per-day-tf" value="150" step="50" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Payout — % of Total Profit</label>
+                  <input type="number" id="prop-max-payout-pct-tf" value="50" step="5" min="1" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Payout — Dollar Cap ($)</label>
+                  <input type="number" id="prop-max-payout-dollar-tf" value="3000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Close After Payout #</label>
+                  <input type="number" id="prop-close-after-payout-tf" value="5" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                  <input type="number" id="prop-max-sim-days-tf" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Trailing Drawdown ($)</label>
-                <input type="number" id="prop-trailing-dd" value="2500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+
+              <!-- Tradeify Select Daily: buffer 52,100, 2× cycle cap $1k, 90% to trader, DLL $1k -->
+              <div class="prop-param-tradeify space-y-4 hidden" id="prop-section-tradeify-daily">
+                <p class="text-[10px] text-slate-500 uppercase tracking-wider font-medium mt-2">Tradeify Select Daily — buffer, 2× cycle cap $1k, 90% to trader</p>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Loss Limit — EOD ($)</label>
+                  <input type="number" id="prop-max-loss-limit-td" value="2000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Initial Trail / Buffer ($)</label>
+                  <input type="number" id="prop-initial-trail-balance-td" value="52100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Locked MLL Balance ($)</label>
+                  <input type="number" id="prop-locked-trailing-stop-td" value="50100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Daily Loss Limit ($)</label>
+                  <input type="number" id="prop-daily-loss-limit-td" value="1000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
+                  <input type="number" id="prop-min-payout-td" value="250" step="50" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Payout — Multiplier of Cycle Profit</label>
+                  <input type="number" id="prop-payout-multiplier-td" value="2" step="0.5" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Payout — Dollar Cap ($)</label>
+                  <input type="number" id="prop-max-payout-dollar-td" value="1000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Trader Payout % (e.g. 90)</label>
+                  <input type="number" id="prop-trader-payout-pct-td" value="90" step="5" min="1" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Close After Payout #</label>
+                  <input type="number" id="prop-close-after-payout-td" value="5" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                  <input type="number" id="prop-max-sim-days-td" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Profit Target ($)</label>
-                <input type="number" id="prop-profit-target" value="3000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+
+              <!-- Tradeify Growth: buffer 53k, lock 52.1k->50.1k, soft DLL 1250, 5 winning days, 35% consistency, tiers -->
+              <div class="prop-param-tradeify space-y-4 hidden" id="prop-section-tradeify-growth">
+                <p class="text-[10px] text-slate-500 uppercase tracking-wider font-medium mt-2">Tradeify Growth — Buffer $53k, lock $52.1k→$50.1k, soft DLL $1,250, 5 winning days</p>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Loss Limit — EOD ($)</label>
+                  <input type="number" id="prop-max-loss-limit-tg" value="2000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Daily Loss Limit — Soft Cap ($)</label>
+                  <input type="number" id="prop-daily-loss-limit-tg" value="1250" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Lock Level — Initial Trail ($)</label>
+                  <input type="number" id="prop-initial-trail-balance-tg" value="52100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Locked MLL Balance ($)</label>
+                  <input type="number" id="prop-locked-trailing-stop-tg" value="50100" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Buffer — Balance to Request Payout ($)</label>
+                  <input type="number" id="prop-payout-threshold-tg" value="53000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit Days (winning days)</label>
+                  <input type="number" id="prop-min-profit-days-tg" value="5" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Profit per Day — Winning Day ($)</label>
+                  <input type="number" id="prop-min-profit-per-day-tg" value="150" step="50" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Consistency — Funded (%)</label>
+                  <input type="number" id="prop-consistency-pct-tg" value="35" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
+                  <input type="number" id="prop-min-payout-tg" value="500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Close After Payout #</label>
+                  <input type="number" id="prop-close-after-payout-tg" value="5" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
+                  <input type="number" id="prop-max-sim-days-tg" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+                </div>
               </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Payout Threshold ($)</label>
-                <input type="number" id="prop-payout-threshold" value="52600" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
-              </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Min Payout ($)</label>
-                <input type="number" id="prop-min-payout" value="1000" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
-              </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Max Payout (First 3) ($)</label>
-                <input type="number" id="prop-max-payout" value="1500" step="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
-              </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Consistency Rule (%)</label>
-                <input type="number" id="prop-consistency-pct" value="40" step="1" min="0" max="100" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
-              </div>
-              
-              <div>
-                <label class="block text-xs text-slate-500 mb-1">Max Simulation Days (filter)</label>
-                <input type="number" id="prop-max-sim-days" value="" placeholder="No limit" step="1" class="w-full bg-slate-800 border border-slate-700  px-2.5 py-1.5 text-sm focus:border-blue-500 focus:outline-none">
+            </div>
+
+            <!-- Compare with other account types -->
+            <div class="mt-4 pt-4 border-t border-slate-800">
+              <p class="text-xs font-medium text-slate-400 mb-2">Compare with (same trade data)</p>
+              <p class="text-[10px] text-slate-500 mb-2">Run simulation for selected types and see stats side-by-side.</p>
+              <div id="prop-compare-checkboxes" class="space-y-1.5 max-h-40 overflow-y-auto">
+                <!-- Populated by JS: one checkbox per preset (excluding custom) -->
               </div>
             </div>
             
@@ -525,6 +821,14 @@
       const n = isInt ? parseInt(s, 10) : parseFloat(s);
       return Number.isNaN(n) ? (isInt ? 0 : 0) : n;
     }
+    function getVal(id, def, isInt) {
+      const el = document.getElementById(id);
+      const val = el ? String(el.value || '').trim() : '';
+      if (val === '') return def;
+      const s = val.replace(',', '.');
+      const n = isInt ? parseInt(s, 10) : parseFloat(s);
+      return Number.isNaN(n) ? def : n;
+    }
     // ── Funded Account Templates (presets for prop sim) ──
     const FUNDED_ACCOUNT_TEMPLATES = {
       bulenox50k: {
@@ -543,11 +847,121 @@
         consistency_rule_pct: 40,
         max_simulation_days: null,
       },
+      lucidpro50k: {
+        label: 'LucidPro 50K',
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 112,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        payout_threshold: 52100,
+        min_payout: 500,
+        max_payout_first_3: 1500,
+        consistency_rule_pct: 40,
+        max_simulation_days: null,
+      },
+      lucidblack50k: {
+        label: 'LucidBlack 50K',
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 126,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        payout_threshold: 52100,
+        min_payout: 500,
+        max_payout_first_3: 1500,
+        consistency_rule_pct: 40,
+        max_simulation_days: null,
+      },
+      lucidflex50k: {
+        label: 'LucidFlex 50K',
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 91,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        min_payout: 500,
+        max_simulation_days: null,
+      },
+      tradeifyselect50kflex: {
+        label: 'Tradeify Select 50K Flex',
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 111,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 2500,
+        max_simulation_days: null,
+      },
+      tradeifyselect50kdaily: {
+        label: 'Tradeify Select 50K Daily',
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 111,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 2500,
+        max_simulation_days: null,
+      },
+      tradeifygrowth50k: {
+        label: 'Tradeify Growth 50K',
+        num_simulations: 10000,
+        max_qualification_days: 30,
+        master_account_sim_length_days: 365,
+        eval_cost: 97,
+        pass_fee: 0,
+        starting_balance: 50000,
+        trailing_drawdown: 2000,
+        profit_target: 3000,
+        max_simulation_days: null,
+      },
       custom: { label: 'Custom' },
     };
+    const PROP_TEMPLATE_DESCRIPTIONS = {
+      bulenox50k: 'Bulenox 50K: $50k start, $2.5k intraday trailing DD, $3k profit target. Trailing resets each day from day high.',
+      lucidpro50k: 'LucidPro 50K: $112 one-time, no activation fee. $50k start, EOD MLL $2k, DLL $1.2k, LucidScale 60% above trail. $3k profit target (eval). Consistency 40%, 5×$100 days, 5 days to payout.',
+      lucidblack50k: 'LucidBlack 50K: $126 one-time, no activation fee. EOD MLL $2k, lock at $52.1k/$50.1k. No DLL. Eval: $3k target, 60% consistency. Funded: $3k profit goal/cycle, 40% consistency. Standard max $1.5k; bonus $5k goal (payouts 2–4) max $3k. Close after 4th payout.',
+      lucidflex50k: 'LucidFlex 50K: $91 one-time, no activation fee. Eval: $3k target, EOD MLL $2k, no DLL, 50% consistency. Funded: no consistency; 5 days × $150 min profit per cycle; payout = 50% of profit up to $2k (min $500); close after 6 payouts.',
+      tradeifyselect50kflex: 'Tradeify Select 50K Flex: $111 one-time, no activation fee. Eval: $2.5k target, EOD $2k MLL (no lock), 40% consistency. Funded: 5 winning days (≥$150/day), 50% of total profit up to $3k; close after 5 payouts.',
+      tradeifyselect50kdaily: 'Tradeify Select 50K Daily: $111 one-time, no activation fee. Eval: $2.5k target, EOD $2k MLL (no lock), 40% consistency. Funded: buffer $52,100, 2× cycle profit cap $1k (min $250), 90% to trader, DLL $1k; close after 5 payouts.',
+      tradeifygrowth50k: 'Tradeify Growth 50K: $97 one-time, no activation fee. Eval: $3k target, EOD $2k MLL (no lock), soft DLL $1,250, no consistency. Funded: buffer $53k, lock $52.1k→$50.1k, soft DLL $1,250, 5 winning days (≥$150), 35% consistency, tiers $1.5k/$2k/$2.5k/$3k; close after 5 payouts.',
+      custom: '',
+    };
+    function updateSimParamsVisibility(templateId) {
+      const bulenox = document.getElementById('prop-section-bulenox');
+      const lucidpro = document.getElementById('prop-section-lucidpro');
+      const lucidblack = document.getElementById('prop-section-lucidblack');
+      const lucidflex = document.getElementById('prop-section-lucidflex');
+      const tradeifyFlex = document.getElementById('prop-section-tradeify-flex');
+      const tradeifyDaily = document.getElementById('prop-section-tradeify-daily');
+      const tradeifyGrowth = document.getElementById('prop-section-tradeify-growth');
+      if (bulenox) bulenox.classList.toggle('hidden', ['lucidpro50k','lucidblack50k','lucidflex50k','tradeifyselect50kflex','tradeifyselect50kdaily','tradeifygrowth50k'].includes(templateId));
+      if (lucidpro) lucidpro.classList.toggle('hidden', templateId !== 'lucidpro50k');
+      if (lucidblack) lucidblack.classList.toggle('hidden', templateId !== 'lucidblack50k');
+      if (lucidflex) lucidflex.classList.toggle('hidden', templateId !== 'lucidflex50k');
+      if (tradeifyFlex) tradeifyFlex.classList.toggle('hidden', templateId !== 'tradeifyselect50kflex');
+      if (tradeifyDaily) tradeifyDaily.classList.toggle('hidden', templateId !== 'tradeifyselect50kdaily');
+      if (tradeifyGrowth) tradeifyGrowth.classList.toggle('hidden', templateId !== 'tradeifygrowth50k');
+    }
 
     function applyFundedTemplate(templateId) {
       const t = FUNDED_ACCOUNT_TEMPLATES[templateId];
+      const descEl = document.getElementById('prop-template-desc');
+      if (descEl) descEl.textContent = PROP_TEMPLATE_DESCRIPTIONS[templateId] || '';
+      updateSimParamsVisibility(templateId || 'bulenox50k');
       if (!t || templateId === 'custom') return;
       const set = (id, val) => {
         const el = document.getElementById(id);
@@ -559,35 +973,381 @@
       set('prop-eval-cost', t.eval_cost);
       set('prop-pass-fee', t.pass_fee);
       set('prop-starting-balance', t.starting_balance);
-      set('prop-trailing-dd', t.trailing_drawdown);
       set('prop-profit-target', t.profit_target);
-      set('prop-payout-threshold', t.payout_threshold);
-      set('prop-min-payout', t.min_payout);
-      set('prop-max-payout', t.max_payout_first_3);
-      set('prop-consistency-pct', t.consistency_rule_pct);
-      set('prop-max-sim-days', t.max_simulation_days);
+      if (templateId === 'bulenox50k' || templateId === 'custom') {
+        set('prop-trailing-dd', t.trailing_drawdown);
+        set('prop-payout-threshold', t.payout_threshold);
+        set('prop-min-payout', t.min_payout);
+        set('prop-max-payout', t.max_payout_first_3);
+        set('prop-consistency-pct', t.consistency_rule_pct);
+        set('prop-max-sim-days', t.max_simulation_days);
+      }
+      if (templateId === 'lucidpro50k') {
+        set('prop-max-loss-limit', 2000);
+        set('prop-daily-loss-limit', 1200);
+        set('prop-initial-trail-balance', 52100);
+        set('prop-locked-trailing-stop', 50100);
+        set('prop-lucid-scale-dll-pct', 60);
+        set('prop-min-profit-days', 5);
+        set('prop-min-profit-per-day', 100);
+        set('prop-days-to-payout', 5);
+        set('prop-payout-threshold-lp', t.payout_threshold);
+        set('prop-min-payout-lp', t.min_payout);
+        set('prop-consistency-pct-lp', t.consistency_rule_pct);
+        set('prop-max-sim-days-lp', t.max_simulation_days);
+      }
+      if (templateId === 'lucidblack50k') {
+        set('prop-max-loss-limit-lb', 2000);
+        set('prop-initial-trail-balance-lb', 52100);
+        set('prop-locked-trailing-stop-lb', 50100);
+        set('prop-profit-goal-per-cycle', 3000);
+        set('prop-bonus-profit-goal', 5000);
+        set('prop-max-standard-payout', 1500);
+        set('prop-max-payout-with-bonus', 3000);
+        set('prop-eval-consistency-pct', 60);
+        set('prop-consistency-pct-lb', t.consistency_rule_pct);
+        set('prop-min-payout-lb', t.min_payout);
+        set('prop-max-sim-days-lb', t.max_simulation_days);
+      }
+      if (templateId === 'lucidflex50k') {
+        set('prop-max-loss-limit-lf', 2000);
+        set('prop-initial-trail-balance-lf', 52100);
+        set('prop-locked-trailing-stop-lf', 50100);
+        set('prop-eval-consistency-pct-lf', 50);
+        set('prop-min-profit-days-lf', 5);
+        set('prop-min-profit-per-day-lf', 150);
+        set('prop-min-payout-lf', t.min_payout);
+        set('prop-max-payout-pct-lf', 50);
+        set('prop-max-payout-dollar-lf', 2000);
+        set('prop-close-after-payout-lf', 6);
+        set('prop-max-sim-days-lf', t.max_simulation_days);
+      }
+      if (templateId === 'tradeifyselect50kflex') {
+        set('prop-max-loss-limit-tf', 2000);
+        set('prop-initial-trail-balance-tf', 52100);
+        set('prop-locked-trailing-stop-tf', 50100);
+        set('prop-min-profit-days-tf', 5);
+        set('prop-min-profit-per-day-tf', 150);
+        set('prop-max-payout-pct-tf', 50);
+        set('prop-max-payout-dollar-tf', 3000);
+        set('prop-close-after-payout-tf', 5);
+        set('prop-max-sim-days-tf', t.max_simulation_days);
+      }
+      if (templateId === 'tradeifyselect50kdaily') {
+        set('prop-max-loss-limit-td', 2000);
+        set('prop-initial-trail-balance-td', 52100);
+        set('prop-locked-trailing-stop-td', 50100);
+        set('prop-daily-loss-limit-td', 1000);
+        set('prop-min-payout-td', 250);
+        set('prop-payout-multiplier-td', 2);
+        set('prop-max-payout-dollar-td', 1000);
+        set('prop-trader-payout-pct-td', 90);
+        set('prop-close-after-payout-td', 5);
+        set('prop-max-sim-days-td', t.max_simulation_days);
+      }
+      if (templateId === 'tradeifygrowth50k') {
+        set('prop-max-loss-limit-tg', 2000);
+        set('prop-daily-loss-limit-tg', 1250);
+        set('prop-initial-trail-balance-tg', 52100);
+        set('prop-locked-trailing-stop-tg', 50100);
+        set('prop-payout-threshold-tg', 53000);
+        set('prop-min-profit-days-tg', 5);
+        set('prop-min-profit-per-day-tg', 150);
+        set('prop-consistency-pct-tg', 35);
+        set('prop-min-payout-tg', 500);
+        set('prop-close-after-payout-tg', 5);
+        set('prop-max-sim-days-tg', t.max_simulation_days);
+      }
     }
 
-    // ── Prop Simulation Functions ──
-    function readPropParams() {
-      const maxSimDays = document.getElementById('prop-max-sim-days').value;
-      const sb = parseLocaleNum(document.getElementById('prop-starting-balance').value, false) || 50000;
-      return {
-        num_simulations: parseLocaleNum(document.getElementById('prop-num-sims').value, true) || 10000,
-        max_qualification_days: parseLocaleNum(document.getElementById('prop-max-qual-days').value, true) || 30,
-        master_account_sim_length_days: parseLocaleNum(document.getElementById('prop-master-days').value, true) || 365,
-        eval_cost: parseLocaleNum(document.getElementById('prop-eval-cost').value, false) || 40,
-        pass_fee: parseLocaleNum(document.getElementById('prop-pass-fee').value, false) || 150,
+    // Template IDs that can be compared (all presets except custom)
+    const COMPARE_TEMPLATE_IDS = ['bulenox50k', 'lucidpro50k', 'lucidblack50k', 'lucidflex50k', 'tradeifyselect50kflex', 'tradeifyselect50kdaily', 'tradeifygrowth50k'];
+
+    function renderCompareCheckboxes() {
+      const container = document.getElementById('prop-compare-checkboxes');
+      if (!container) return;
+      const current = document.getElementById('prop-template-select')?.value || 'bulenox50k';
+      container.innerHTML = COMPARE_TEMPLATE_IDS.map(id => {
+        const label = (FUNDED_ACCOUNT_TEMPLATES[id] && FUNDED_ACCOUNT_TEMPLATES[id].label) || id;
+        const disabled = id === current ? ' disabled' : '';
+        const title = id === current ? ' Current preset (already included)' : '';
+        return `<label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer${id === current ? ' opacity-60' : ''}"><input type="checkbox" class="prop-compare-cb rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-400" data-template="${id}"${disabled}>${label}</label>`;
+      }).join('');
+    }
+
+    function getCompareTemplateIds() {
+      return COMPARE_TEMPLATE_IDS.filter(id => {
+        const cb = document.querySelector(`.prop-compare-cb[data-template="${id}"]`);
+        return cb && cb.checked;
+      });
+    }
+
+    /** Build params for a given template (for comparison). Uses common form values + template defaults. */
+    function getParamsForTemplate(templateId) {
+      const sb = getVal('prop-starting-balance', 50000, false);
+      const t = FUNDED_ACCOUNT_TEMPLATES[templateId];
+      const params = {
+        num_simulations: getVal('prop-num-sims', 10000, true),
+        max_qualification_days: getVal('prop-max-qual-days', 30, true),
+        master_account_sim_length_days: getVal('prop-master-days', 365, true),
+        eval_cost: (t && t.eval_cost != null) ? t.eval_cost : getVal('prop-eval-cost', 40, false),
+        pass_fee: (t && t.pass_fee != null) ? t.pass_fee : getVal('prop-pass-fee', 150, false),
         starting_balance: sb,
-        trailing_drawdown: parseLocaleNum(document.getElementById('prop-trailing-dd').value, false) || 2500,
-        profit_target: parseLocaleNum(document.getElementById('prop-profit-target').value, false) || 3000,
-        payout_threshold: parseLocaleNum(document.getElementById('prop-payout-threshold').value, false) || 52600,
-        locked_trailing_stop: sb + 100 || 50100,
-        min_payout: parseLocaleNum(document.getElementById('prop-min-payout').value, false) || 1000,
-        max_payout_first_3: parseLocaleNum(document.getElementById('prop-max-payout').value, false) || 1500,
-        consistency_rule_pct: (parseLocaleNum(document.getElementById('prop-consistency-pct').value, false) || 40) / 100,
-        max_simulation_days: maxSimDays ? parseLocaleNum(maxSimDays, true) : null,
+        profit_target: (t && t.profit_target != null) ? t.profit_target : getVal('prop-profit-target', 3000, false),
       };
+      if (templateId === 'bulenox50k' || templateId === 'custom') {
+        params.trailing_drawdown = 2500;
+        params.payout_threshold = 52600;
+        params.locked_trailing_stop = sb + 100 || 50100;
+        params.min_payout = 1000;
+        params.max_payout_first_3 = 1500;
+        params.consistency_rule_pct = 0.40;
+        params.max_simulation_days = null;
+      }
+      if (templateId === 'lucidpro50k') {
+        params.template_id = 'lucidpro50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = 2000;
+        params.daily_loss_limit = 1200;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.lucid_scale_dll_pct = 0.6;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 100;
+        params.days_to_payout = 5;
+        params.payout_threshold = 52100;
+        params.min_payout = 500;
+        params.max_payout_first_3 = 1500;
+        params.consistency_rule_pct = 0.40;
+        params.max_payout_tiers = [1500, 1500, 2000, 2000, 2500, 2500];
+        params.close_after_payout_number = 6;
+        params.max_simulation_days = null;
+      }
+      if (templateId === 'lucidblack50k') {
+        params.template_id = 'lucidblack50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.close_after_payout_number = 4;
+        params.profit_goal_per_cycle = 3000;
+        params.bonus_profit_goal = 5000;
+        params.bonus_payout_from_payout = 2;
+        params.bonus_payout_through_payout = 4;
+        params.max_standard_payout = 1500;
+        params.max_payout_with_bonus = 3000;
+        params.use_profit_goal_instead_of_buffer = true;
+        params.eval_consistency_rule_pct = 0.6;
+        params.min_payout = 500;
+        params.consistency_rule_pct = 0.40;
+        params.max_payout_first_3 = 1500;
+        params.max_simulation_days = null;
+      }
+      if (templateId === 'lucidflex50k') {
+        params.template_id = 'lucidflex50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.eval_consistency_rule_pct = 0.50;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 150;
+        params.min_payout = 500;
+        params.max_payout_pct_of_profit = 0.50;
+        params.max_payout_dollar = 2000;
+        params.close_after_payout_number = 6;
+        params.consistency_rule_pct = 1.0;
+        params.max_simulation_days = null;
+      }
+      if (templateId === 'tradeifyselect50kflex') {
+        params.template_id = 'tradeifyselect50kflex';
+        params.drawdown_type = 'eod';
+        params.profit_target = 2500;
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.eval_consistency_rule_pct = 0.40;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 150;
+        params.max_payout_pct_of_profit = 0.50;
+        params.max_payout_dollar = 3000;
+        params.close_after_payout_number = 5;
+        params.consistency_rule_pct = 1.0;
+        params.max_simulation_days = null;
+      }
+      if (templateId === 'tradeifyselect50kdaily') {
+        params.template_id = 'tradeifyselect50kdaily';
+        params.drawdown_type = 'eod';
+        params.profit_target = 2500;
+        params.max_loss_limit = 2000;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.payout_threshold = 52100;
+        params.daily_loss_limit = 1000;
+        params.eval_consistency_rule_pct = 0.40;
+        params.min_payout = 250;
+        params.payout_multiplier_of_cycle = 2;
+        params.max_payout_dollar = 1000;
+        params.trader_payout_pct = 0.90;
+        params.close_after_payout_number = 5;
+        params.consistency_rule_pct = 1.0;
+        params.max_simulation_days = null;
+      }
+      if (templateId === 'tradeifygrowth50k') {
+        params.template_id = 'tradeifygrowth50k';
+        params.drawdown_type = 'eod';
+        params.profit_target = 3000;
+        params.max_loss_limit = 2000;
+        params.daily_loss_limit = 1250;
+        params.initial_trail_balance = 52100;
+        params.locked_trailing_stop = 50100;
+        params.payout_threshold = 53000;
+        params.min_profit_days = 5;
+        params.min_profit_per_day = 150;
+        params.consistency_rule_pct = 0.35;
+        params.min_payout = 500;
+        params.max_payout_tiers = [1500, 2000, 2500, 3000, 3000];
+        params.close_after_payout_number = 5;
+        params.max_simulation_days = null;
+      }
+      return params;
+    }
+
+    function readPropParams() {
+      const templateId = document.getElementById('prop-template-select')?.value || 'bulenox50k';
+      const sb = getVal('prop-starting-balance', 50000, false);
+      const params = {
+        num_simulations: getVal('prop-num-sims', 10000, true),
+        max_qualification_days: getVal('prop-max-qual-days', 30, true),
+        master_account_sim_length_days: getVal('prop-master-days', 365, true),
+        eval_cost: getVal('prop-eval-cost', 40, false),
+        pass_fee: getVal('prop-pass-fee', 150, false),
+        starting_balance: sb,
+        profit_target: getVal('prop-profit-target', 3000, false),
+      };
+      if (templateId === 'bulenox50k' || templateId === 'custom') {
+        params.trailing_drawdown = getVal('prop-trailing-dd', 2500, false);
+        params.payout_threshold = getVal('prop-payout-threshold', 52600, false);
+        params.locked_trailing_stop = sb + 100 || 50100;
+        params.min_payout = getVal('prop-min-payout', 1000, false);
+        params.max_payout_first_3 = getVal('prop-max-payout', 1500, false);
+        params.consistency_rule_pct = (getVal('prop-consistency-pct', 40, false) || 40) / 100;
+        const maxSimDays = document.getElementById('prop-max-sim-days')?.value;
+        params.max_simulation_days = maxSimDays ? parseLocaleNum(maxSimDays, true) : null;
+      }
+      if (templateId === 'lucidpro50k') {
+        params.template_id = 'lucidpro50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = getVal('prop-max-loss-limit', 2000, false);
+        params.daily_loss_limit = getVal('prop-daily-loss-limit', 1200, false);
+        params.initial_trail_balance = getVal('prop-initial-trail-balance', 52100, false);
+        params.locked_trailing_stop = getVal('prop-locked-trailing-stop', 50100, false);
+        params.lucid_scale_dll_pct = (getVal('prop-lucid-scale-dll-pct', 60, false) || 60) / 100;
+        params.min_profit_days = getVal('prop-min-profit-days', 5, true);
+        params.min_profit_per_day = getVal('prop-min-profit-per-day', 100, false);
+        params.days_to_payout = getVal('prop-days-to-payout', 5, true);
+        params.payout_threshold = getVal('prop-payout-threshold-lp', 52100, false);
+        params.min_payout = getVal('prop-min-payout-lp', 500, false);
+        params.max_payout_first_3 = 1500;
+        params.consistency_rule_pct = (getVal('prop-consistency-pct-lp', 40, false) || 40) / 100;
+        params.max_payout_tiers = [1500, 1500, 2000, 2000, 2500, 2500];
+        params.close_after_payout_number = 6;
+        const maxSimDaysLp = document.getElementById('prop-max-sim-days-lp')?.value;
+        params.max_simulation_days = maxSimDaysLp ? parseLocaleNum(maxSimDaysLp, true) : null;
+      }
+      if (templateId === 'lucidblack50k') {
+        params.template_id = 'lucidblack50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = getVal('prop-max-loss-limit-lb', 2000, false);
+        params.initial_trail_balance = getVal('prop-initial-trail-balance-lb', 52100, false);
+        params.locked_trailing_stop = getVal('prop-locked-trailing-stop-lb', 50100, false);
+        params.close_after_payout_number = 4;
+        params.profit_goal_per_cycle = getVal('prop-profit-goal-per-cycle', 3000, false);
+        params.bonus_profit_goal = getVal('prop-bonus-profit-goal', 5000, false);
+        params.bonus_payout_from_payout = 2;
+        params.bonus_payout_through_payout = 4;
+        params.max_standard_payout = getVal('prop-max-standard-payout', 1500, false);
+        params.max_payout_with_bonus = getVal('prop-max-payout-with-bonus', 3000, false);
+        params.use_profit_goal_instead_of_buffer = true;
+        params.eval_consistency_rule_pct = (getVal('prop-eval-consistency-pct', 60, false) || 60) / 100;
+        params.min_payout = getVal('prop-min-payout-lb', 500, false);
+        params.consistency_rule_pct = (getVal('prop-consistency-pct-lb', 40, false) || 40) / 100;
+        params.max_payout_first_3 = getVal('prop-max-standard-payout', 1500, false);
+        const maxSimDaysLb = document.getElementById('prop-max-sim-days-lb')?.value;
+        params.max_simulation_days = maxSimDaysLb ? parseLocaleNum(maxSimDaysLb, true) : null;
+      }
+      if (templateId === 'lucidflex50k') {
+        params.template_id = 'lucidflex50k';
+        params.drawdown_type = 'eod';
+        params.max_loss_limit = getVal('prop-max-loss-limit-lf', 2000, false);
+        params.initial_trail_balance = getVal('prop-initial-trail-balance-lf', 52100, false);
+        params.locked_trailing_stop = getVal('prop-locked-trailing-stop-lf', 50100, false);
+        params.eval_consistency_rule_pct = (getVal('prop-eval-consistency-pct-lf', 50, false) || 50) / 100;
+        params.min_profit_days = getVal('prop-min-profit-days-lf', 5, true);
+        params.min_profit_per_day = getVal('prop-min-profit-per-day-lf', 150, false);
+        params.min_payout = getVal('prop-min-payout-lf', 500, false);
+        params.max_payout_pct_of_profit = (getVal('prop-max-payout-pct-lf', 50, false) || 50) / 100;
+        params.max_payout_dollar = getVal('prop-max-payout-dollar-lf', 2000, false);
+        params.close_after_payout_number = getVal('prop-close-after-payout-lf', 6, true);
+        params.consistency_rule_pct = 1.0;
+        const maxSimDaysLf = document.getElementById('prop-max-sim-days-lf')?.value;
+        params.max_simulation_days = maxSimDaysLf ? parseLocaleNum(maxSimDaysLf, true) : null;
+      }
+      if (templateId === 'tradeifyselect50kflex') {
+        params.template_id = 'tradeifyselect50kflex';
+        params.drawdown_type = 'eod';
+        params.profit_target = getVal('prop-profit-target', 2500, false);
+        params.max_loss_limit = getVal('prop-max-loss-limit-tf', 2000, false);
+        params.initial_trail_balance = getVal('prop-initial-trail-balance-tf', 52100, false);
+        params.locked_trailing_stop = getVal('prop-locked-trailing-stop-tf', 50100, false);
+        params.eval_consistency_rule_pct = 0.40;
+        params.min_profit_days = getVal('prop-min-profit-days-tf', 5, true);
+        params.min_profit_per_day = getVal('prop-min-profit-per-day-tf', 150, false);
+        params.max_payout_pct_of_profit = (getVal('prop-max-payout-pct-tf', 50, false) || 50) / 100;
+        params.max_payout_dollar = getVal('prop-max-payout-dollar-tf', 3000, false);
+        params.close_after_payout_number = getVal('prop-close-after-payout-tf', 5, true);
+        params.consistency_rule_pct = 1.0;
+        const maxSimDaysTf = document.getElementById('prop-max-sim-days-tf')?.value;
+        params.max_simulation_days = maxSimDaysTf ? parseLocaleNum(maxSimDaysTf, true) : null;
+      }
+      if (templateId === 'tradeifyselect50kdaily') {
+        params.template_id = 'tradeifyselect50kdaily';
+        params.drawdown_type = 'eod';
+        params.profit_target = getVal('prop-profit-target', 2500, false);
+        params.max_loss_limit = getVal('prop-max-loss-limit-td', 2000, false);
+        params.initial_trail_balance = getVal('prop-initial-trail-balance-td', 52100, false);
+        params.locked_trailing_stop = getVal('prop-locked-trailing-stop-td', 50100, false);
+        params.payout_threshold = getVal('prop-initial-trail-balance-td', 52100, false);
+        params.daily_loss_limit = getVal('prop-daily-loss-limit-td', 1000, false);
+        params.eval_consistency_rule_pct = 0.40;
+        params.min_payout = getVal('prop-min-payout-td', 250, false);
+        params.payout_multiplier_of_cycle = getVal('prop-payout-multiplier-td', 2, false);
+        params.max_payout_dollar = getVal('prop-max-payout-dollar-td', 1000, false);
+        params.trader_payout_pct = (getVal('prop-trader-payout-pct-td', 90, false) || 90) / 100;
+        params.close_after_payout_number = getVal('prop-close-after-payout-td', 5, true);
+        params.consistency_rule_pct = 1.0;
+        const maxSimDaysTd = document.getElementById('prop-max-sim-days-td')?.value;
+        params.max_simulation_days = maxSimDaysTd ? parseLocaleNum(maxSimDaysTd, true) : null;
+      }
+      if (templateId === 'tradeifygrowth50k') {
+        params.template_id = 'tradeifygrowth50k';
+        params.drawdown_type = 'eod';
+        params.profit_target = getVal('prop-profit-target', 3000, false);
+        params.max_loss_limit = getVal('prop-max-loss-limit-tg', 2000, false);
+        params.daily_loss_limit = getVal('prop-daily-loss-limit-tg', 1250, false);
+        params.initial_trail_balance = getVal('prop-initial-trail-balance-tg', 52100, false);
+        params.locked_trailing_stop = getVal('prop-locked-trailing-stop-tg', 50100, false);
+        params.payout_threshold = getVal('prop-payout-threshold-tg', 53000, false);
+        params.min_profit_days = getVal('prop-min-profit-days-tg', 5, true);
+        params.min_profit_per_day = getVal('prop-min-profit-per-day-tg', 150, false);
+        params.consistency_rule_pct = (getVal('prop-consistency-pct-tg', 35, false) || 35) / 100;
+        params.min_payout = getVal('prop-min-payout-tg', 500, false);
+        params.max_payout_tiers = [1500, 2000, 2500, 3000, 3000];
+        params.close_after_payout_number = getVal('prop-close-after-payout-tg', 5, true);
+        const maxSimDaysTg = document.getElementById('prop-max-sim-days-tg')?.value;
+        params.max_simulation_days = maxSimDaysTg ? parseLocaleNum(maxSimDaysTg, true) : null;
+      }
+      return params;
     }
 
     async function getTradesFromSource(sourceValue) {
@@ -638,38 +1398,128 @@
         }
       }
 
-      $fundedLoading.classList.remove('hidden');
+      const compareIds = getCompareTemplateIds();
+      const currentId = document.getElementById('prop-template-select')?.value || 'bulenox50k';
+      const templateIdsToRun = [currentId];
+      compareIds.forEach(id => { if (!templateIdsToRun.includes(id)) templateIdsToRun.push(id); });
 
-      const params = readPropParams();
-      // Explicit: send separate funded trades only when user chose a different funded source
-      const payload = {
-        ...params,
-        eval_trades: evalTrades,
-        funded_trades: fundedSource === 'same' ? null : fundedTrades,
-      };
+      $fundedLoading.classList.remove('hidden');
+      if (templateIdsToRun.length > 1) {
+        const progressEl = document.getElementById('funded-progress-details');
+        if (progressEl) progressEl.textContent = `Running ${templateIdsToRun.length} account types...`;
+      }
 
       try {
-        const res = await fetch('/api/prop-sim', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-
-        if (!res.ok) {
-          const err = await res.json();
-          await showAlert('Error: ' + (err.error || res.statusText), 'Simulation Error');
-          $fundedLoading.classList.add('hidden');
-          return;
+        if (templateIdsToRun.length === 1) {
+          const params = readPropParams();
+          const payload = {
+            ...params,
+            eval_trades: evalTrades,
+            funded_trades: fundedSource === 'same' ? null : fundedTrades,
+          };
+          const res = await fetch('/api/prop-sim', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            const err = await res.json();
+            await showAlert('Error: ' + (err.error || res.statusText), 'Simulation Error');
+            $fundedLoading.classList.add('hidden');
+            return;
+          }
+          const data = await res.json();
+          renderPropResults(data);
+        } else {
+          const runOne = async (templateId) => {
+            const params = getParamsForTemplate(templateId);
+            const payload = {
+              ...params,
+              eval_trades: evalTrades,
+              funded_trades: fundedSource === 'same' ? null : fundedTrades,
+            };
+            const res = await fetch('/api/prop-sim', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            if (!res.ok) throw new Error(await res.json().then(j => j.error || res.statusText));
+            return { templateId, label: (FUNDED_ACCOUNT_TEMPLATES[templateId] && FUNDED_ACCOUNT_TEMPLATES[templateId].label) || templateId, data: await res.json() };
+          };
+          const results = await Promise.all(templateIdsToRun.map(id => runOne(id)));
+          renderComparisonResults(results);
         }
-
-        const data = await res.json();
-        renderPropResults(data);
-        
         $fundedLoading.classList.add('hidden');
       } catch (e) {
         console.error('Prop simulation error:', e);
         $fundedLoading.classList.add('hidden');
-        await showAlert('Simulation error: ' + e.message, 'Error');
+        await showAlert('Simulation error: ' + (e.message || String(e)), 'Error');
+      }
+    }
+
+    function renderComparisonResults(results) {
+      if (!results || results.length === 0) return;
+      const safe = (d, section, key, def = 0) => {
+        if (!d || !d[section]) return def;
+        const v = d[section][key];
+        return v !== undefined ? v : def;
+      };
+      const costToFund = (d) => {
+        const passRate = (safe(d, 'qualification', 'pass_rate') || 0) / 100;
+        const evalCost = (d.breakeven_roi && d.breakeven_roi.eval_cost != null) ? d.breakeven_roi.eval_cost : 40;
+        const passFee = (d.breakeven_roi && d.breakeven_roi.pass_fee != null) ? d.breakeven_roi.pass_fee : 150;
+        if (!passRate) return evalCost + passFee;
+        return (evalCost / passRate) + passFee;
+      };
+      const rows = [
+        { label: 'Pass Rate', key: 'qualification', prop: 'pass_rate', fmt: v => (v || 0).toFixed(1) + '%' },
+        { label: 'Blow Rate', key: 'qualification', prop: 'blow_rate', fmt: v => (v || 0).toFixed(1) + '%' },
+        { label: 'Timeout Rate', key: 'qualification', prop: 'timeout_rate', fmt: v => (v || 0).toFixed(1) + '%' },
+        { label: 'Avg Days to Pass', key: 'qualification', prop: 'avg_days_to_pass', fmt: v => (v || 0).toFixed(1) },
+        { label: 'Cost to Fund', key: null, fmt: d => '$' + costToFund(d).toFixed(2) },
+        { label: 'Cost to First Payout', key: null, fmt: d => { const br = d.breakeven_roi || {}; const total = (br.cost_to_fund_avg || 0) + (br.pass_fee || 0); const pct = (d.payouts && d.payouts.pct_accounts_with_1_payouts) || 0; const v = pct > 0 ? total / (pct / 100) : null; return v != null ? '$' + v.toFixed(2) : '—'; } },
+        { label: 'First Payout ROI', key: 'breakeven_roi', prop: 'first_payout_roi', fmt: v => '$' + (v != null ? Number(v).toFixed(2) : '—') },
+        { label: 'Expected Net/Attempt', key: 'breakeven_roi', prop: 'expected_net_profit_per_attempt', fmt: v => '$' + (v != null ? Number(v).toFixed(2) : '—') },
+        { label: 'Blow Rate (no payout)', key: 'master_survival', prop: 'blow_rate_without_payout', fmt: v => (v != null ? Number(v).toFixed(1) : '—') + '%' },
+        { label: '% with 1+ Payout', key: 'payouts', prop: 'pct_accounts_with_1_payouts', fmt: v => (v != null ? Number(v).toFixed(1) : '—') + '%' },
+        { label: 'Avg 1st Payout', key: 'payouts', prop: 'avg_amount_1_payout', fmt: v => v != null ? '$' + Number(v).toFixed(2) : '—' },
+        { label: 'Total Avg Gross Payouts', key: 'payouts', prop: 'total_avg_gross_payouts', fmt: v => v != null ? '$' + Number(v).toFixed(2) : '—' },
+        { label: 'Total Avg Net to Trader', key: 'payouts', prop: 'total_avg_net_to_trader', fmt: v => v != null ? '$' + Number(v).toFixed(2) : '—' },
+      ];
+      let tableHtml = '<div class="overflow-x-auto"><table class="w-full text-left border border-slate-700 border-collapse"><thead><tr class="bg-slate-800/80"><th class="p-2 text-xs font-semibold text-slate-400 border-b border-slate-700">Metric</th>';
+      results.forEach(r => {
+        tableHtml += `<th class="p-2 text-xs font-semibold text-slate-300 border-b border-slate-700 whitespace-nowrap">${r.label}</th>`;
+      });
+      tableHtml += '</tr></thead><tbody>';
+      rows.forEach((row, i) => {
+        const bg = i % 2 ? 'bg-slate-800/30' : '';
+        tableHtml += `<tr class="${bg}"><td class="p-2 text-xs text-slate-400 border-b border-slate-700/50">${row.label}</td>`;
+        results.forEach(r => {
+          let val;
+          if (row.key === null) val = row.fmt(r.data);
+          else val = row.fmt(safe(r.data, row.key, row.prop));
+          tableHtml += `<td class="p-2 text-xs text-slate-200 border-b border-slate-700/50">${val}</td>`;
+        });
+        tableHtml += '</tr>';
+      });
+      tableHtml += '</tbody></table></div>';
+      const dataSourcesText = results[0].data.eval_trade_count != null
+        ? `Eval: ${results[0].data.eval_trade_count.toLocaleString()} trades  •  Funded: ${results[0].data.funded_same_as_eval ? 'same' : (results[0].data.funded_trade_count || '').toLocaleString() + ' trades'}`
+        : '';
+      if ($fundedResults) {
+        $fundedResults.innerHTML = `
+          <div class="bg-slate-900 border border-slate-800 p-4">
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">Comparison — Same Strategy, Different Account Types</h3>
+            ${dataSourcesText ? `<p class="text-xs text-slate-500 mb-3">${dataSourcesText}</p>` : ''}
+            ${tableHtml}
+          </div>
+          <div class="mt-6 pt-4 border-t border-slate-800">
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">Full Report — ${results[0].label}</h3>
+            <p class="text-xs text-slate-500 mb-3">Detailed stats and charts for the first account type.</p>
+            <div id="funded-results-compare-detail"></div>
+          </div>
+        `;
+        renderPropResults(results[0].data, { renderIntoId: 'funded-results-compare-detail' });
       }
     }
 
@@ -735,7 +1585,8 @@
     // Store bucket data for shuffle
     let _payoutDistBuckets = null;
 
-    function renderPropResults(data) {
+    function renderPropResults(data, options) {
+      options = options || {};
       // Handle empty data
       if (!data || !data.qualification) {
         data = {
@@ -1037,8 +1888,9 @@
         </div>
       `);
 
-      if ($fundedResults) {
-        $fundedResults.innerHTML = html.join('');
+      const target = (options.renderIntoId) ? document.getElementById(options.renderIntoId) : $fundedResults;
+      if (target) {
+        target.innerHTML = html.join('');
         
         // Render eval curves if data exists
         if (data.eval_curves && (data.eval_curves.passed || data.eval_curves.blown || data.eval_curves.timed_out)) {
@@ -1385,8 +2237,12 @@
       // Account template: apply preset when selection changes; load Bulenox 50K on first load
       const propTemplateSelect = document.getElementById('prop-template-select');
       if (propTemplateSelect) {
-        propTemplateSelect.addEventListener('change', () => applyFundedTemplate(propTemplateSelect.value));
+        propTemplateSelect.addEventListener('change', () => {
+          applyFundedTemplate(propTemplateSelect.value);
+          renderCompareCheckboxes();
+        });
         applyFundedTemplate('bulenox50k');
+        renderCompareCheckboxes();
       }
       
       // Load data info
