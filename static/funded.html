@@ -88,7 +88,8 @@
       color: #60a5fa;
       font-weight: 600;
     }
-    .stat-tooltip:hover .tooltip-text {
+    /* Show via JS only so tooltips hide on mouseleave (CSS :hover can stick in Qt WebEngine) */
+    .stat-tooltip.tooltip-open .tooltip-text {
       visibility: visible;
       opacity: 1;
     }
@@ -2203,7 +2204,7 @@
     async function init() {
       initDOMRefs();
       
-      // Position stat tooltips on hover so they are not clipped by sidebar (fixed positioning)
+      // Stat tooltips: show/hide via JS so they don't stick (Qt WebEngine :hover can persist)
       if ($fundedResults && !$fundedResults._statTooltipBound) {
         $fundedResults._statTooltipBound = true;
         $fundedResults.addEventListener('mouseenter', (e) => {
@@ -2211,6 +2212,8 @@
           if (!trigger) return;
           const tip = trigger.querySelector('.tooltip-text');
           if (!tip) return;
+          $fundedResults.querySelectorAll('.tooltip-text').forEach(t => { t.style.visibility = 'hidden'; t.style.opacity = '0'; });
+          $fundedResults.querySelectorAll('.stat-tooltip').forEach(el => el.classList.remove('tooltip-open'));
           const rect = trigger.getBoundingClientRect();
           const tw = 280;
           const pad = 12;
@@ -2224,8 +2227,22 @@
           const top = Math.max(pad, Math.min(rect.top, window.innerHeight - 280 - pad));
           tip.style.left = left + 'px';
           tip.style.top = top + 'px';
+          tip.style.visibility = 'visible';
+          tip.style.opacity = '1';
+          trigger.classList.add('tooltip-open');
+        }, true);
+        $fundedResults.addEventListener('mouseleave', (e) => {
+          if (!e.target.closest('.stat-tooltip')) return;
+          $fundedResults.querySelectorAll('.tooltip-text').forEach(t => { t.style.visibility = 'hidden'; t.style.opacity = '0'; });
+          $fundedResults.querySelectorAll('.stat-tooltip').forEach(el => el.classList.remove('tooltip-open'));
         }, true);
       }
+
+      // Eval/Funded trade source dropdowns: blur on change so option highlight doesn't stick in WebEngine
+      const evalSource = document.getElementById('prop-eval-source');
+      const fundedSource = document.getElementById('prop-funded-source');
+      if (evalSource) evalSource.addEventListener('change', () => setTimeout(() => evalSource.blur(), 0));
+      if (fundedSource) fundedSource.addEventListener('change', () => setTimeout(() => fundedSource.blur(), 0));
       
       // Wire up re-run button
       const $rerunPropSimBtn = document.getElementById('rerun-prop-sim-btn');

@@ -23,7 +23,8 @@ def _simulate_qualification_one(
     seed: int,
 ) -> Tuple[int, int, int, int, float, float, float]:
     """
-    Simulate one qualification attempt.
+    Simulate one qualification attempt (Bulenox-style).
+    Uses all-time-peak trailing stop so blown = balance <= (peak - trailing_drawdown).
     Returns: (passed, blown, timed_out, days_to_pass_or_blow, peak_dd, worst_dd_survived, final_balance)
     """
     if len(daily_pnl_arr) == 0:
@@ -36,18 +37,15 @@ def _simulate_qualification_one(
     worst_dd_survived = 0.0
 
     for day in range(1, n_days + 1):
-        balance_start = balance
         idx = np.random.randint(0, len(daily_pnl_arr))
         day_pnl = daily_pnl_arr[idx]
         balance += day_pnl
 
-        # Intraday trailing: day_high = max(start, end), breach if end <= day_high - dd
-        day_high = max(balance_start, balance)
-        trailing_stop = day_high - trailing_drawdown
-
         if balance > peak_balance:
             peak_balance = balance
 
+        # Trailing drawdown from all-time peak (same as Python Bulenox sim)
+        trailing_stop = peak_balance - trailing_drawdown
         if balance <= trailing_stop:
             return (0, 1, 0, day, peak_balance - balance, worst_dd_survived, balance)
 

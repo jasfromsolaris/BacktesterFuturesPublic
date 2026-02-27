@@ -134,7 +134,8 @@
       color: #60a5fa;
       font-weight: 600;
     }
-    .stat-tooltip:hover .tooltip-text {
+    /* Show via JS only so tooltips hide on mouseleave (CSS :hover can stick in Qt WebEngine) */
+    .stat-tooltip.tooltip-open .tooltip-text {
       visibility: visible;
       opacity: 1;
     }
@@ -1027,10 +1028,60 @@
       }
     }
 
+    // ── Stat tooltips: JS show/hide so they don't stick (Qt WebEngine :hover can persist) ──
+    function bindStatTooltipDelegation() {
+      if (document._statTooltipDelegationBound) return;
+      document._statTooltipDelegationBound = true;
+      const pad = 12;
+      const tw = 280;
+      document.addEventListener('mouseenter', (e) => {
+        const trigger = e.target.closest('.stat-tooltip');
+        if (!trigger) return;
+        const tip = trigger.querySelector('.tooltip-text');
+        if (!tip) return;
+        const container = trigger.closest('#stats-results') || trigger.closest('#funded-results');
+        if (container) {
+          container.querySelectorAll('.tooltip-text').forEach(t => { t.style.visibility = 'hidden'; t.style.opacity = '0'; });
+          trigger.classList.remove('tooltip-open');
+        }
+        const rect = trigger.getBoundingClientRect();
+        let left = rect.right + pad;
+        if (left + tw > window.innerWidth - pad) {
+          left = rect.left - tw - pad;
+          tip.classList.add('tooltip-right');
+        } else {
+          tip.classList.remove('tooltip-right');
+        }
+        const top = Math.max(pad, Math.min(rect.top, window.innerHeight - 280 - pad));
+        tip.style.position = 'fixed';
+        tip.style.left = left + 'px';
+        tip.style.top = top + 'px';
+        tip.style.visibility = 'visible';
+        tip.style.opacity = '1';
+        trigger.classList.add('tooltip-open');
+      }, true);
+      document.addEventListener('mouseleave', (e) => {
+        const trigger = e.target.closest('.stat-tooltip');
+        if (!trigger) return;
+        const container = trigger.closest('#stats-results') || trigger.closest('#funded-results');
+        if (container) {
+          container.querySelectorAll('.tooltip-text').forEach(t => { t.style.visibility = 'hidden'; t.style.opacity = '0'; });
+          container.querySelectorAll('.stat-tooltip').forEach(el => el.classList.remove('tooltip-open'));
+        }
+      }, true);
+    }
+
     // ── Init: load defaults & data info ──
     async function init() {
       // Initialize DOM references first
       initDOMRefs();
+      bindStatTooltipDelegation();
+
+      // Eval/Funded trade source dropdowns: blur on change so option highlight doesn't stick in WebEngine
+      const evalSource = document.getElementById('prop-eval-source');
+      const fundedSource = document.getElementById('prop-funded-source');
+      if (evalSource) evalSource.addEventListener('change', () => setTimeout(() => evalSource.blur(), 0));
+      if (fundedSource) fundedSource.addEventListener('change', () => setTimeout(() => fundedSource.blur(), 0));
       
       // Show appropriate tab based on URL
       initTabFromURL();

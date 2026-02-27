@@ -165,11 +165,16 @@ def simulate_qualification_bulenox(
     random_seed: Optional[int] = None
 ) -> QualificationResult:
     """
-    Simulate a single qualification attempt (Bulenox: intraday trailing).
+    Simulate a single qualification attempt (Bulenox-style trailing drawdown).
+    
+    With daily PnL we only have one value per day, so we use an all-time-peak trailing
+    stop: breach if balance <= (peak_balance - trailing_drawdown). This correctly
+    registers blown accounts when equity trends down over multiple days (single-day
+    loss >= 2500 would also blow, but multi-day drawdown from peak is the common case).
     
     Rules:
     - Start with starting_balance
-    - Trailing drawdown: intraday — each day breach if balance <= (day's high - trailing_drawdown)
+    - Trailing drawdown: breach if balance <= (all-time peak - trailing_drawdown)
     - Profit target: must reach starting_balance + profit_target
     - Max days: max_qualification_days
     """
@@ -192,21 +197,17 @@ def simulate_qualification_bulenox(
     result.balance_history.append(balance)
     
     for day in range(1, params.max_qualification_days + 1):
-        balance_start = balance
         day_pnl = random.choice(daily_pnl_list)
         balance += day_pnl
 
         # Track balance history for visualization
         result.balance_history.append(balance)
 
-        # Intraday trailing: reference is the high for this day only (max of start, end)
-        day_high = max(balance_start, balance)
-        trailing_stop = day_high - params.trailing_drawdown
-
         if balance > peak_balance:
             peak_balance = balance
 
-        # Check trailing drawdown violation (intraday: breach if end balance <= day high - dd)
+        # Trailing drawdown from all-time peak (breach if balance drops 2500 below peak)
+        trailing_stop = peak_balance - params.trailing_drawdown
         if balance <= trailing_stop:
             result.blown = True
             result.days_to_blow = day
