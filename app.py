@@ -301,7 +301,7 @@ async def startup():
 # ═══════════════════════════════════════════════════════════
 
 def _find_bar_index(target_dt):
-    """Binary search for bar index closest to target datetime."""
+    """Binary search for bar index closest to target datetime (uses global bars)."""
     lo, hi = 0, len(bars) - 1
     while lo < hi:
         mid = (lo + hi) // 2
@@ -310,6 +310,100 @@ def _find_bar_index(target_dt):
         else:
             hi = mid
     return lo
+
+
+def _find_bar_index_in_list(bars_list, target_dt):
+    """Binary search for bar index in a given list of bars."""
+    if not bars_list:
+        return 0
+    lo, hi = 0, len(bars_list) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if bars_list[mid].dt < target_dt:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _build_one_trade_chart(t, trade_idx: int, bars_list, indicators, total_trades: int) -> dict:
+    """Build the same structure as get_trade_chart for one trade (for embedding in saved backtest)."""
+    BARS_BEFORE = 60
+    BARS_AFTER = 30
+    if not bars_list or t.entry_time is None or t.exit_time is None:
+        return None
+    entry_idx = _find_bar_index_in_list(bars_list, t.entry_time)
+    exit_idx = _find_bar_index_in_list(bars_list, t.exit_time)
+    start_idx = max(0, entry_idx - BARS_BEFORE)
+    end_idx = min(len(bars_list) - 1, exit_idx + BARS_AFTER)
+
+    candles = []
+    fast_ema = []
+    slow_ema = []
+    for i in range(start_idx, end_idx + 1):
+        b = bars_list[i]
+        ts = b.dt.strftime("%Y-%m-%d %H:%M:%S")
+        candles.append([ts, b.open, b.high, b.low, b.close, b.volume])
+        fe = indicators.fast_ema[i] if i < len(indicators.fast_ema) else None
+        se = indicators.slow_ema[i] if i < len(indicators.slow_ema) else None
+        fast_ema.append(round(fe, 4) if fe and not math.isnan(fe) else None)
+        slow_ema.append(round(se, 4) if se and not math.isnan(se) else None)
+
+    dur_min = round((t.exit_time - t.entry_time).total_seconds() / 60, 1) if t.entry_time and t.exit_time else 0
+    trade_info = {
+        "id": trade_idx + 1,
+        "direction": "Long" if t.is_long else "Short",
+        "entry_time": t.entry_time.strftime("%Y-%m-%d %H:%M:%S"),
+        "exit_time": t.exit_time.strftime("%Y-%m-%d %H:%M:%S"),
+        "entry_price": round(t.avg_entry, 2),
+        "pnl": round(t.total_pnl, 2),
+        "contracts": t.total_contracts,
+        "duration_min": dur_min,
+        "wins": t.wins,
+        "losses": t.losses,
+    }
+    raw_fills = [
+        {"time": f.time.strftime("%Y-%m-%d %H:%M:%S"), "price": round(f.price, 2), "reason": f.reason,
+         "pnl": round(f.pnl, 2), "tp_level": f.tp_level, "qty": getattr(f, "quantity", 0) or 1}
+        for f in t.fills if f.time
+    ]
+    groups = {}
+    for rf in raw_fills:
+        key = (rf["time"], rf["price"])
+        if key not in groups:
+            groups[key] = {**rf, "qty": rf["qty"], "pnl": rf["pnl"]}
+        else:
+            groups[key]["qty"] += rf["qty"]
+            groups[key]["pnl"] += rf["pnl"]
+    fill_markers = list(groups.values())
+    levels = [{"price": round(t.sl_price, 2), "label": "SL", "type": "sl"}]
+    for i, tp in enumerate(t.tp_prices):
+        levels.append({"price": round(tp, 2), "label": f"TP{i+1}", "type": "tp"})
+    orb = None
+    if t.orb_high is not None and t.orb_low is not None:
+        orb = {"high": round(t.orb_high, 2), "low": round(t.orb_low, 2)}
+    return {
+        "trade": trade_info,
+        "candles": candles,
+        "fast_ema": fast_ema,
+        "slow_ema": slow_ema,
+        "fill_markers": fill_markers,
+        "levels": levels,
+        "orb": orb,
+        "total_trades": total_trades,
+    }
+
+
+def _build_trade_charts(trades, bars_list, indicators) -> list:
+    """Build trade chart data for all trades (for inclusion in backtest result / saved file)."""
+    if not trades or not bars_list or indicators is None:
+        return []
+    out = []
+    for i, t in enumerate(trades):
+        payload = _build_one_trade_chart(t, i, bars_list, indicators, len(trades))
+        if payload:
+            out.append(payload)
+    return out
 
 
 # ═══════════════════════════════════════════════════════════
@@ -983,9 +1077,9 @@ async def get_community_status():
     return {"configured": client is not None}
 
 
-@app.get("/api/community/presets")
-async def get_community_presets():
-    """List shared presets from Supabase (newest first)."""
+@app.get("/api/community/tags")
+async def get_community_tags():
+    """Return distinct tags from all community presets (for filter dropdown / autocomplete)."""
     client = _get_supabase_client()
     if not client:
         return JSONResponse(
@@ -993,7 +1087,36 @@ async def get_community_presets():
             content={"error": "Community sharing not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY."}
         )
     try:
-        r = client.table("community_presets").select("id,name,description,author_name,created_at").order("created_at", desc=True).limit(100).execute()
+        r = client.table("community_presets").select("tags").execute()
+        seen = set()
+        for row in (r.data or []):
+            for t in (row.get("tags") or []):
+                if t and isinstance(t, str):
+                    seen.add(t.strip().lower())
+        tags = sorted(seen)
+        return {"tags": tags}
+    except Exception as e:
+        print(f"[Community] Error fetching tags: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/api/community/presets")
+async def get_community_presets(request: Request):
+    """List shared presets from Supabase (newest first). Optional query: tags=tag1,tag2 to filter by tags."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Community sharing not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY."}
+        )
+    try:
+        tags_param = (request.query_params.get("tags") or "").strip()
+        tag_list = [t.strip().lower() for t in tags_param.split(",") if t.strip()] if tags_param else []
+
+        q = client.table("community_presets").select("id,name,description,author_name,created_at,tags").order("created_at", desc=True).limit(100)
+        if tag_list:
+            q = q.overlaps("tags", tag_list)
+        r = q.execute()
         items = []
         for row in (r.data or []):
             items.append({
@@ -1002,6 +1125,7 @@ async def get_community_presets():
                 "description": row.get("description") or "",
                 "author_name": row.get("author_name") or "Anonymous",
                 "created_at": row.get("created_at", ""),
+                "tags": row.get("tags") or [],
             })
         return {"presets": items}
     except Exception as e:
@@ -1031,6 +1155,7 @@ async def get_community_preset(preset_id: str):
             "author_name": row.get("author_name") or "Anonymous",
             "created_at": row.get("created_at", ""),
             "params": row.get("params") or {},
+            "tags": row.get("tags") or [],
         }
     except Exception as e:
         print(f"[Community] Error fetching preset: {e}")
@@ -1054,11 +1179,16 @@ async def post_community_preset(request: Request):
         params = body.get("params", {})
         if not params:
             return JSONResponse(status_code=400, content={"error": "No params provided"})
+        raw_tags = body.get("tags") or []
+        if isinstance(raw_tags, str):
+            raw_tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+        tags = list({(t.strip().lower())[:50] for t in raw_tags if t and isinstance(t, str) and t.strip()})
         row = {
             "name": name[:200],
             "description": description[:1000] if description else None,
             "author_name": author_name[:100] if author_name else "Anonymous",
             "params": params,
+            "tags": tags,
         }
         r = client.table("community_presets").insert(row).execute()
         rows = r.data or []
@@ -1067,6 +1197,119 @@ async def post_community_preset(request: Request):
         return {"success": True, "id": rows[0].get("id")}
     except Exception as e:
         print(f"[Community] Error posting preset: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+# ── Community Optimization Templates (Supabase) ─────────────────────────────────
+
+@app.get("/api/community/optimizer-template-tags")
+async def get_community_optimizer_template_tags():
+    """Return distinct tags from all community optimizer templates."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(status_code=503, content={"error": "Community not configured."})
+    try:
+        r = client.table("community_optimizer_templates").select("tags").execute()
+        seen = set()
+        for row in (r.data or []):
+            for t in (row.get("tags") or []):
+                if t and isinstance(t, str):
+                    seen.add(t.strip().lower())
+        return {"tags": sorted(seen)}
+    except Exception as e:
+        print(f"[Community] Error fetching optimizer template tags: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/api/community/optimizer-templates")
+async def get_community_optimizer_templates(request: Request):
+    """List shared optimizer templates. Optional query: tags=tag1,tag2."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(status_code=503, content={"error": "Community not configured."})
+    try:
+        tags_param = (request.query_params.get("tags") or "").strip()
+        tag_list = [t.strip().lower() for t in tags_param.split(",") if t.strip()] if tags_param else []
+        q = client.table("community_optimizer_templates").select(
+            "id,name,description,author_name,created_at,tags"
+        ).order("created_at", desc=True).limit(100)
+        if tag_list:
+            q = q.overlaps("tags", tag_list)
+        r = q.execute()
+        items = []
+        for row in (r.data or []):
+            items.append({
+                "id": row.get("id"),
+                "name": row.get("name", ""),
+                "description": row.get("description") or "",
+                "author_name": row.get("author_name") or "Anonymous",
+                "created_at": row.get("created_at", ""),
+                "tags": row.get("tags") or [],
+            })
+        return {"templates": items}
+    except Exception as e:
+        print(f"[Community] Error fetching optimizer templates: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/api/community/optimizer-templates/{template_id}")
+async def get_community_optimizer_template(template_id: str):
+    """Get full optimizer template (including config) from Supabase."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(status_code=503, content={"error": "Community not configured."})
+    try:
+        r = client.table("community_optimizer_templates").select("*").eq("id", template_id).limit(1).execute()
+        rows = r.data or []
+        if not rows:
+            return JSONResponse(status_code=404, content={"error": "Template not found"})
+        row = rows[0]
+        return {
+            "id": row.get("id"),
+            "name": row.get("name", ""),
+            "description": row.get("description") or "",
+            "author_name": row.get("author_name") or "Anonymous",
+            "created_at": row.get("created_at", ""),
+            "config": row.get("config") or {},
+            "tags": row.get("tags") or [],
+        }
+    except Exception as e:
+        print(f"[Community] Error fetching optimizer template: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/api/community/optimizer-templates")
+async def post_community_optimizer_template(request: Request):
+    """Share an optimizer template to the community."""
+    client = _get_supabase_client()
+    if not client:
+        return JSONResponse(status_code=503, content={"error": "Community not configured."})
+    try:
+        body = await request.json()
+        name = (body.get("name") or "").strip() or "Unnamed template"
+        description = (body.get("description") or "").strip()
+        author_name = (body.get("author_name") or "").strip() or "Anonymous"
+        config = body.get("config", {})
+        if not config:
+            return JSONResponse(status_code=400, content={"error": "No config provided"})
+        raw_tags = body.get("tags") or []
+        if isinstance(raw_tags, str):
+            raw_tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+        tags = list({(t.strip().lower())[:50] for t in raw_tags if t and isinstance(t, str) and t.strip()})
+        row = {
+            "name": name[:200],
+            "description": description[:1000] if description else None,
+            "author_name": author_name[:100] if author_name else "Anonymous",
+            "config": config,
+            "tags": tags,
+        }
+        r = client.table("community_optimizer_templates").insert(row).execute()
+        rows = r.data or []
+        if not rows:
+            return JSONResponse(status_code=500, content={"error": "Failed to insert template"})
+        return {"success": True, "id": rows[0].get("id")}
+    except Exception as e:
+        print(f"[Community] Error posting optimizer template: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
@@ -1319,6 +1562,8 @@ def _run_backtest_sync(params_dict: dict, data_file: str = None) -> dict:
         "indicators_sec": round(t_ind, 1),
         "total_sec": round(t_total, 1),
     }
+    # Include trade chart data so saved files and client can show charts without server state
+    result["trade_charts"] = _build_trade_charts(bt.completed_trades, test_bars, ind)
     return result
 
 

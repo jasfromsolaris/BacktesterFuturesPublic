@@ -2208,7 +2208,9 @@
       if ($fundedResults && !$fundedResults._statTooltipBound) {
         $fundedResults._statTooltipBound = true;
         $fundedResults.addEventListener('mouseenter', (e) => {
-          const trigger = e.target.closest('.stat-tooltip');
+          const el = (e.target && e.target.nodeType === 1) ? e.target : (e.target && e.target.parentElement);
+          if (!el || typeof el.closest !== 'function') return;
+          const trigger = el.closest('.stat-tooltip');
           if (!trigger) return;
           const tip = trigger.querySelector('.tooltip-text');
           if (!tip) return;
@@ -2232,7 +2234,8 @@
           trigger.classList.add('tooltip-open');
         }, true);
         $fundedResults.addEventListener('mouseleave', (e) => {
-          if (!e.target.closest('.stat-tooltip')) return;
+          const el = (e.target && e.target.nodeType === 1) ? e.target : (e.target && e.target.parentElement);
+          if (!el || typeof el.closest !== 'function' || !el.closest('.stat-tooltip')) return;
           $fundedResults.querySelectorAll('.tooltip-text').forEach(t => { t.style.visibility = 'hidden'; t.style.opacity = '0'; });
           $fundedResults.querySelectorAll('.stat-tooltip').forEach(el => el.classList.remove('tooltip-open'));
         }, true);

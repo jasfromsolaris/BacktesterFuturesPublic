@@ -25,9 +25,22 @@ The Community tab lets users share and discover strategy presets. It uses [Supab
 
 ## Usage
 
-- **Browse**: Community tab lists shared presets (newest first).
-- **Import**: Click "Import" to save a community preset to your local Saved Settings.
-- **Share**: Pick a saved preset and click "Share to Community" (add optional description and author name).
+- **Browse**: Community tab lists shared presets (newest first). Use **Filter by tag** to show only presets with a given tag.
+- **Tags**: When sharing, add tags (comma-separated). You can reuse existing tags or create new ones. Other users can filter by these tags.
+- **Import**: Click "Import" to save a community preset to your Saved Settings, or a community optimization template to your Optimizer Templates.
+- **Share**: Share a saved **preset** (backtest settings) or an **optimization template** (method, validation, param ranges). Add optional description, author name, and tags.
+
+## Schema updates
+
+**Tags on presets** — If you created `community_presets` before tags existed, run in SQL Editor:
+
+```sql
+-- From supabase/migrations/001_add_tags.sql
+alter table community_presets add column if not exists tags text[] default '{}';
+create index if not exists idx_community_presets_tags on community_presets using gin (tags);
+```
+
+**Optimization templates** — To enable sharing of optimizer templates, run the contents of `supabase/migrations/002_community_optimizer_templates.sql` in the SQL Editor (creates `community_optimizer_templates` table with name, description, author_name, config, tags).
 
 ## Security
 

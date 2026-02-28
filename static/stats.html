@@ -693,7 +693,9 @@
       if (statsResults && !statsResults._statTooltipBound) {
         statsResults._statTooltipBound = true;
         statsResults.addEventListener('mouseenter', (e) => {
-          const trigger = e.target.closest('.stat-tooltip');
+          const el = (e.target && e.target.nodeType === 1) ? e.target : (e.target && e.target.parentElement);
+          if (!el || typeof el.closest !== 'function') return;
+          const trigger = el.closest('.stat-tooltip');
           if (!trigger) return;
           const tip = trigger.querySelector('.tooltip-text');
           if (!tip) return;
@@ -906,72 +908,26 @@
         $chartViewer.style.position = 'relative';
       }
 
+      // Use embedded trade_charts from backtest/saved data when available (no server call)
+      const data = window.currentBacktestData;
+      if (data && data.trade_charts && Array.isArray(data.trade_charts) && data.trade_charts[idx]) {
+        const chartData = data.trade_charts[idx];
+        chartTotalTrades = chartData.total_trades;
+        renderTradeChart(chartData);
+        return;
+      }
+
       try {
         const res = await fetch(`/api/trade-chart/${idx}`);
         if (!res.ok) {
           const err = await res.json();
           const errorMsg = err.error || res.statusText;
-          
-          // If error says no backtest results, try to restore from current data
-          if (errorMsg.includes('No backtest results available') && window.currentBacktestData) {
-            const storedParams = sessionStorage.getItem('backtestParams');
-            if (storedParams) {
-              try {
-                const params = JSON.parse(storedParams);
-                // Show progress modal for restore
-                showBacktestModal();
-                setBacktestProgress(0, 'Restoring backtest state...', '');
-                
-                // Poll progress while restoring
-                const pollId = setInterval(async () => {
-                  try {
-                    const r = await fetch('/api/progress');
-                    const p = await r.json();
-                    if (p.phase === 'indicators') {
-                      setBacktestProgress(3, 'Computing indicators...', 'EMA, ATR, ADX, VWAP...');
-                    } else if (p.phase === 'backtest') {
-                      const pct = Math.max(5, Math.min(99, p.percent));
-                      const detail = `${p.trades} trades  |  PnL: $${p.pnl.toLocaleString(undefined,{minimumFractionDigits:2})}  |  ${(p.bars_done||0).toLocaleString()} / ${(p.total_bars||0).toLocaleString()} bars`;
-                      setBacktestProgress(pct, 'Running backtest...', detail);
-                    } else if (p.phase === 'done') {
-                      clearInterval(pollId);
-                      setBacktestProgress(100, 'Complete', '');
-                    }
-                  } catch {}
-                }, 400);
-                
-                const restoreRes = await fetch('/api/restore-backtest', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ params: params, data_file: null })
-                });
-                
-                clearInterval(pollId);
-                hideBacktestModal();
-                
-                if (restoreRes.ok) {
-                  // Retry loading the chart
-                  const retryRes = await fetch(`/api/trade-chart/${idx}`);
-                  if (retryRes.ok) {
-                    const data = await retryRes.json();
-                    chartTotalTrades = data.total_trades;
-                    renderTradeChart(data);
-                    return;
-                  }
-                }
-              } catch (e) {
-                console.error('Error restoring backtest:', e);
-                hideBacktestModal();
-              }
-            }
-          }
-          
           await showAlert('Error loading chart: ' + errorMsg + '\n\nTip: Re-run the backtest to view trade charts.', 'Chart Error');
           return;
         }
-        const data = await res.json();
-        chartTotalTrades = data.total_trades;
-        renderTradeChart(data);
+        const apiData = await res.json();
+        chartTotalTrades = apiData.total_trades;
+        renderTradeChart(apiData);
       } catch (e) {
         await showAlert('Error: ' + e.message, 'Chart Error');
       }
@@ -1756,6 +1712,23 @@
           // Render immediately
           renderResults(data);
           setTimeout(() => resizeAllCharts(), 100);
+          // Restore server state so trade charts work when clicking the trade log (skip if we just ran and redirected)
+          const justRan = sessionStorage.getItem('backtestJustRan');
+          sessionStorage.removeItem('backtestJustRan');
+          if (!justRan) {
+            const storedParams = sessionStorage.getItem('backtestParams');
+            if (storedParams) {
+              try {
+                const params = JSON.parse(storedParams);
+                window.currentBacktestParams = params;
+                fetch('/api/restore-backtest', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ params: params, data_file: params.data_file ?? null })
+                }).catch(e => console.warn('[STATS] Restore for trade charts:', e.message));
+              } catch (e) { /* ignore */ }
+            }
+          }
         } catch (e) {
           console.error('[STATS] Error parsing stored data:', e);
         }

@@ -47,9 +47,10 @@
       -webkit-app-region: drag;
     }
 
-    /* Custom toggle */
+    /* Custom toggle (transform layer helps Qt WebEngine repaint on checked change) */
     .toggle { position: relative; width: 36px; height: 20px; appearance: none;
-      background: #475569; border-radius: 10px; cursor: pointer; transition: background 0.2s; }
+      background: #475569; border-radius: 10px; cursor: pointer; transition: background 0.2s;
+      transform: translateZ(0); }
     .toggle:checked { background: #3b82f6; }
     .toggle::after { content: ''; position: absolute; top: 2px; left: 2px;
       width: 16px; height: 16px; background: white; border-radius: 50%; transition: left 0.2s; }
@@ -1020,6 +1021,18 @@
                   runPropSimulation();
                 }
               }, 500);
+              // Restore server state so trade charts work when clicking the trade log
+              const storedParams = sessionStorage.getItem('backtestParams');
+              if (storedParams) {
+                try {
+                  const params = JSON.parse(storedParams);
+                  fetch('/api/restore-backtest', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ params: params, data_file: params.data_file ?? null })
+                  }).catch(() => {});
+                } catch (e) { /* ignore */ }
+              }
             }, 200);
           } catch (e) {
             console.error('[STATS] Error parsing stored data:', e);
@@ -1081,6 +1094,15 @@
       // Initialize DOM references first
       initDOMRefs();
       bindStatTooltipDelegation();
+
+      // Force repaint of custom toggles on change (Qt WebEngine often doesn't repaint until focus moves)
+      document.addEventListener('change', (e) => {
+        if (e.target.classList && e.target.classList.contains('toggle')) {
+          const el = e.target;
+          el.style.transform = 'translateZ(0)';
+          requestAnimationFrame(() => { el.style.transform = ''; });
+        }
+      });
 
       // Eval/Funded trade source dropdowns: blur on change so option highlight doesn't stick in WebEngine
       const evalSource = document.getElementById('prop-eval-source');
@@ -1706,6 +1728,7 @@
         window.currentBacktestParams = params;
         sessionStorage.setItem('backtestData', JSON.stringify(data));
         sessionStorage.setItem('backtestParams', JSON.stringify(params));
+        sessionStorage.setItem('backtestJustRan', '1'); // Stats page can skip restore
         console.log('[BACKTEST] Stored backtest data, redirecting to stats page');
         
         // Hide the modal
@@ -2092,6 +2115,15 @@
       $chartViewer.classList.remove('hidden');
       $chartViewer.style.position = 'relative';
 
+      // Use embedded trade_charts from backtest data when available (no server call)
+      const data = window.currentBacktestData;
+      if (data && data.trade_charts && Array.isArray(data.trade_charts) && data.trade_charts[idx]) {
+        const chartData = data.trade_charts[idx];
+        chartTotalTrades = chartData.total_trades;
+        renderTradeChart(chartData);
+        return;
+      }
+
       try {
         const res = await fetch(`/api/trade-chart/${idx}`);
         if (!res.ok) {
@@ -2099,9 +2131,9 @@
           await showAlert('Error loading chart: ' + (err.error || res.statusText), 'Chart Error');
           return;
         }
-        const data = await res.json();
-        chartTotalTrades = data.total_trades;
-        renderTradeChart(data);
+        const apiData = await res.json();
+        chartTotalTrades = apiData.total_trades;
+        renderTradeChart(apiData);
       } catch (e) {
         await showAlert('Error: ' + e.message, 'Chart Error');
       }
@@ -4745,6 +4777,10 @@
         }
         // Load parameters into the backtest form
         populateForm(saved.params);
+        // Always enable consec loss stop when loading a strategy
+        saved.params.EnableConsecutiveLossStop = true;
+        const consecCb = document.querySelector('input[name="EnableConsecutiveLossStop"]');
+        if (consecCb) consecCb.checked = true;
         
         // Store params reference
         window.currentBacktestParams = saved.params;

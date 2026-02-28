@@ -58,6 +58,8 @@
         <div id="saved-backtests-list" class="space-y-1.5 mb-3 px-2"></div>
         <button id="save-backtest-btn" class="w-full py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors">Save Current Settings</button>
         <p class="text-[10px] text-slate-500 mt-2 px-2">Select a preset and click Share to add it to the community.</p>
+        <h3 class="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider px-2 mt-4">Optimizer Templates</h3>
+        <p class="text-[10px] text-slate-500 px-2">Share or import optimization templates (method, validation, param ranges) in the sections below.</p>
       </div>
     </aside>
 
@@ -82,8 +84,43 @@
               <label class="block text-xs text-slate-500 mb-1">Description (optional)</label>
               <input type="text" id="share-description" placeholder="e.g. Best for NQ range" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
             </div>
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Tags (comma-separated; add existing or create new)</label>
+              <input type="text" id="share-tags" list="share-tags-datalist" placeholder="e.g. scalping, NQ, trend" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
+              <datalist id="share-tags-datalist"></datalist>
+            </div>
             <button id="share-btn" class="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium rounded transition-colors shrink-0">
               Share to Community
+            </button>
+          </div>
+        </div>
+
+        <!-- Share optimization template -->
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mb-6">
+          <h2 class="text-lg font-semibold text-slate-100 mb-3">Share Optimization Template</h2>
+          <p class="text-sm text-slate-400 mb-4">Share an optimizer template (method, validation, objective, param ranges) so others can run the same optimization.</p>
+          <div class="flex flex-wrap gap-3 items-end">
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Template</label>
+              <select id="share-opt-template-select" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none">
+                <option value="">— select a template —</option>
+              </select>
+            </div>
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Your name (optional)</label>
+              <input type="text" id="share-opt-author" placeholder="Anonymous" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
+            </div>
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Description (optional)</label>
+              <input type="text" id="share-opt-description" placeholder="e.g. TPE + CPCV pass rate" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
+            </div>
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs text-slate-500 mb-1">Tags (comma-separated)</label>
+              <input type="text" id="share-opt-tags" list="share-opt-tags-datalist" placeholder="e.g. TPE, CPCV" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
+              <datalist id="share-opt-tags-datalist"></datalist>
+            </div>
+            <button id="share-opt-btn" class="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-sm font-medium rounded transition-colors shrink-0">
+              Share Template
             </button>
           </div>
         </div>
@@ -95,8 +132,29 @@
             <button id="refresh-btn" class="text-sm text-slate-400 hover:text-slate-200 transition-colors">Refresh</button>
           </div>
 
+          <div id="community-filter-bar" class="mb-4 flex flex-wrap items-center gap-2">
+            <span class="text-xs text-slate-500 mr-1">Filter by tag:</span>
+            <button type="button" class="filter-tag-btn px-2.5 py-1 text-xs rounded-full border transition-colors bg-slate-800 border-slate-600 text-slate-300 hover:border-slate-500" data-tag="">All</button>
+            <div id="community-filter-tags"></div>
+          </div>
+
           <div id="community-status" class="mb-4"></div>
           <div id="community-presets" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
+        </div>
+
+        <!-- Shared optimization templates -->
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-6 mt-6">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-lg font-semibold text-slate-100">Shared Optimization Templates</h2>
+            <button id="refresh-opt-btn" class="text-sm text-slate-400 hover:text-slate-200 transition-colors">Refresh</button>
+          </div>
+          <div id="community-opt-filter-bar" class="mb-4 flex flex-wrap items-center gap-2">
+            <span class="text-xs text-slate-500 mr-1">Filter by tag:</span>
+            <button type="button" class="filter-opt-tag-btn px-2.5 py-1 text-xs rounded-full border transition-colors bg-slate-800 border-slate-600 text-slate-300 hover:border-slate-500" data-tag="">All</button>
+            <div id="community-opt-filter-tags"></div>
+          </div>
+          <div id="community-opt-status" class="mb-4"></div>
+          <div id="community-opt-templates" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
         </div>
       </div>
     </main>
@@ -144,12 +202,19 @@
       return res.json();
     }
 
-    async function getCommunityPresets() {
-      const res = await fetch('/api/community/presets');
+    async function getCommunityPresets(tags) {
+      const url = tags && tags.length ? '/api/community/presets?tags=' + encodeURIComponent(tags.join(',')) : '/api/community/presets';
+      const res = await fetch(url);
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.error || res.statusText);
       }
+      return res.json();
+    }
+
+    async function getCommunityTags() {
+      const res = await fetch('/api/community/tags');
+      if (!res.ok) return { tags: [] };
       return res.json();
     }
 
@@ -203,6 +268,72 @@
       return res.json();
     }
 
+    async function getOptimizerTemplates() {
+      const res = await fetch('/api/optimizer-templates');
+      const data = await res.json();
+      return data.templates || [];
+    }
+
+    async function getCommunityOptimizerTemplates(tags) {
+      const url = tags && tags.length ? '/api/community/optimizer-templates?tags=' + encodeURIComponent(tags.join(',')) : '/api/community/optimizer-templates';
+      const res = await fetch(url);
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    }
+
+    async function getCommunityOptimizerTemplateTags() {
+      const res = await fetch('/api/community/optimizer-template-tags');
+      if (!res.ok) return { tags: [] };
+      return res.json();
+    }
+
+    async function getCommunityOptimizerTemplate(id) {
+      const res = await fetch(`/api/community/optimizer-templates/${id}`);
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    }
+
+    async function saveOptimizerTemplateLocally(template) {
+      const config = template.config || {};
+      const name = (template.name || '').trim() || 'Imported template';
+      if (Object.keys(config).length === 0) {
+        throw new Error('Template has no configuration data.');
+      }
+      const res = await fetch('/api/save-optimizer-template', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, config }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || res.statusText || 'Save failed');
+      }
+      const data = await res.json();
+      if (data && !data.success) {
+        throw new Error(data.error || 'Save failed');
+      }
+      return data;
+    }
+
+    async function shareOptimizerTemplateToCommunity(body) {
+      const res = await fetch('/api/community/optimizer-templates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    }
+
     // ── Render ──
     function renderCommunityStatus(configured) {
       const el = document.getElementById('community-status');
@@ -230,6 +361,9 @@
         container.innerHTML = '<p class="text-slate-500 col-span-full py-8 text-center">No shared presets yet. Be the first to share!</p>';
         return;
       }
+      const tagPills = (p) => (p.tags || []).length
+        ? (p.tags || []).map(t => `<span class="inline-block px-1.5 py-0.5 text-[10px] rounded bg-slate-700 text-slate-300 mr-1 mb-1">${escapeHtml(t)}</span>`).join('')
+        : '';
       container.innerHTML = presets.map(p => {
         const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
         const desc = (p.description || '').slice(0, 100);
@@ -239,6 +373,7 @@
               <div class="min-w-0 flex-1">
                 <h3 class="font-medium text-slate-100 truncate">${escapeHtml(p.name)}</h3>
                 <p class="text-xs text-slate-500 mt-1">${escapeHtml(p.author_name)} · ${date}</p>
+                ${tagPills(p) ? `<div class="flex flex-wrap mt-1.5">${tagPills(p)}</div>` : ''}
                 ${desc ? `<p class="text-sm text-slate-400 mt-2 line-clamp-2">${escapeHtml(desc)}</p>` : ''}
               </div>
               <button class="import-btn shrink-0 px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium rounded transition-colors" data-id="${p.id}">
@@ -251,6 +386,71 @@
       container.querySelectorAll('.import-btn').forEach(btn => {
         btn.addEventListener('click', () => importPreset(btn.dataset.id));
       });
+    }
+
+    let selectedOptFilterTag = '';
+    let communityOptTagsList = [];
+
+    function renderCommunityOptTemplates(templates, configured) {
+      const container = document.getElementById('community-opt-templates');
+      const statusEl = document.getElementById('community-opt-status');
+      if (!container) return;
+      if (statusEl) statusEl.innerHTML = '';
+      if (!configured) {
+        container.innerHTML = '';
+        return;
+      }
+      if (!templates || templates.length === 0) {
+        container.innerHTML = '<p class="text-slate-500 col-span-full py-8 text-center">No shared optimization templates yet.</p>';
+        return;
+      }
+      const tagPills = (t) => (t.tags || []).length
+        ? (t.tags || []).map(tag => `<span class="inline-block px-1.5 py-0.5 text-[10px] rounded bg-slate-700 text-slate-300 mr-1 mb-1">${escapeHtml(tag)}</span>`).join('')
+        : '';
+      container.innerHTML = templates.map(t => {
+        const date = t.created_at ? new Date(t.created_at).toLocaleDateString() : '';
+        const desc = (t.description || '').slice(0, 100);
+        return `
+          <div class="bg-slate-800 border border-slate-700 rounded-lg p-4 hover:border-slate-600 transition-colors">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <h3 class="font-medium text-slate-100 truncate">${escapeHtml(t.name)}</h3>
+                <p class="text-xs text-slate-500 mt-1">${escapeHtml(t.author_name)} · ${date}</p>
+                ${tagPills(t) ? `<div class="flex flex-wrap mt-1.5">${tagPills(t)}</div>` : ''}
+                ${desc ? `<p class="text-sm text-slate-400 mt-2 line-clamp-2">${escapeHtml(desc)}</p>` : ''}
+              </div>
+              <button class="import-opt-btn shrink-0 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium rounded transition-colors" data-id="${t.id}">
+                Import
+              </button>
+            </div>
+          </div>`;
+      }).join('');
+      container.querySelectorAll('.import-opt-btn').forEach(btn => {
+        btn.addEventListener('click', () => importOptimizerTemplate(btn.dataset.id));
+      });
+    }
+
+    function renderOptFilterBar(allTags) {
+      communityOptTagsList = allTags || [];
+      const container = document.getElementById('community-opt-filter-tags');
+      const allBtn = document.querySelector('.filter-opt-tag-btn[data-tag=""]');
+      if (!container || !allBtn) return;
+      allBtn.classList.toggle('bg-amber-600', !selectedOptFilterTag);
+      allBtn.classList.toggle('border-amber-500', !selectedOptFilterTag);
+      allBtn.classList.toggle('text-white', !selectedOptFilterTag);
+      allBtn.classList.toggle('bg-slate-800', !!selectedOptFilterTag);
+      allBtn.classList.toggle('border-slate-600', !!selectedOptFilterTag);
+      allBtn.classList.toggle('text-slate-300', !!selectedOptFilterTag);
+      container.innerHTML = (allTags || []).map(tag => {
+        const active = selectedOptFilterTag === tag;
+        return `<button type="button" class="filter-opt-tag-btn px-2.5 py-1 text-xs rounded-full border transition-colors ${active ? 'bg-amber-600 border-amber-500 text-white' : 'bg-slate-800 border-slate-600 text-slate-300 hover:border-slate-500'}" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`;
+      }).join('');
+    }
+
+    function onFilterOptTagClick(tag) {
+      selectedOptFilterTag = tag || '';
+      renderOptFilterBar(communityOptTagsList);
+      loadAndRenderCommunityOpt();
     }
 
     function escapeHtml(s) {
@@ -268,6 +468,17 @@
         renderSavedBacktestsList();
       } catch (e) {
         await showAlert('Error importing: ' + e.message, 'Import Error');
+      }
+    }
+
+    async function importOptimizerTemplate(id) {
+      try {
+        const template = await getCommunityOptimizerTemplate(id);
+        await saveOptimizerTemplateLocally(template);
+        await showAlert(`"${template.name}" has been saved to your Optimizer Templates.`, 'Imported');
+        renderShareOptTemplateDropdown(await getOptimizerTemplates());
+      } catch (e) {
+        await showAlert('Error importing template: ' + e.message, 'Import Error');
       }
     }
 
@@ -308,16 +519,30 @@
       renderShareDropdown(backtests);
     }
 
+    function renderShareOptTemplateDropdown(templates) {
+      const sel = document.getElementById('share-opt-template-select');
+      if (!sel) return;
+      const opts = (templates || []).map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`).join('');
+      sel.innerHTML = '<option value="">— select a template —</option>' + opts;
+    }
+
+    function getShareTagsArray() {
+      const raw = document.getElementById('share-tags')?.value?.trim() || '';
+      return raw ? raw.split(',').map(t => t.trim()).filter(Boolean) : [];
+    }
+
     async function sharePresetById(id) {
       try {
         const preset = await getSavedBacktest(id);
         const author = document.getElementById('share-author')?.value?.trim() || 'Anonymous';
         const description = document.getElementById('share-description')?.value?.trim() || '';
+        const tags = getShareTagsArray();
         await sharePresetToCommunity({
           name: preset.name,
           params: preset.params || {},
           author_name: author,
           description,
+          tags,
         });
         await showAlert(`"${preset.name}" has been shared to the community.`, 'Shared');
         loadAndRenderCommunity();
@@ -336,14 +561,124 @@
       await sharePresetById(id);
     }
 
+    function getShareOptTagsArray() {
+      const raw = document.getElementById('share-opt-tags')?.value?.trim() || '';
+      return raw ? raw.split(',').map(t => t.trim()).filter(Boolean) : [];
+    }
+
+    async function shareOptimizerTemplateById(id) {
+      try {
+        const res = await fetch(`/api/optimizer-template/${id}`);
+        if (!res.ok) throw new Error('Template not found');
+        const template = await res.json();
+        const author = document.getElementById('share-opt-author')?.value?.trim() || 'Anonymous';
+        const description = document.getElementById('share-opt-description')?.value?.trim() || '';
+        const tags = getShareOptTagsArray();
+        await shareOptimizerTemplateToCommunity({
+          name: template.name,
+          config: template.config || {},
+          author_name: author,
+          description,
+          tags,
+        });
+        await showAlert(`"${template.name}" has been shared to the community.`, 'Shared');
+        loadAndRenderCommunityOpt();
+      } catch (e) {
+        await showAlert('Error sharing template: ' + e.message, 'Share Error');
+      }
+    }
+
+    async function doShareOptFromForm() {
+      const sel = document.getElementById('share-opt-template-select');
+      const id = sel?.value;
+      if (!id) {
+        await showAlert('Select an optimizer template to share first.', 'Share');
+        return;
+      }
+      await shareOptimizerTemplateById(id);
+    }
+
+    let selectedFilterTag = '';
+    let communityTagsList = [];
+
+    function renderFilterBar(allTags) {
+      communityTagsList = allTags || [];
+      const container = document.getElementById('community-filter-tags');
+      const allBtn = document.querySelector('.filter-tag-btn[data-tag=""]');
+      if (!container || !allBtn) return;
+      allBtn.classList.toggle('bg-purple-600', !selectedFilterTag);
+      allBtn.classList.toggle('border-purple-500', !selectedFilterTag);
+      allBtn.classList.toggle('text-white', !selectedFilterTag);
+      allBtn.classList.toggle('bg-slate-800', !!selectedFilterTag);
+      allBtn.classList.toggle('border-slate-600', !!selectedFilterTag);
+      allBtn.classList.toggle('text-slate-300', !!selectedFilterTag);
+      container.innerHTML = (allTags || []).map(tag => {
+        const active = selectedFilterTag === tag;
+        return `<button type="button" class="filter-tag-btn px-2.5 py-1 text-xs rounded-full border transition-colors ${active ? 'bg-purple-600 border-purple-500 text-white' : 'bg-slate-800 border-slate-600 text-slate-300 hover:border-slate-500'}" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`;
+      }).join('');
+    }
+
+    function onFilterTagClick(tag) {
+      selectedFilterTag = tag || '';
+      renderFilterBar(communityTagsList);
+      loadAndRenderCommunity();
+    }
+
+    function populateShareTagsDatalist(tags) {
+      const dl = document.getElementById('share-tags-datalist');
+      if (!dl) return;
+      dl.innerHTML = (tags || []).map(t => `<option value="${escapeHtml(t)}">`).join('');
+    }
+
+    function populateShareOptTagsDatalist(tags) {
+      const dl = document.getElementById('share-opt-tags-datalist');
+      if (!dl) return;
+      dl.innerHTML = (tags || []).map(t => `<option value="${escapeHtml(t)}">`).join('');
+    }
+
+    async function loadAndRenderCommunityOpt() {
+      const status = await getCommunityStatus();
+      const configured = status.configured === true;
+      const statusEl = document.getElementById('community-opt-status');
+      if (statusEl && !configured) {
+        statusEl.innerHTML = '';
+      }
+      if (!configured) {
+        renderCommunityOptTemplates([], false);
+        return;
+      }
+      try {
+        const [data, tagsData] = await Promise.all([
+          getCommunityOptimizerTemplates(selectedOptFilterTag ? [selectedOptFilterTag] : null),
+          getCommunityOptimizerTemplateTags(),
+        ]);
+        const allTags = tagsData.tags || [];
+        renderOptFilterBar(allTags);
+        populateShareOptTagsDatalist(allTags);
+        renderCommunityOptTemplates(data.templates || [], true);
+      } catch (e) {
+        if (statusEl) {
+          statusEl.innerHTML = `<div class="bg-red-500/10 border border-red-500/30 rounded-lg p-4 text-red-200 text-sm">Error: ${escapeHtml(e.message)}</div>`;
+        }
+        renderCommunityOptTemplates([], true);
+      }
+    }
+
     async function loadAndRenderCommunity() {
       const status = await getCommunityStatus();
       const configured = status.configured === true;
       renderCommunityStatus(configured);
       if (configured) {
         try {
-          const data = await getCommunityPresets();
+          const [data, tagsData] = await Promise.all([
+            getCommunityPresets(selectedFilterTag ? [selectedFilterTag] : null),
+            getCommunityTags(),
+          ]);
+          const allTags = tagsData.tags || [];
+          renderFilterBar(allTags);
+          populateShareTagsDatalist(allTags);
           renderCommunityPresets(data.presets || [], true);
+          await loadAndRenderCommunityOpt();
         } catch (e) {
           renderCommunityStatus(false);
           document.getElementById('community-status').innerHTML = `
@@ -367,10 +702,22 @@
       }
 
       await renderSavedBacktestsList();
+      const optTemplates = await getOptimizerTemplates();
+      renderShareOptTemplateDropdown(optTemplates);
       await loadAndRenderCommunity();
 
       document.getElementById('share-btn')?.addEventListener('click', doShareFromForm);
       document.getElementById('refresh-btn')?.addEventListener('click', () => loadAndRenderCommunity());
+      document.getElementById('community-filter-bar')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.filter-tag-btn');
+        if (btn) onFilterTagClick(btn.dataset.tag || '');
+      });
+      document.getElementById('share-opt-btn')?.addEventListener('click', doShareOptFromForm);
+      document.getElementById('refresh-opt-btn')?.addEventListener('click', () => loadAndRenderCommunityOpt());
+      document.getElementById('community-opt-filter-bar')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.filter-opt-tag-btn');
+        if (btn) onFilterOptTagClick(btn.dataset.tag || '');
+      });
       document.getElementById('save-backtest-btn')?.addEventListener('click', () => {
         window.location.href = '/';
       });
