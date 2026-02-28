@@ -1716,10 +1716,25 @@
 
         const data = await res.json();
         
-        // Store backtest data in sessionStorage before redirecting
+        // Store backtest data in sessionStorage before redirecting (full data kept in memory)
         window.currentBacktestData = data;
         window.currentBacktestParams = params;
-        sessionStorage.setItem('backtestData', JSON.stringify(data));
+        try {
+          sessionStorage.setItem('backtestData', JSON.stringify(data));
+          sessionStorage.removeItem('backtestDataTrimmed');
+        } catch (storageErr) {
+          if (storageErr.name === 'QuotaExceededError' || storageErr.code === 22 || (storageErr.message && storageErr.message.toLowerCase().includes('quota'))) {
+            const trimmed = Object.assign({}, data, { trade_charts: [] });
+            try {
+              sessionStorage.setItem('backtestData', JSON.stringify(trimmed));
+              sessionStorage.setItem('backtestDataTrimmed', '1');
+              console.warn('[BACKTEST] sessionStorage quota exceeded; stored without trade_charts. Trade charts will load from server on Stats page.');
+            } catch (e2) {
+              sessionStorage.removeItem('backtestData');
+              sessionStorage.removeItem('backtestDataTrimmed');
+            }
+          } else { throw storageErr; }
+        }
         sessionStorage.setItem('backtestParams', JSON.stringify(params));
         sessionStorage.setItem('backtestJustRan', '1'); // Stats page can skip restore
         console.log('[BACKTEST] Stored backtest data, redirecting to stats page');
@@ -4583,10 +4598,14 @@
       const backtestsWithParams = await Promise.all(
         savedBacktests.map(async (bt) => {
           try {
-            const res = await fetch(`/api/saved-backtest/${bt.id}`);
+            const res = await fetch(`/api/saved-backtest/${bt.id}?t=${Date.now()}`);
             if (res.ok) {
               const fullData = await res.json();
-              const hasBacktestData = fullData.data && fullData.data.stats && Object.keys(fullData.data.stats).length > 0;
+              const hasBacktestData = fullData.data && typeof fullData.data === 'object' && (
+                (fullData.data.stats && Object.keys(fullData.data.stats).length > 0) ||
+                (Array.isArray(fullData.data.trades) && fullData.data.trades.length > 0) ||
+                (Array.isArray(fullData.data.equity_curve) && fullData.data.equity_curve.length > 0)
+              );
               return { 
                 ...bt, 
                 params: fullData.params || null,

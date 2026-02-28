@@ -826,9 +826,10 @@ async def ensure_saved_backtest_has_data(backtest_id: str, request: Request):
         with open(file_path, 'r') as f:
             data = json.load(f)
         
-        # Check if it already has backtest data
-        if data.get("data") and isinstance(data.get("data"), dict):
-            # Already has data, return it
+        # Skip re-run if file already has backtest result (any dict under "data")
+        saved_data = data.get("data")
+        if isinstance(saved_data, dict):
+            print(f"[ENSURE BACKTEST] ✓ File already has backtest data, skipping run")
             return {"has_data": True, "data": data["data"], "params": data.get("params")}
         
         # No data, need to run backtest

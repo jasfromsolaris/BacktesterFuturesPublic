@@ -1242,10 +1242,24 @@
         setBacktestProgress(100, 'Rendering results...', '');
         const data = await res.json();
         
-        // Store backtest data in sessionStorage
+        // Store backtest data in sessionStorage (avoid quota by storing trimmed if needed)
         window.currentBacktestData = data;
         window.currentBacktestParams = params;
-        sessionStorage.setItem('backtestData', JSON.stringify(data));
+        try {
+          sessionStorage.setItem('backtestData', JSON.stringify(data));
+          sessionStorage.removeItem('backtestDataTrimmed');
+        } catch (storageErr) {
+          if (storageErr.name === 'QuotaExceededError' || storageErr.code === 22 || (storageErr.message && storageErr.message.toLowerCase().includes('quota'))) {
+            const trimmed = Object.assign({}, data, { trade_charts: [] });
+            try {
+              sessionStorage.setItem('backtestData', JSON.stringify(trimmed));
+              sessionStorage.setItem('backtestDataTrimmed', '1');
+            } catch (e2) {
+              sessionStorage.removeItem('backtestData');
+              sessionStorage.removeItem('backtestDataTrimmed');
+            }
+          } else { throw storageErr; }
+        }
         sessionStorage.setItem('backtestParams', JSON.stringify(params));
         
         // Hide modal after a brief delay
@@ -1338,7 +1352,11 @@
             const res = await fetch(`/api/saved-backtest/${bt.id}`);
             if (res.ok) {
               const fullData = await res.json();
-              const hasBacktestData = fullData.data && fullData.data.stats && Object.keys(fullData.data.stats).length > 0;
+              const hasBacktestData = fullData.data && typeof fullData.data === 'object' && (
+                (fullData.data.stats && Object.keys(fullData.data.stats).length > 0) ||
+                (Array.isArray(fullData.data.trades) && fullData.data.trades.length > 0) ||
+                (Array.isArray(fullData.data.equity_curve) && fullData.data.equity_curve.length > 0)
+              );
               return { 
                 ...bt, 
                 params: fullData.params || null,
@@ -1474,7 +1492,7 @@
     async function loadSavedBacktest(id) {
       try {
         // First check if it has data
-        const checkRes = await fetch(`/api/saved-backtest/${id}`);
+        const checkRes = await fetch(`/api/saved-backtest/${id}?t=${Date.now()}`);
         if (!checkRes.ok) {
           await showAlert('Error loading saved backtest', 'Error');
           return;
@@ -1485,7 +1503,12 @@
         const currentParams = window.currentBacktestParams || (sessionStorage.getItem('backtestParams') ? JSON.parse(sessionStorage.getItem('backtestParams')) : null);
         const isSameBacktest = currentParams && checkData.params && paramsEqual(currentParams, checkData.params);
         
-        if (checkData.data && checkData.data.stats) {
+        const hasExistingData = checkData.data && typeof checkData.data === 'object' && (
+          checkData.data.stats !== undefined ||
+          Array.isArray(checkData.data.trades) ||
+          Array.isArray(checkData.data.equity_curve)
+        );
+        if (hasExistingData) {
           // Already has full backtest data, render it instantly (no backtest run)
           window.currentBacktestData = checkData.data;
           window.currentBacktestParams = checkData.params;
@@ -1495,20 +1518,23 @@
           }
           renderResults(checkData.data);
           setTimeout(() => resizeAllCharts(), 200);
-          // Restore this preset on the server so trade charts match the displayed list
-          (async () => {
-            try {
-              const params = checkData.params || {};
-              const dataFile = params.data_file ?? null;
-              await fetch('/api/restore-backtest', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ params: params, data_file: dataFile })
-              });
-            } catch (e) {
-              console.error('[STATS] Restore for trade charts failed:', e);
-            }
-          })();
+          // Only re-run backtest on server for trade charts if we don't already have embedded trade_charts
+          const hasEmbeddedCharts = Array.isArray(checkData.data.trade_charts) && checkData.data.trade_charts.length > 0;
+          if (!hasEmbeddedCharts) {
+            (async () => {
+              try {
+                const params = checkData.params || {};
+                const dataFile = params.data_file ?? null;
+                await fetch('/api/restore-backtest', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ params: params, data_file: dataFile })
+                });
+              } catch (e) {
+                console.error('[STATS] Restore for trade charts failed:', e);
+              }
+            })();
+          }
         } else if (checkData.params) {
           // No data but has params - need to run backtest
           // Check if we already have this backtest loaded
@@ -1564,7 +1590,21 @@
               // Backtest completed and saved
               window.currentBacktestData = ensureData.data;
               window.currentBacktestParams = ensureData.params;
-              sessionStorage.setItem('backtestData', JSON.stringify(ensureData.data));
+              try {
+                sessionStorage.setItem('backtestData', JSON.stringify(ensureData.data));
+                sessionStorage.removeItem('backtestDataTrimmed');
+              } catch (storageErr) {
+                if (storageErr.name === 'QuotaExceededError' || storageErr.code === 22 || (storageErr.message && storageErr.message.toLowerCase().includes('quota'))) {
+                  const trimmed = Object.assign({}, ensureData.data, { trade_charts: [] });
+                  try {
+                    sessionStorage.setItem('backtestData', JSON.stringify(trimmed));
+                    sessionStorage.setItem('backtestDataTrimmed', '1');
+                  } catch (e2) {
+                    sessionStorage.removeItem('backtestData');
+                    sessionStorage.removeItem('backtestDataTrimmed');
+                  }
+                }
+              }
               if (ensureData.params) {
                 sessionStorage.setItem('backtestParams', JSON.stringify(ensureData.params));
               }
@@ -1705,22 +1745,23 @@
           // Render immediately
           renderResults(data);
           setTimeout(() => resizeAllCharts(), 100);
-          // Restore server state so trade charts work when clicking the trade log (skip if we just ran and redirected)
+          // Restore server state only when we need it for trade charts (no embedded trade_charts)
           const justRan = sessionStorage.getItem('backtestJustRan');
           sessionStorage.removeItem('backtestJustRan');
-          if (!justRan) {
-            const storedParams = sessionStorage.getItem('backtestParams');
-            if (storedParams) {
-              try {
-                const params = JSON.parse(storedParams);
-                window.currentBacktestParams = params;
-                fetch('/api/restore-backtest', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ params: params, data_file: params.data_file ?? null })
-                }).catch(e => console.warn('[STATS] Restore for trade charts:', e.message));
-              } catch (e) { /* ignore */ }
-            }
+          const wasTrimmed = sessionStorage.getItem('backtestDataTrimmed');
+          const hasEmbeddedCharts = Array.isArray(data.trade_charts) && data.trade_charts.length > 0;
+          const storedParams = sessionStorage.getItem('backtestParams');
+          const needRestore = storedParams && !hasEmbeddedCharts && (!justRan || wasTrimmed);
+          if (needRestore) {
+            try {
+              const params = JSON.parse(storedParams);
+              window.currentBacktestParams = params;
+              fetch('/api/restore-backtest', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ params: params, data_file: params.data_file ?? null })
+              }).catch(e => console.warn('[STATS] Restore for trade charts:', e.message));
+            } catch (e) { /* ignore */ }
           }
         } catch (e) {
           console.error('[STATS] Error parsing stored data:', e);
