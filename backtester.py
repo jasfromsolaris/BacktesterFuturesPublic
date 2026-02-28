@@ -605,9 +605,10 @@ class TradeFill:
     """One individual contract fill within a trade set."""
     time: Optional[datetime] = None
     price: float = 0.0
-    reason: str = ""        # "TP1", "TP2", "SL", "TrailingSL", "BreakEven", "TimeExit", etc.
+    reason: str = ""        # "TP1", "TP2", "SL", "TrailingSL", "BreakEven", "DailyLossLimit", etc.
     pnl: float = 0.0
     tp_level: int = 0
+    quantity: int = 0       # contracts in this fill
 
 
 @dataclass
@@ -1029,7 +1030,7 @@ class BananaBacktester:
         tr = self.trade_results[tag]
 
         # Determine exit reason
-        exit_reason = "SL"
+        exit_reason = "InitialStopLoss"
         if tag in self.order_stop_loss_type and not self.order_stop_loss_type[tag]:
             # Not initial SL — could be BE or trailing
             entry_p = tr.entry_price
@@ -1038,7 +1039,7 @@ class BananaBacktester:
             if abs(sl_dist - init_sl_dist) < self.p.TickSize * 2:
                 exit_reason = "BreakEven"
             else:
-                exit_reason = "TrailingSL"
+                exit_reason = "TrailingStopLoss"
 
         tr.is_complete = True
         tr.is_loss = True
@@ -1135,6 +1136,7 @@ class BananaBacktester:
                     reason=r.exit_reason,
                     pnl=r.pnl,
                     tp_level=r.tp_level_hit,
+                    quantity=r.quantity,
                 ))
 
         # Record completed trade
@@ -1654,7 +1656,8 @@ class BananaBacktester:
                     self.daily_drawdown_breached = True
                     target = (self.daily_pnl_high_watermark - self.p.MaxDailyDrawdown) if self.p.TrailingDailyLossLimit else None
                     ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.MaxDailyDrawdown, target_total_d=target)
-                    self.exit_position("MaxDailyLoss_Realtime", i, fill_price=ep)
+                    reason = "TrailingDailyLossLimit" if self.p.TrailingDailyLossLimit else "DailyLossLimit"
+                    self.exit_position(reason, i, fill_price=ep)
                     # fall through to session reset below (matches NT: no return)
 
                 # Profit target (realtime)
@@ -1720,7 +1723,8 @@ class BananaBacktester:
                 if self.position != "flat":
                     target = (self.daily_pnl_high_watermark - self.p.MaxDailyDrawdown) if self.p.TrailingDailyLossLimit else None
                     ep = self._drawdown_exit_fill_price(bar, real_t, self.p.MaxDailyDrawdown, target_total_d=target)
-                    self.exit_position("MaxLossHit", i, fill_price=ep)
+                    reason = "TrailingDailyLossLimit" if self.p.TrailingDailyLossLimit else "DailyLossLimit"
+                    self.exit_position(reason, i, fill_price=ep)
                 continue
 
             if self.p.StopAfterProfitReached > 0 and profit_d >= self.p.StopAfterProfitReached and not self.profit_target_reached:

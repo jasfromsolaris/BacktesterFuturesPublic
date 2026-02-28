@@ -588,17 +588,22 @@ async def get_trade_chart(trade_idx: int):
         "losses": t.losses,
     }
 
-    # Build fill markers
-    fill_markers = []
-    for f in t.fills:
-        if f.time:
-            fill_markers.append({
-                "time": f.time.strftime("%Y-%m-%d %H:%M:%S"),
-                "price": round(f.price, 2),
-                "reason": f.reason,
-                "pnl": round(f.pnl, 2),
-                "tp_level": f.tp_level,
-            })
+    # Build fill markers; consolidate same-time same-price exits
+    raw_fills = [
+        {"time": f.time.strftime("%Y-%m-%d %H:%M:%S"), "price": round(f.price, 2), "reason": f.reason,
+         "pnl": round(f.pnl, 2), "tp_level": f.tp_level, "qty": getattr(f, "quantity", 0) or 1}
+        for f in t.fills if f.time
+    ]
+    # Group by (time, price) to combine multi-contract exits
+    groups = {}
+    for rf in raw_fills:
+        key = (rf["time"], rf["price"])
+        if key not in groups:
+            groups[key] = {**rf, "qty": rf["qty"], "pnl": rf["pnl"]}
+        else:
+            groups[key]["qty"] += rf["qty"]
+            groups[key]["pnl"] += rf["pnl"]
+    fill_markers = list(groups.values())
 
     # TP/SL levels
     levels = []

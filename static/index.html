@@ -1034,8 +1034,11 @@
       document._statTooltipDelegationBound = true;
       const pad = 12;
       const tw = 280;
+      const eventTargetEl = (e) => (e.target && e.target.nodeType === 1) ? e.target : (e.target && e.target.parentElement);
       document.addEventListener('mouseenter', (e) => {
-        const trigger = e.target.closest('.stat-tooltip');
+        const el = eventTargetEl(e);
+        if (!el || typeof el.closest !== 'function') return;
+        const trigger = el.closest('.stat-tooltip');
         if (!trigger) return;
         const tip = trigger.querySelector('.tooltip-text');
         if (!tip) return;
@@ -1061,7 +1064,9 @@
         trigger.classList.add('tooltip-open');
       }, true);
       document.addEventListener('mouseleave', (e) => {
-        const trigger = e.target.closest('.stat-tooltip');
+        const el = eventTargetEl(e);
+        if (!el || typeof el.closest !== 'function') return;
+        const trigger = el.closest('.stat-tooltip');
         if (!trigger) return;
         const container = trigger.closest('#stats-results') || trigger.closest('#funded-results');
         if (container) {
@@ -2173,17 +2178,31 @@
         hovertemplate: `Entry @ ${trade.entry_price.toFixed(2)}<extra></extra>`,
       };
 
+      // Reason display map for clear labels
+      const reasonLabels = {
+        'TP1': 'Profit Target 1', 'TP2': 'Profit Target 2', 'TP3': 'Profit Target 3', 'TP4': 'Profit Target 4', 'TP5': 'Profit Target 5',
+        'InitialStopLoss': 'Initial Stop Loss', 'TrailingStopLoss': 'Trailing Stop Loss', 'BreakEven': 'Break-Even Stop',
+        'SL': 'Initial Stop Loss', 'TrailingSL': 'Trailing Stop Loss',  // legacy
+        'DailyLossLimit': 'Daily Loss Limit', 'TrailingDailyLossLimit': 'Trailing Daily Loss Limit',
+        'MaxDailyLoss_Realtime': 'Daily Loss Limit', 'MaxLossHit': 'Daily Loss Limit',  // legacy
+        'ProfitTarget_Realtime': 'Profit Target (daily)', 'ProfitTargetReached': 'Profit Target (daily)',
+        'TimeExit': 'Time Exit', 'SessionClose': 'Session Close', 'ReverseOnOppositeSignal': 'Reverse Signal',
+      };
+      const getReasonLabel = (r) => reasonLabels[r] || r;
       // Fill markers (TP/SL exits)
-      const fillX = [], fillY = [], fillText = [], fillColors = [], fillSymbols = [];
+      const fillX = [], fillY = [], fillText = [], fillHover = [], fillColors = [], fillSymbols = [];
       for (const f of fill_markers) {
         fillX.push(f.time);
         fillY.push(f.price);
+        const qty = f.qty || 1;
         const pnlStr = f.pnl >= 0 ? `+$${f.pnl.toFixed(2)}` : `$${f.pnl.toFixed(2)}`;
-        fillText.push(`${f.reason} ${pnlStr}`);
+        const reasonLabel = getReasonLabel(f.reason);
+        fillText.push(`${reasonLabel} ${pnlStr}`);
+        fillHover.push(`${qty} contract${qty !== 1 ? 's' : ''} • ${pnlStr} total<br>${reasonLabel}<br>@ $${f.price.toFixed(2)}`);
         if (f.reason.startsWith('TP')) {
           fillColors.push('#22c55e');
           fillSymbols.push('star');
-        } else if (f.reason === 'SL' || f.reason === 'TrailingSL' || f.reason === 'BreakEven') {
+        } else if (['SL','InitialStopLoss','TrailingSL','TrailingStopLoss','BreakEven','DailyLossLimit','TrailingDailyLossLimit','MaxDailyLoss_Realtime','MaxLossHit'].includes(f.reason)) {
           fillColors.push('#ef4444');
           fillSymbols.push('x');
         } else {
@@ -2198,7 +2217,8 @@
         text: fillText,
         textposition: trade.direction === 'Long' ? 'top center' : 'bottom center',
         textfont: { color: '#94a3b8', size: 8 },
-        hovertemplate: '%{text}<br>@ %{y:.2f}<extra></extra>',
+        customdata: fillHover,
+        hovertemplate: '%{customdata}<extra></extra>',
       };
 
       const traces = [candleTrace, fastEmaTrace, slowEmaTrace, entryMarker, fillTrace];
