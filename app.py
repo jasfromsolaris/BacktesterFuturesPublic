@@ -1093,9 +1093,11 @@ async def get_community_tags():
             for t in (row.get("tags") or []):
                 if t and isinstance(t, str):
                     seen.add(t.strip().lower())
-        tags = sorted(seen)
-        return {"tags": tags}
+        return {"tags": sorted(seen)}
     except Exception as e:
+        err_msg = str(e)
+        if "42703" in err_msg or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()):
+            return {"tags": []}
         print(f"[Community] Error fetching tags: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -1109,6 +1111,15 @@ async def get_community_presets(request: Request):
             status_code=503,
             content={"error": "Community sharing not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY."}
         )
+    def _preset_row(row):
+        return {
+            "id": row.get("id"),
+            "name": row.get("name", ""),
+            "description": row.get("description") or "",
+            "author_name": row.get("author_name") or "Anonymous",
+            "created_at": row.get("created_at", ""),
+            "tags": row.get("tags") or [],
+        }
     try:
         tags_param = (request.query_params.get("tags") or "").strip()
         tag_list = [t.strip().lower() for t in tags_param.split(",") if t.strip()] if tags_param else []
@@ -1117,18 +1128,18 @@ async def get_community_presets(request: Request):
         if tag_list:
             q = q.overlaps("tags", tag_list)
         r = q.execute()
-        items = []
-        for row in (r.data or []):
-            items.append({
-                "id": row.get("id"),
-                "name": row.get("name", ""),
-                "description": row.get("description") or "",
-                "author_name": row.get("author_name") or "Anonymous",
-                "created_at": row.get("created_at", ""),
-                "tags": row.get("tags") or [],
-            })
-        return {"presets": items}
+        return {"presets": [_preset_row(row) for row in (r.data or [])]}
     except Exception as e:
+        err_msg = str(e)
+        err_code = getattr(e, "code", None) or (e.args[0] if e.args and isinstance(e.args[0], dict) else {}).get("code")
+        if err_code == "42703" or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()):
+            try:
+                q = client.table("community_presets").select("id,name,description,author_name,created_at").order("created_at", desc=True).limit(100)
+                r = q.execute()
+                return {"presets": [_preset_row(row) for row in (r.data or [])]}
+            except Exception as e2:
+                print(f"[Community] Error fetching presets (fallback): {e2}")
+                return JSONResponse(status_code=500, content={"error": str(e2)})
         print(f"[Community] Error fetching presets: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -1158,6 +1169,26 @@ async def get_community_preset(preset_id: str):
             "tags": row.get("tags") or [],
         }
     except Exception as e:
+        err_msg = str(e)
+        if "42703" in err_msg or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()):
+            try:
+                r = client.table("community_presets").select("id,name,description,author_name,created_at,params").eq("id", preset_id).limit(1).execute()
+                rows = r.data or []
+                if not rows:
+                    return JSONResponse(status_code=404, content={"error": "Preset not found"})
+                row = rows[0]
+                return {
+                    "id": row.get("id"),
+                    "name": row.get("name", ""),
+                    "description": row.get("description") or "",
+                    "author_name": row.get("author_name") or "Anonymous",
+                    "created_at": row.get("created_at", ""),
+                    "params": row.get("params") or {},
+                    "tags": [],
+                }
+            except Exception as e2:
+                print(f"[Community] Error fetching preset (fallback): {e2}")
+                return JSONResponse(status_code=500, content={"error": str(e2)})
         print(f"[Community] Error fetching preset: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -1190,7 +1221,15 @@ async def post_community_preset(request: Request):
             "params": params,
             "tags": tags,
         }
-        r = client.table("community_presets").insert(row).execute()
+        try:
+            r = client.table("community_presets").insert(row).execute()
+        except Exception as insert_err:
+            err_msg = str(insert_err)
+            if "42703" in err_msg or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()):
+                row_no_tags = {k: v for k, v in row.items() if k != "tags"}
+                r = client.table("community_presets").insert(row_no_tags).execute()
+            else:
+                raise insert_err
         rows = r.data or []
         if not rows:
             return JSONResponse(status_code=500, content={"error": "Failed to insert preset"})
