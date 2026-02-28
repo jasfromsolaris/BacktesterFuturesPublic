@@ -63,10 +63,36 @@ def write_version_file(version_override=None):
         print("  Warning: Could not determine version (use --version or ensure git)")
     return False
 
+def build_tailwind_css():
+    """Build static/tailwind.css so the bundled app has Tailwind styles. Skip if npm not available."""
+    tailwind_out = BASE_DIR / "static" / "tailwind.css"
+    if tailwind_out.exists():
+        print("  static/tailwind.css already exists.")
+    try:
+        result = subprocess.run(
+            ["npm", "run", "build:css"],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode == 0:
+            print("  Tailwind CSS built successfully.")
+        else:
+            print("  Warning: npm run build:css failed (stderr: %s). Bundle may lack Tailwind." % (result.stderr or result.stdout or "?"))
+    except FileNotFoundError:
+        print("  Warning: npm not found. Run 'npm install' and 'npm run build:css' to add static/tailwind.css before packaging.")
+    except Exception as e:
+        print("  Warning: Could not build Tailwind: %s" % e)
+
 def build_executable(version_override=None):
     """Build the executable using PyInstaller."""
     print("\nBuilding executable...")
     print("This may take several minutes...")
+    
+    # Build Tailwind CSS so /static/tailwind.css exists in the bundle (required for UI styles)
+    print("Building Tailwind CSS...")
+    build_tailwind_css()
     
     # Write version file before building
     print("Writing version file...")

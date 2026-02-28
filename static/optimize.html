@@ -8,20 +8,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Optimize - BananaAlgo</title>
   <meta name="page-type" content="optimizer-page">
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/tailwind.css">
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: { sans: ['Inter', 'sans-serif'] },
-        }
-      }
-    }
-  </script>
   <style>
     * { box-sizing: border-box; }
     body { font-family: 'Inter', sans-serif; }
@@ -54,6 +44,9 @@
       align-items: center;
       justify-content: center;
       z-index: 1000;
+    }
+    .modal-overlay.hidden {
+      display: none !important;
     }
     .modal-content {
       background: #0f172a;
@@ -1771,7 +1764,14 @@
     window.deleteBacktest = deleteBacktest;
 
     async function saveResultAsSettings(resultParams, rank, score) {
-      const baseParams = await readForm();
+      // Capture base params and data file immediately (before prompt), so we're not affected
+      // by progress updates or table re-renders while the user is entering the name.
+      let baseParams = {};
+      try {
+        baseParams = await readForm();
+      } catch (e) {
+        console.warn('readForm failed, using result params only:', e);
+      }
       const dataFile = document.getElementById('opt-data-file-select')?.value || '';
       const fullParams = { ...baseParams, ...resultParams };
       if (dataFile) fullParams.DataFile = dataFile;
@@ -1781,7 +1781,11 @@
       if (!name || !name.trim()) return;
 
       try {
-        const payload = { name: name.trim(), params: fullParams };
+        const payload = {
+          name: name.trim(),
+          params: fullParams,
+          params_only: true,  // Instant save without running backtest (avoids contention while optimization is running)
+        };
         if (dataFile) payload.data_file = dataFile;
         const res = await fetch('/api/save-backtest', {
           method: 'POST',
@@ -1794,7 +1798,7 @@
           return;
         }
         await renderSavedBacktestsList();
-        await showAlert(`Saved "${name.trim()}" to Saved Settings.`, 'Saved');
+        await showAlert(`Saved "${name.trim()}" to Saved Settings. You can run a backtest from the Backtest page to generate results.`, 'Saved');
       } catch (e) {
         await showAlert('Error saving settings: ' + e.message, 'Save Error');
       }

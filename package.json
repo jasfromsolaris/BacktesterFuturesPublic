@@ -1,0 +1,11 @@
+{
+  "name": "backtester-futures",
+  "private": true,
+  "scripts": {
+    "build:css": "npx tailwindcss -i ./static/css/input.css -o ./static/tailwind.css -m",
+    "build:css:watch": "npx tailwindcss -i ./static/css/input.css -o ./static/tailwind.css -w"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.0"
+  }
+}

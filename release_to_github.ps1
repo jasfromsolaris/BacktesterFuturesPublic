@@ -47,6 +47,14 @@ if ($MacZipPath -and $MacZipPath.Trim() -ne "") {
 }
 
 if (-not $SkipBuild) {
+    # Build Tailwind CSS for production (required; CDN is not used)
+    if (Get-Command npm -ErrorAction SilentlyContinue) {
+        Write-Host "Building Tailwind CSS..." -ForegroundColor Cyan
+        & npm run build:css 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { & npm run build:css }
+    } else {
+        Write-Host "WARNING: npm not found. Run 'npm install' and 'npm run build:css' so static/tailwind.css exists." -ForegroundColor Yellow
+    }
     # Try to remove previous build artifacts (avoids "file in use" if nothing has the folder open)
     foreach ($dir in @("build", "dist")) {
         $path = Join-Path $scriptDir $dir

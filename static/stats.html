@@ -6,20 +6,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Stats - BananaAlgo</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/tailwind.css">
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: { sans: ['Inter', 'sans-serif'] },
-        }
-      }
-    }
-  </script>
   <style>
     * { box-sizing: border-box; }
     body { font-family: 'Inter', sans-serif; }
@@ -124,6 +114,9 @@
       align-items: center;
       justify-content: center;
       z-index: 1000;
+    }
+    .modal-overlay.hidden {
+      display: none !important;
     }
     .modal-content {
       background: #0f172a;

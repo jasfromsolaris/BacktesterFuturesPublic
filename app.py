@@ -882,13 +882,15 @@ async def save_backtest(request: Request):
         params = body.get("params", {})
         backtest_data = body.get("data")  # Optional: include backtest results if available
         data_file = body.get("data_file")  # Optional: data file name for running backtest (e.g. from optimizer)
+        params_only = body.get("params_only", False)  # When True (e.g. save from optimizer during run), skip backtest for instant save
         
         print(f"[SAVE SETTINGS] Name: {name}")
         print(f"[SAVE SETTINGS] Params keys: {list(params.keys()) if params else 'None'}")
         print(f"[SAVE SETTINGS] Has backtest data: {backtest_data is not None}")
+        print(f"[SAVE SETTINGS] Params only (no backtest): {params_only}")
         
-        # If no backtest data, run backtest so every saved file has data
-        if not backtest_data:
+        # If no backtest data and not params_only, run backtest so every saved file has data
+        if not backtest_data and not params_only:
             if bars is None:
                 return JSONResponse(status_code=400, content={
                     "error": "No data loaded. Load data on the Backtest page first, or provide backtest results in the save request."
@@ -951,8 +953,10 @@ async def save_backtest(request: Request):
             "date": datetime.now().isoformat(),
             "params": params,
         }
+        if data_file:
+            settings_data["data_file"] = data_file
         
-        # Always include backtest data (we ran it above if missing)
+        # Include backtest data when we have it (we ran it above unless params_only)
         if backtest_data:
             settings_data["data"] = backtest_data
             settings_data["backtest_date"] = datetime.now().isoformat()
