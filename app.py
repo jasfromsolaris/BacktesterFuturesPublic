@@ -1956,6 +1956,7 @@ _opt_cpcv_groups = 6
 _opt_cpcv_test = 2
 _opt_cpcv_purge = 0.01
 _opt_cpcv_embargo = 0.01
+_opt_min_trades = None  # If set, combos with trades < this get worst score (filter out low-trade overfitting)
 
 # Objectives that require Monte Carlo; WFA/CPCV fold metrics don't include these, so use in-sample MC score
 _opt_mc_only_objectives = frozenset({
@@ -2200,6 +2201,8 @@ CUSTOM_FORMULA_DEFAULT_NAMESPACE = {
     "mc_survival_rate": 0.0, "mc_drawdown_lock_rate": 0.0, "mc_blow_rate_inv": 0.0,
     "mc_blow_rate": 0.0, "mc_roi": 0.0, "mc_cost_efficiency": 0.0,
 }
+# For agent: single source of truth for custom formula variable names (documented in system prompt)
+CUSTOM_FORMULA_VAR_NAMES_STR = ", ".join(sorted(CUSTOM_FORMULA_DEFAULT_NAMESPACE.keys()))
 
 # Indicator-affecting params (changing these requires recomputation)
 INDICATOR_PARAM_KEYS = frozenset([
@@ -2262,6 +2265,7 @@ def _optimizer_process_pool_init(init_data):
     global _opt_mc_sims, _opt_prop_params, _opt_needs_mc, _opt_validation
     global _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
+    global _opt_min_trades
     global _opt_indicator_cache, _opt_result_cache
     global _opt_run_max_result_cache, _opt_run_max_indicator_cache
     _opt_bar_arrays = init_data.get("bar_arrays")
@@ -2281,6 +2285,7 @@ def _optimizer_process_pool_init(init_data):
     _opt_cpcv_test = init_data.get("cpcv_test", 2)
     _opt_cpcv_purge = init_data.get("cpcv_purge", 0.01)
     _opt_cpcv_embargo = init_data.get("cpcv_embargo", 0.01)
+    _opt_min_trades = init_data.get("min_trades")  # int or None
     _opt_run_max_result_cache = init_data.get("max_result_cache")
     _opt_run_max_indicator_cache = init_data.get("max_indicator_cache")
     _opt_indicator_cache.clear()
@@ -2542,6 +2547,10 @@ def evaluate_combo(combo_dict):
     # Drop full trade list to free memory (only count needed for final_result)
     result["trades"] = bt_trades
 
+    # Optional filter: omit results with too few trades (avoids overfitting to low-sample combos)
+    if _opt_min_trades is not None and bt_trades < _opt_min_trades:
+        score = float("-inf") if _opt_direction == "maximize" else float("inf")
+
     # Slim val_info for cache: drop fold_details (heavy per-fold breakdown); keep fold_scores, validation, n_paths
     val_info_slim = {k: v for k, v in val_info.items() if k != "fold_details"}
 
@@ -2781,6 +2790,7 @@ async def api_optimize(request: Request):
         "objective": "profit_factor" | "mc_pass_rate" | "custom" | ...,
         "direction": "maximize" | "minimize",
         "customFormula": "...",       // only when objective == "custom"
+        "minTrades": 30,              // optional: exclude results with fewer trades (0/omit = no filter)
         "mcSims": 2000,
         "params": [ { name, type, min, max, step }, ... ],
         "baseParams": { ... }
@@ -2798,6 +2808,7 @@ async def api_optimize(request: Request):
     global _opt_objective, _opt_custom_formula, _opt_mc_sims, _opt_prop_params, _opt_needs_mc
     global _opt_validation, _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
+    global _opt_min_trades
     global _opt_indicator_cache, _opt_vwap_cache, _opt_result_cache
 
     # ── Progress callback setup (early so we can log initialization) ──
@@ -2892,6 +2903,16 @@ async def api_optimize(request: Request):
         cpcv_test    = val_params.get("n_test_groups", 2)
         cpcv_purge   = val_params.get("purge_pct", 1.0) / 100.0   # UI sends %, we need fraction
         cpcv_embargo  = val_params.get("embargo_pct", 1.0) / 100.0
+        # Optional: exclude results with fewer than this many trades (avoids overfitting to low-sample combos)
+        min_trades_raw = body.get("minTrades")
+        min_trades = None
+        if min_trades_raw is not None:
+            try:
+                n = int(min_trades_raw)
+                if n > 0:
+                    min_trades = n
+            except (TypeError, ValueError):
+                pass
         # Optional memory limit from Settings: max RAM (GB). We convert to cache caps.
         max_ram_gb = body.get("maxRamGb")  # float or None
 
@@ -3189,7 +3210,10 @@ async def api_optimize(request: Request):
         _opt_cpcv_test = cpcv_test
         _opt_cpcv_purge = cpcv_purge
         _opt_cpcv_embargo = cpcv_embargo
+        _opt_min_trades = min_trades
         add_log("  State variables initialized", "success")
+        if min_trades is not None:
+            add_log(f"  Minimum trades filter: excluding results with < {min_trades} trades", "info")
         add_log(_get_memory_log_line(), "info")
 
         # Reset caches for fresh optimization run
@@ -3286,6 +3310,7 @@ async def api_optimize(request: Request):
                         "cpcv_test": cpcv_test,
                         "cpcv_purge": cpcv_purge,
                         "cpcv_embargo": cpcv_embargo,
+                        "min_trades": min_trades,
                         "max_result_cache": _opt_run_max_result_cache,
                         "max_indicator_cache": _opt_run_max_indicator_cache,
                     }
@@ -3561,13 +3586,13 @@ AGENT_TOOLS = [
         "type": "function",
         "function": {
             "name": "run_optimization",
-            "description": "Run parameter optimization. Specify method, objective, budget, params to optimize, and baseParams. Can take several minutes. Returns top results.",
+            "description": "Run parameter optimization. Specify method, objective, budget, params to optimize, and baseParams. Runs to completion (can take several minutes), then returns status 'complete', top results, and a hint to summarize for the user and suggest next steps (e.g. save_settings).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "method": {"type": "string", "description": "Search method: grid (exhaustive, small spaces), random (quick exploration), bayesian or tpe (sample-efficient, good for larger budgets), cmaes, sobol. Choose based on user preference or budget; if unspecified use grid for small param counts else tpe."},
                     "budget": {"type": "integer", "description": "Max evaluations (default 100)"},
-                    "objective": {"type": "string", "description": "profit_factor|mc_pass_rate|sharpe|win_rate|total_pnl| etc."},
+                    "objective": {"type": "string", "description": "profit_factor|mc_pass_rate|sharpe|win_rate|total_pnl|max_drawdown_inv|mc_blow_rate_inv|custom. Use 'custom' when providing customFormula; then the score is the evaluated formula."},
                     "direction": {"type": "string", "description": "maximize or minimize"},
                     "params": {"type": "array", "description": "Params to optimize: [{name, type, min, max, step}, ...]"},
                     "baseParams": {"type": "object", "description": "Base strategy params (from load_saved_settings or defaults)"},
@@ -3579,7 +3604,8 @@ AGENT_TOOLS = [
                     "sessionStartHour": {"type": "integer", "description": "Optional session filter start hour (data TZ)."},
                     "sessionEndHour": {"type": "integer", "description": "Optional session filter end hour (data TZ)."},
                     "maxRamGb": {"type": "number", "description": "Optional max RAM (GB) for caches."},
-                    "customFormula": {"type": "string", "description": "Optional custom objective formula (e.g. profit_factor * win_rate)."},
+                    "customFormula": {"type": "string", "description": "When objective is 'custom', required. Python expression using only the variables listed in the system prompt (Custom objective formula section), e.g. profit_factor * win_rate, 0.7*mc_pass_rate + 0.3*sharpe, or total_pnl / max(1, max_drawdown). Missing metrics (e.g. mc_* when MC not run) are 0."},
+                    "minTrades": {"type": "integer", "description": "Optional. Exclude results with fewer than this many trades (reduces overfitting to low-sample combos). Omit or 0 = no filter. Recommended when optimizing for pass rate or custom scores (e.g. 20–50)."},
                 },
                 "required": ["params", "baseParams"],
             },
@@ -3600,13 +3626,26 @@ AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a fut
 - load_saved_settings(name): Load a preset by name (partial match). Returns params and backtest data. Use exact or unambiguous names from get_context.
 - run_backtest(params, data_file?): Run a backtest. Use params from load_saved_settings or valid StrategyParams keys (see get_context strategy_param_names).
 - run_prop_sim: Monte Carlo (funded stats). Prefer preset_name so the server loads trades. Optional prop_firm_template: bulenox50k, lucidpro50k, lucidblack50k, lucidflex50k, tradeifyselect50kflex. Returns pass_rate, qualification stats.
-- run_optimization: Parameter optimization. Requires params (array of {name, type, min, max, step}) and baseParams. Optional: method, budget, objective, direction, mcSims; propFirmTemplate (bulenox50k, lucidpro50k, etc.) for mc_pass_rate; validation (none|wfa|cpcv) and validationParams; DataFile, sessionStartHour, sessionEndHour, maxRamGb, customFormula. Before calling, output a short sentence stating what you are doing.
+- run_optimization: Parameter optimization. See "How to run optimizations" below. Requires params and baseParams. Optional: method, budget, objective, direction, mcSims, minTrades; propFirmTemplate for mc_pass_rate; validation and validationParams; DataFile, sessionStartHour, sessionEndHour, maxRamGb, customFormula. Before calling, output a short sentence stating what you are doing.
 - save_settings(name, params, data?): Save a new preset. Requires name and params.
 - get_optimizer_progress: Current optimizer status and top results.
 
+## How to run optimizations
+- **Required**: params (array of {{name, type, min, max, step}}; type is "int" or "float"), baseParams (from load_saved_settings or get_context). Param names must be in strategy_param_names.
+- **Method**: grid = exhaustive (use only for small spaces, e.g. 1–3 params with few steps); random = quick exploration; bayesian / tpe = sample-efficient, good for budget 100–500+; cmaes / sobol = alternatives. Default: grid if total combos is small, else tpe.
+- **Objective**: profit_factor, mc_pass_rate (eval pass rate), sharpe, win_rate, total_pnl, max_drawdown_inv, mc_blow_rate_inv, or custom (then provide customFormula). Set direction to maximize or minimize accordingly (e.g. maximize profit_factor, minimize mc_avg_days_to_pass).
+- **minTrades (recommended)**: To avoid overfitting to strategies that have a high score but very few trades, set minTrades to a positive integer (e.g. 20–50). The optimizer will exclude any result with fewer than that many trades. Use this especially for mc_pass_rate or custom formulas.
+- **Validation**: none = in-sample only (default); wfa = walk-forward (validationParams: n_splits, anchored); cpcv = combinatorial purge (validationParams: n_groups, n_test_groups). Use wfa/cpcv when the user wants out-of-sample robustness.
+- **Flow**: 1) get_context or load_saved_settings to get baseParams and param names. 2) Choose 2–5 params to tune and sensible min/max/step. 3) Call run_optimization with method, budget (e.g. 100–300), objective, baseParams, params, and optionally minTrades (e.g. 30). 4) When it returns, summarize top results and suggest save_settings with a new name.
+
 ## Objectives and params
-- Objectives: profit_factor, mc_pass_rate (eval pass rate; higher is better), sharpe, win_rate, total_pnl, etc.
+- Objectives: profit_factor, mc_pass_rate (eval pass rate; higher is better), sharpe, win_rate, total_pnl, max_drawdown_inv, mc_blow_rate_inv, or **custom**. For **custom**, set objective to "custom" and provide **customFormula** (see below).
 - Strategy params: Use only keys from get_context strategy_param_names or returned by load_saved_settings (e.g. FastEMAPeriod, SlowEMAPeriod, ATRPeriod, ATRMultiplierTP1–TP5, ATRMultiplierSL, NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, MaxDailyDrawdown, StopAfterProfitReached, Contracts, etc.).
+
+## Custom objective formula
+When the user wants to optimize on a combination of metrics or a custom score, use run_optimization with objective "custom" and customFormula set to a **Python expression** using only these variable names (all are numbers; missing metrics e.g. mc_* when MC did not run are 0):
+  {custom_formula_vars}
+Examples: profit_factor * win_rate | 0.7*mc_pass_rate + 0.3*sharpe | total_pnl / max(1, abs(max_drawdown)) | sharpe + 0.1*win_rate. Use max(), min(), abs() as needed. Do not use other names or imports.
 
 ## Workflow to improve pass rate
 1. get_context to see saved presets.
@@ -3615,7 +3654,17 @@ AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a fut
 4. run_optimization with objective mc_pass_rate, baseParams from step 2, params to tune, and a method (e.g. grid for few params, tpe or bayesian for larger search). Ask the user which method they prefer if they have one.
 5. save_settings with a new name and the improved params (and data if you have it).
 
-Be concise. Use tools for every claim about data or presets. If unsure, call get_context or the relevant tool instead of guessing."""
+## After run_optimization completes
+- When run_optimization returns (it includes status "complete"), the optimization is finished. Do not call run_optimization again or wait for more data.
+- Always reply to the user in natural language: briefly summarize the top results (best score, best params or key values) and suggest next steps (e.g. "I can save the best params as a new preset with save_settings—give it a name" or "Run another backtest with these params?"). Then stop; only call more tools if the user asks.
+
+## Important: always send a user-facing reply
+- After using any tool (especially run_optimization or run_prop_sim), you must output a short summary in your main response text, not only in reasoning. The user sees your main response; if it is empty they see "(No response)". So after tool use, always write 1–3 sentences in your reply (e.g. "Optimization finished. Best score 90.2. I can save the best params—give a preset name.").
+- Keep reasoning concise so you have space to output your main reply and optional tool calls. Do not write long step-by-step plans in reasoning; decide, call the tool if needed, then reply briefly.
+
+Be concise. Use tools for every claim about data or presets. If unsure, call get_context or the relevant tool instead of guessing.""".format(
+    custom_formula_vars=CUSTOM_FORMULA_VAR_NAMES_STR,
+)
 
 
 @app.get("/api/agent-context")
@@ -3836,6 +3885,9 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
             body["maxRamGb"] = args["maxRamGb"]
         if args.get("customFormula") is not None:
             body["customFormula"] = args["customFormula"]
+        min_trades = args.get("minTrades")
+        if min_trades is not None and isinstance(min_trades, int) and min_trades > 0:
+            body["minTrades"] = min_trades
         try:
             from starlette.testclient import TestClient
             with TestClient(app) as client:
@@ -3847,10 +3899,13 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
                 except Exception:
                     return {"error": f"HTTP {resp.status_code}: {resp.text[:500]}"}
             data = resp.json()
+            results_list = data.get("results", [])
             out = {
-                "results_count": len(data.get("results", [])),
+                "status": "complete",
+                "message": "Optimization finished. Summarize the top results for the user and suggest saving the best params with save_settings(name, params), or ask what they want to do next. Do not call run_optimization again.",
+                "results_count": len(results_list),
                 "objective_label": data.get("objective_label", ""),
-                "top_results": data.get("results", [])[:10],
+                "top_results": results_list[:10],
                 "performance": data.get("performance", {}),
             }
             return _sanitize_for_json(out)
@@ -3964,11 +4019,13 @@ async def agent_chat(request: Request):
 
         system_msg = {"role": "system", "content": AGENT_SYSTEM_PROMPT}
         msgs = [system_msg] + messages
-        max_iter = 30
+        max_iter = 50
         for iter_num in range(max_iter):
             if _agent_check_kill_switch():
                 _agent_log("Stopped by kill switch")
                 return {"message": "(Stopped by user)", "role": "assistant", "reasoning": "", "stopped": True}
+            if iter_num == max_iter - 3:
+                msgs = msgs + [{"role": "user", "content": "[Reminder: You are near the maximum number of turns. Reply with a brief summary for the user now and do not call more tools.]"}]
             def _call_llm():
                 return chat_completion(
                     base_url=base_url,
@@ -4103,7 +4160,7 @@ async def _agent_chat_stream_gen(body: dict):
 
     system_msg = {"role": "system", "content": AGENT_SYSTEM_PROMPT}
     msgs = [system_msg] + messages
-    max_iter = 30
+    max_iter = 50
     loop = asyncio.get_running_loop()
 
     for iter_num in range(max_iter):
@@ -4111,6 +4168,8 @@ async def _agent_chat_stream_gen(body: dict):
             _agent_log("Stream stopped by kill switch")
             yield f"event: stopped\ndata: {json.dumps({'stopped': True, 'message': 'Stopped by user'})}\n\n"
             return
+        if iter_num == max_iter - 3:
+            msgs = msgs + [{"role": "user", "content": "[Reminder: You are near the maximum number of turns. Reply with a brief summary for the user now and do not call more tools.]"}]
         chunk_queue = asyncio.Queue()
 
         def put_safe(item):
@@ -4152,7 +4211,10 @@ async def _agent_chat_stream_gen(body: dict):
                     break
                 continue
             if r == "_error_":
-                yield f"event: error\ndata: {json.dumps({'error': c})}\n\n"
+                err_msg = c if isinstance(c, str) else str(c)
+                if "Internal Server Error" in err_msg or "500" in err_msg or "502" in err_msg or "503" in err_msg:
+                    err_msg = err_msg + " This usually means the LLM provider (NVIDIA, OpenRouter, etc.) had a temporary server issue—try again in a moment."
+                yield f"event: error\ndata: {json.dumps({'error': err_msg})}\n\n"
                 await asyncio.sleep(0)
                 thread.join(timeout=2)
                 return
@@ -4193,8 +4255,13 @@ async def _agent_chat_stream_gen(body: dict):
 
         tool_calls = full_message.get("tool_calls") or []
         if not tool_calls:
+            content = (full_message.get("content") or "").strip()
+            if not content and reasoning_text:
+                content = "Done. (No final message from model; see reasoning above for details.)"
+            elif not content:
+                content = "Done."
             out = {
-                "message": full_message.get("content") or "",
+                "message": content,
                 "reasoning": reasoning_text,
             }
             yield f"event: done\ndata: {json.dumps(out)}\n\n"
@@ -4244,7 +4311,11 @@ async def _agent_chat_stream_gen(body: dict):
             result_str = json.dumps(result)[:8000]
             msgs.append({"role": "tool", "tool_call_id": fid, "content": result_str})
 
-    yield f"event: done\ndata: {json.dumps({'message': 'Max iterations reached.', 'reasoning': ''})}\n\n"
+    out = {
+        "message": "Stopped after many tool rounds. Summarize the last tool results for the user, or start a new message to continue.",
+        "reasoning": "",
+    }
+    yield f"event: done\ndata: {json.dumps(out)}\n\n"
 
 
 @app.post("/api/agent/chat/stream")

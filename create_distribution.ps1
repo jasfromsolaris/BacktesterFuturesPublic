@@ -127,16 +127,23 @@ Version: $(if ($Version) { $Version } else { Get-Content (Join-Path $scriptDir "
 $readmePath = Join-Path $packageDir "README.txt"
 Set-Content -Path $readmePath -Value $readmeContent
 
-# Create ZIP file
+# Create ZIP file (write to .tmp first so we don't fail if existing zip is locked)
 Write-Host "Creating ZIP package..." -ForegroundColor Green
 $zipPath = Join-Path $distDir "$packageName.zip"
-if (Test-Path $zipPath) {
-    Remove-Item -Force $zipPath
-}
+$zipPathTemp = $zipPath + ".tmp"
+if (Test-Path $zipPathTemp) { Remove-Item -Force $zipPathTemp -ErrorAction SilentlyContinue }
 
-# Use .NET compression (available on Windows)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($packageDir, $zipPath)
+[System.IO.Compression.ZipFile]::CreateFromDirectory($packageDir, $zipPathTemp)
+if (Test-Path $zipPath) {
+    Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+}
+if (Test-Path $zipPath) {
+    Write-Host "  WARNING: Existing zip is in use. Output left at: $zipPathTemp" -ForegroundColor Yellow
+    $zipPath = $zipPathTemp
+} else {
+    Move-Item -Force $zipPathTemp $zipPath
+}
 
 Write-Host ""
 Write-Host "=" * 60 -ForegroundColor Green

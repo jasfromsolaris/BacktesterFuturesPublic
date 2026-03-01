@@ -342,6 +342,12 @@
                   </select>
                   <p id="opt-direction-hint" class="text-[10px] text-slate-600 mt-1"></p>
                 </div>
+                <div>
+                  <label class="block text-[11px] text-slate-500 mb-1">Minimum trades (filter)</label>
+                  <input type="number" id="opt-min-trades" min="0" step="1" placeholder="No minimum"
+                    class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1 text-sm text-slate-300 focus:border-blue-500 focus:outline-none placeholder-slate-600">
+                  <p class="text-[10px] text-slate-600 mt-1">Results with fewer trades are excluded (reduces overfitting to low-sample combos). Leave empty or 0 for no filter.</p>
+                </div>
                 <!-- Custom formula editor (hidden by default) -->
                 <div id="opt-custom-formula-section" class="hidden">
                   <label class="block text-[11px] text-slate-500 mb-1">Custom Formula</label>
@@ -1460,6 +1466,8 @@
       const objective = document.getElementById('opt-objective').value;
       const direction = document.getElementById('opt-direction').value;
       const customFormula = objective === 'custom' ? document.getElementById('opt-custom-formula').value : null;
+      const minTradesEl = document.getElementById('opt-min-trades');
+      const minTrades = (minTradesEl && minTradesEl.value.trim() !== '') ? (parseLocaleNum(minTradesEl.value, true) || 0) : null;
       const mcSims = parseLocaleNum(document.getElementById('opt-mc-sims').value, true) || 2000;
       // Validation
       const validation = document.getElementById('opt-validation').value;
@@ -1516,6 +1524,7 @@
       const propFirmTemplate = document.getElementById('opt-prop-template')?.value || 'bulenox50k';
       const config = { method, budget, objective, direction, customFormula, mcSims, propFirmTemplate, params, baseParams, validation, validationParams, DataFile: dataFile };
       if (sessionFilterValid) { config.sessionStartHour = sessionStartHour; config.sessionEndHour = sessionEndHour; }
+      if (minTrades != null && minTrades > 0) config.minTrades = minTrades;
       return config;
     }
 
@@ -2061,6 +2070,7 @@
         objective: document.getElementById('opt-objective').value,
         direction: document.getElementById('opt-direction').value,
         customFormula: document.getElementById('opt-custom-formula')?.value || '',
+        minTrades: (() => { const el = document.getElementById('opt-min-trades'); const v = el && el.value.trim() !== '' ? parseLocaleNum(el.value, true) : null; return (v != null && v > 0) ? v : null; })(),
         method: document.getElementById('opt-method').value,
         budget: parseLocaleNum(document.getElementById('opt-budget').value, true) || 200,
         mcSims: parseLocaleNum(document.getElementById('opt-mc-sims').value, true) || 2000,
@@ -2105,6 +2115,7 @@
       setVal('opt-objective', state.objective);
       setVal('opt-direction', state.direction);
       if (state.customFormula) setVal('opt-custom-formula', state.customFormula);
+      if (state.minTrades != null && state.minTrades > 0) setVal('opt-min-trades', state.minTrades);
       setVal('opt-method', state.method);
       setVal('opt-budget', state.budget);
       setVal('opt-mc-sims', state.mcSims);

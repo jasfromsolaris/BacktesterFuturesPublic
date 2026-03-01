@@ -1,0 +1,20 @@
+---
+description: How optimizations and the LLM agent work (run_optimization, minTrades, methods, objectives)
+globs: app.py, agent_llm.py, static/agent.html, static/optimize.html
+alwaysApply: false
+---
+
+# Optimizer and agent context
+
+## Running optimizations (API and agent)
+
+- **Endpoint**: `POST /api/optimize`. Body: `method`, `budget`, `objective`, `direction`, `params`, `baseParams`; optional: `customFormula` (when objective is `custom`), `minTrades`, `mcSims`, `propFirmTemplate`, `validation`, `validationParams`, `DataFile`, `sessionStartHour`, `sessionEndHour`, `maxRamGb`.
+- **minTrades**: Optional integer. When set, any result with `trades < minTrades` gets worst score so it never appears in top results. Use to avoid overfitting to high-score, low-trade combos. Implemented in `evaluate_combo` in app.py (global `_opt_min_trades`); also passed in `init_data` for ProcessPool workers.
+- **Methods**: grid (exhaustive), random, bayesian, tpe, cmaes, sobol. grid for small spaces; tpe/bayesian for larger budgets.
+- **Objectives**: profit_factor, mc_pass_rate, sharpe, win_rate, total_pnl, max_drawdown_inv, mc_blow_rate_inv, custom (requires customFormula). direction is maximize or minimize.
+
+## LLM agent (Agent tab)
+
+- **System prompt**: `AGENT_SYSTEM_PROMPT` in app.py. Includes "How to run optimizations" and tool descriptions.
+- **Tools**: get_context, load_saved_settings, run_backtest, get_optimizer_progress, save_settings, run_prop_sim, run_optimization. Tool execution: `_agent_execute_tool`; run_optimization builds a body and POSTs to `/api/optimize` via TestClient.
+- **run_optimization tool**: Accepts same options as API (params, baseParams required; method, budget, objective, direction, mcSims, propFirmTemplate, validation, validationParams, DataFile, sessionStartHour, sessionEndHour, maxRamGb, customFormula, **minTrades**). When adding or changing optimizer API options, add them to AGENT_TOOLS run_optimization schema, to _agent_execute_tool body build, and document in AGENT_SYSTEM_PROMPT.

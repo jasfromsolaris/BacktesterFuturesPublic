@@ -282,7 +282,7 @@
         thinkingDiv.className = 'max-w-[85%] w-full';
         thinkingDiv.innerHTML = `
           <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-400 select-none py-1">Show model thinking</summary>
-          <div class="mt-2 p-3 bg-slate-900/80 border border-slate-700 rounded-lg text-xs text-slate-400 whitespace-pre-wrap font-mono">${escapeHtml(reasoning)}</div>
+          <div class="mt-2 p-3 bg-slate-900/80 border border-slate-700 rounded-lg text-xs text-slate-400 whitespace-pre-wrap font-mono max-h-[70vh] overflow-y-auto">${escapeHtml(reasoning)}</div>
         `;
         div.appendChild(thinkingDiv);
       }
@@ -303,7 +303,7 @@
       wrap.id = 'streaming-bubble';
       wrap.className = 'flex justify-start flex-col items-start gap-2 max-w-[85%] w-full';
       const reasoningEl = document.createElement('div');
-      reasoningEl.className = 'w-full p-3 bg-slate-900/80 border border-slate-700 rounded-lg text-xs text-slate-400 whitespace-pre-wrap font-mono max-h-48 overflow-y-auto';
+      reasoningEl.className = 'w-full p-3 bg-slate-900/80 border border-slate-700 rounded-lg text-xs text-slate-400 whitespace-pre-wrap font-mono min-h-[8rem] max-h-[70vh] overflow-y-auto';
       reasoningEl.textContent = 'Thinking…';
       const contentEl = document.createElement('div');
       contentEl.className = 'w-full p-4 bg-slate-800 border border-slate-700 rounded-lg text-sm text-slate-200 whitespace-pre-wrap';
@@ -547,7 +547,13 @@
         if (stopBtn) stopBtn.classList.add('hidden');
         agentAbortController = null;
         console.log('[Agent] Stream finished. reply length:', reply.length, 'reasoning length:', reasoning.length);
-        const finalReply = stoppedByUser ? (reply || 'Stopped by user.') : (reply || '(No response)');
+        let finalReply = stoppedByUser ? (reply || 'Stopped by user.') : reply;
+        if (!finalReply && reasoning.trim()) {
+          finalReply = 'Completed. See reasoning above for details.';
+        }
+        if (!finalReply) {
+          finalReply = '(No response)';
+        }
         const reasoningToShow = reasoning.trim() || '(No reasoning from this model.)';
         messages.push({ role: 'assistant', content: finalReply, reasoning: reasoningToShow });
         appendMessage('assistant', finalReply, reasoningToShow);
