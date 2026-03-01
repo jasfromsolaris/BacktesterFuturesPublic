@@ -206,11 +206,13 @@ def chat_completion_stream(
                         # OpenRouter uses reasoning_details array: [{type:"reasoning.text", text:"..."}]
                         if not reasoning_delta and (delta.get("reasoning_details") or msg_obj.get("reasoning_details")):
                             rd_list = delta.get("reasoning_details") or msg_obj.get("reasoning_details") or []
-                            for item in rd_list if isinstance(rd_list, list) else []:
-                                if isinstance(item, dict) and item.get("type") == "reasoning.text":
-                                    t = item.get("text")
-                                    if isinstance(t, str) and t:
-                                        reasoning_delta += t
+                            if isinstance(rd_list, list):
+                                full_message.setdefault("reasoning_details", []).extend(rd_list)
+                                for item in rd_list:
+                                    if isinstance(item, dict) and item.get("type") == "reasoning.text":
+                                        t = item.get("text")
+                                        if isinstance(t, str) and t:
+                                            reasoning_delta += t
                         # Also check delta.reasoning (OpenRouter alias)
                         if not reasoning_delta:
                             r = delta.get("reasoning") or msg_obj.get("reasoning")

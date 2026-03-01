@@ -910,7 +910,28 @@
         return;
       }
 
+      // No embedded chart: ensure server has backtest in memory once per params, then fetch chart
+      const params = window.currentBacktestParams;
+      if (!params) {
+        await showAlert('No backtest params. Load a preset or run a backtest first.', 'Chart Error');
+        return;
+      }
+      const paramsKey = JSON.stringify({ params: params, data_file: params.data_file ?? null });
+      const alreadyRestored = window._statsRestoredParamsKey === paramsKey;
       try {
+        if (!alreadyRestored) {
+          const restoreRes = await fetch('/api/restore-backtest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ params: params, data_file: params.data_file ?? null })
+          });
+          if (!restoreRes.ok) {
+            const err = await restoreRes.json();
+            await showAlert('Error loading chart: ' + (err.error || restoreRes.statusText) + '\n\nTip: Re-run the backtest to view trade charts.', 'Chart Error');
+            return;
+          }
+          window._statsRestoredParamsKey = paramsKey;
+        }
         const res = await fetch(`/api/trade-chart/${idx}`);
         if (!res.ok) {
           const err = await res.json();
@@ -1245,6 +1266,7 @@
         // Store backtest data in sessionStorage (avoid quota by storing trimmed if needed)
         window.currentBacktestData = data;
         window.currentBacktestParams = params;
+        window._statsRestoredParamsKey = null;
         try {
           sessionStorage.setItem('backtestData', JSON.stringify(data));
           sessionStorage.removeItem('backtestDataTrimmed');
@@ -1512,29 +1534,14 @@
           // Already has full backtest data, render it instantly (no backtest run)
           window.currentBacktestData = checkData.data;
           window.currentBacktestParams = checkData.params;
+          window._statsRestoredParamsKey = null;
           sessionStorage.setItem('backtestData', JSON.stringify(checkData.data));
           if (checkData.params) {
             sessionStorage.setItem('backtestParams', JSON.stringify(checkData.params));
           }
           renderResults(checkData.data);
           setTimeout(() => resizeAllCharts(), 200);
-          // Only re-run backtest on server for trade charts if we don't already have embedded trade_charts
-          const hasEmbeddedCharts = Array.isArray(checkData.data.trade_charts) && checkData.data.trade_charts.length > 0;
-          if (!hasEmbeddedCharts) {
-            (async () => {
-              try {
-                const params = checkData.params || {};
-                const dataFile = params.data_file ?? null;
-                await fetch('/api/restore-backtest', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ params: params, data_file: dataFile })
-                });
-              } catch (e) {
-                console.error('[STATS] Restore for trade charts failed:', e);
-              }
-            })();
-          }
+          // Do not run backtest here. Trade charts will be loaded on demand when user clicks a trade (see loadTradeChart).
         } else if (checkData.params) {
           // No data but has params - need to run backtest
           // Check if we already have this backtest loaded
@@ -1590,6 +1597,7 @@
               // Backtest completed and saved
               window.currentBacktestData = ensureData.data;
               window.currentBacktestParams = ensureData.params;
+              window._statsRestoredParamsKey = null;
               try {
                 sessionStorage.setItem('backtestData', JSON.stringify(ensureData.data));
                 sessionStorage.removeItem('backtestDataTrimmed');
@@ -1756,6 +1764,7 @@
             try {
               const params = JSON.parse(storedParams);
               window.currentBacktestParams = params;
+              window._statsRestoredParamsKey = null;
               fetch('/api/restore-backtest', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1814,16 +1823,16 @@
         if ($chartViewer) $chartViewer.classList.add('hidden');
       });
 
-      // Keyboard navigation
+      // Keyboard navigation (capture so we get keys before Plotly/other handlers)
       document.addEventListener('keydown', (e) => {
         const $chartViewer = document.getElementById('chart-viewer');
         if (!$chartViewer || $chartViewer.classList.contains('hidden')) return;
-        if (e.key === 'ArrowLeft') { e.preventDefault(); navigateChart(-1); }
-        if (e.key === 'ArrowRight') { e.preventDefault(); navigateChart(1); }
-        if (e.key === 'Home') { e.preventDefault(); chartCurrentIdx = 0; loadTradeChart(0); }
-        if (e.key === 'End') { e.preventDefault(); chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); }
-        if (e.key === 'Escape') { $chartViewer.classList.add('hidden'); }
-      });
+        if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); navigateChart(-1); return; }
+        if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); navigateChart(1); return; }
+        if (e.key === 'Home') { e.preventDefault(); e.stopPropagation(); chartCurrentIdx = 0; loadTradeChart(0); return; }
+        if (e.key === 'End') { e.preventDefault(); e.stopPropagation(); chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartTotalTrades - 1); return; }
+        if (e.key === 'Escape') { e.preventDefault(); $chartViewer.classList.add('hidden'); return; }
+      }, true);
     }
 
     // ── Boot ──

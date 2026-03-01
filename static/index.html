@@ -2095,15 +2095,15 @@
     if ($chartLast) $chartLast.addEventListener('click', () => { chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); });
     if ($chartClose) $chartClose.addEventListener('click', () => { if ($chartViewer) $chartViewer.classList.add('hidden'); });
 
-    // Keyboard navigation
+    // Keyboard navigation (capture so we get keys before Plotly/other handlers)
     document.addEventListener('keydown', (e) => {
       if (!$chartViewer || $chartViewer.classList.contains('hidden')) return;
-      if (e.key === 'ArrowLeft') { e.preventDefault(); navigateChart(-1); }
-      if (e.key === 'ArrowRight') { e.preventDefault(); navigateChart(1); }
-      if (e.key === 'Home') { e.preventDefault(); chartCurrentIdx = 0; loadTradeChart(0); }
-      if (e.key === 'End') { e.preventDefault(); chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); }
-      if (e.key === 'Escape') { $chartViewer.classList.add('hidden'); }
-    });
+      if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); navigateChart(-1); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); navigateChart(1); return; }
+      if (e.key === 'Home') { e.preventDefault(); e.stopPropagation(); chartCurrentIdx = 0; loadTradeChart(0); return; }
+      if (e.key === 'End') { e.preventDefault(); e.stopPropagation(); chartCurrentIdx = chartTotalTrades - 1; loadTradeChart(chartCurrentIdx); return; }
+      if (e.key === 'Escape') { e.preventDefault(); $chartViewer.classList.add('hidden'); return; }
+    }, true);
 
     function navigateChart(delta) {
       const newIdx = chartCurrentIdx + delta;

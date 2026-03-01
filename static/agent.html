@@ -67,6 +67,9 @@
           <button type="submit" id="chat-send" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded transition-colors shrink-0">
             Send
           </button>
+          <button type="button" id="chat-stop" class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded transition-colors shrink-0 hidden" title="Stop LLM">
+            Stop
+          </button>
         </form>
         <p id="agent-error" class="mt-2 text-xs text-red-400 hidden"></p>
         <p id="agent-status" class="mt-1 text-xs text-slate-500 hidden"></p>
@@ -79,6 +82,7 @@
     const CHATS_KEY = 'bananaalgo-agent-chats';
     let messages = [];
     let currentChatId = null;
+    let agentAbortController = null;
 
     function getChats() {
       try {
@@ -357,6 +361,9 @@
       input.value = '';
       input.style.height = 'auto';
       sendBtn.disabled = true;
+      const stopBtn = document.getElementById('chat-stop');
+      if (stopBtn) stopBtn.classList.remove('hidden');
+      agentAbortController = new AbortController();
       appendStreamingBubble();
       showStatus('Calling LLM...');
 
@@ -364,6 +371,7 @@
         const res = await fetch('/api/agent/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: agentAbortController.signal,
           body: JSON.stringify({
             message: text.trim(),
             messages: messages.slice(0, -1),
@@ -382,6 +390,8 @@
           const err = await res.json().catch(() => ({}));
           showError(err.error || `HTTP ${res.status}`);
           removeStreamingBubble();
+          if (stopBtn) stopBtn.classList.add('hidden');
+          agentAbortController = null;
           sendBtn.disabled = false;
           return;
         }
@@ -393,6 +403,7 @@
         let reply = '';
         let reasoning = '';
         let currentEvent = '';
+        let stoppedByUser = false;
 
         while (true) {
           const { value, done } = await reader.read();
@@ -413,8 +424,25 @@
                     console.error('[Agent] Error:', parsed.error);
                     showError(parsed.error);
                     removeStreamingBubble();
+                    if (stopBtn) stopBtn.classList.add('hidden');
+                    agentAbortController = null;
                     sendBtn.disabled = false;
                     return;
+                  }
+                  if (currentEvent === 'stopped' && parsed.stopped) {
+                    stoppedByUser = true;
+                    console.log('[Agent] Stopped by user');
+                    break;
+                  }
+                  if (currentEvent === 'log' && parsed.message) {
+                    console.log('[Agent]', parsed.message);
+                    if (parsed.reasoning) console.log('[Agent] Thinking:', parsed.reasoning);
+                    if (parsed.message.includes('No reasoning') && !parsed.reasoning) {
+                      const b = getStreamingBubble();
+                      if (b && b.reasoningEl && b.reasoningEl.textContent === 'Thinking…') {
+                        b.reasoningEl.textContent = parsed.message;
+                      }
+                    }
                   }
                   if (currentEvent === 'reasoning' && typeof parsed === 'string') {
                     console.log('[Agent] reasoning:', parsed.substring(0, 100) + (parsed.length > 100 ? '…' : ''));
@@ -427,15 +455,22 @@
                   } else if (currentEvent === 'tool' && parsed.tool) {
                     console.log('[Agent] tool:', parsed.tool);
                     showStatus('Running tool: ' + parsed.tool + '…');
+                    const b = getStreamingBubble();
+                    if (b && b.reasoningEl && b.reasoningEl.textContent === 'Thinking…') {
+                      b.reasoningEl.textContent = 'Running tool: ' + parsed.tool + '…';
+                    }
                   } else if (currentEvent === 'done') {
                     console.log('[Agent] done:', { replyLen: (parsed.message || '').length, reasoningLen: (parsed.reasoning || '').length });
                     reply = parsed.message !== undefined ? parsed.message : reply;
                     reasoning = parsed.reasoning !== undefined ? parsed.reasoning : reasoning;
+                    if (parsed.stopped) stoppedByUser = true;
                   }
                 } catch (e) {}
               }
             }
+            if (stoppedByUser) break;
           }
+          if (stoppedByUser) break;
         }
 
         if (buf) {
@@ -445,13 +480,18 @@
             else if (line.startsWith('data: ')) {
               try {
                 const parsed = JSON.parse(line.slice(6));
-                if (currentEvent === 'reasoning' && typeof parsed === 'string') {
+                if (currentEvent === 'stopped' && parsed.stopped) stoppedByUser = true;
+                else if (currentEvent === 'log' && parsed.message) {
+                  console.log('[Agent]', parsed.message);
+                  if (parsed.reasoning) console.log('[Agent] Thinking:', parsed.reasoning);
+                } else if (currentEvent === 'reasoning' && typeof parsed === 'string') {
                   reasoning += parsed;
                 } else if (currentEvent === 'content' && typeof parsed === 'string') {
                   reply += parsed;
                 } else if (currentEvent === 'done') {
                   reply = parsed.message !== undefined ? parsed.message : reply;
                   reasoning = parsed.reasoning !== undefined ? parsed.reasoning : reasoning;
+                  if (parsed.stopped) stoppedByUser = true;
                 }
               } catch (e) {}
             }
@@ -459,15 +499,20 @@
         }
 
         removeStreamingBubble();
+        if (stopBtn) stopBtn.classList.add('hidden');
+        agentAbortController = null;
         console.log('[Agent] Stream finished. reply length:', reply.length, 'reasoning length:', reasoning.length);
-        const finalReply = reply || '(No response)';
-        messages.push({ role: 'assistant', content: finalReply, reasoning });
-        appendMessage('assistant', finalReply, reasoning);
+        const finalReply = stoppedByUser ? (reply || 'Stopped by user.') : (reply || '(No response)');
+        const reasoningToShow = reasoning.trim() || '(No reasoning from this model.)';
+        messages.push({ role: 'assistant', content: finalReply, reasoning: reasoningToShow });
+        appendMessage('assistant', finalReply, reasoningToShow);
         saveCurrentChat();
       } catch (e) {
         removeStreamingBubble();
         hideStatus();
-        showError('Network error: ' + e.message);
+        if (document.getElementById('chat-stop')) document.getElementById('chat-stop').classList.add('hidden');
+        agentAbortController = null;
+        if (e.name !== 'AbortError') showError('Network error: ' + e.message);
       }
       sendBtn.disabled = false;
     }
@@ -495,6 +540,12 @@
       e.preventDefault();
       const input = document.getElementById('chat-input');
       if (input?.value.trim()) sendMessage(input.value.trim());
+    });
+
+    document.getElementById('chat-stop')?.addEventListener('click', () => {
+      if (!agentAbortController) return;
+      fetch('/api/agent/stop', { method: 'POST' }).catch(() => {});
+      agentAbortController.abort();
     });
 
     document.getElementById('chat-input')?.addEventListener('keydown', (e) => {

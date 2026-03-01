@@ -16,6 +16,7 @@ import time
 import asyncio
 import gc
 import math
+import copy
 import json
 import statistics as _stat
 import numpy as np
@@ -2298,9 +2299,11 @@ def evaluate_combo(combo_dict):
     global _opt_result_cache, _opt_indicator_cache, _opt_indicator_cache_lock, _opt_indicator_compute_semaphore
 
     # Fast path: exact duplicate detection
+    # Return a copy so the optimizer can set r['params'] = combo per trial without
+    # mutating a shared dict (which would make all final results show the same params).
     combo_key = _get_combo_key(combo_dict)
     if combo_key in _opt_result_cache:
-        return _opt_result_cache[combo_key]
+        return copy.deepcopy(_opt_result_cache[combo_key])
 
     test_params = dict(_opt_base_params)
     test_params.update(combo_dict)
@@ -2355,7 +2358,7 @@ def evaluate_combo(combo_dict):
                    "pnl": 0, "trades": 0, "metrics": {}}
             _opt_result_cache[combo_key] = bad
             _trim_result_cache_if_needed()
-            return bad
+            return copy.deepcopy(bad)
 
     stats = result.get("stats", {})
     bt_pnl = stats.get("total_pnl", 0)
@@ -3200,10 +3203,13 @@ async def api_optimize(request: Request):
         # Pre-warm indicator cache with base params (aggressive caching)
         add_log("Pre-warming indicator cache with base parameters...", "info")
         try:
-            base_ind_key = _get_indicator_key(base_params)
+            # Only pass StrategyParams fields (baseParams may include DataFile or other UI keys)
+            valid_keys = set(asdict(StrategyParams()).keys())
+            base_params_filtered = {k: v for k, v in base_params.items() if k in valid_keys}
+            base_ind_key = _get_indicator_key(base_params_filtered)
             if base_ind_key not in _opt_indicator_cache:
                 add_log("  Computing indicators for base parameters...", "info")
-                sp = StrategyParams(**base_params)
+                sp = StrategyParams(**base_params_filtered)
                 ind = compute_indicators(opt_bars, sp)
                 ind_arrays = indicators_to_arrays(ind)
                 _opt_indicator_cache[base_ind_key] = (ind, ind_arrays)
@@ -3546,6 +3552,7 @@ AGENT_TOOLS = [
                     "funded_trades": {"type": "array", "description": "Optional separate trades for master phase. Omit to use eval trades for both."},
                     "num_simulations": {"type": "integer", "description": "MC simulations (default 10000)"},
                     "max_qualification_days": {"type": "integer", "description": "Max eval days (default 30)"},
+                    "prop_firm_template": {"type": "string", "description": "Prop firm rules: bulenox50k, lucidpro50k, lucidblack50k, lucidflex50k, tradeifyselect50kflex, or omit for default (bulenox50k)."},
                 },
             },
         },
@@ -3558,13 +3565,21 @@ AGENT_TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "method": {"type": "string", "description": "grid|random|bayesian|tpe|cmaes|sobol (default: bayesian)"},
+                    "method": {"type": "string", "description": "Search method: grid (exhaustive, small spaces), random (quick exploration), bayesian or tpe (sample-efficient, good for larger budgets), cmaes, sobol. Choose based on user preference or budget; if unspecified use grid for small param counts else tpe."},
                     "budget": {"type": "integer", "description": "Max evaluations (default 100)"},
                     "objective": {"type": "string", "description": "profit_factor|mc_pass_rate|sharpe|win_rate|total_pnl| etc."},
                     "direction": {"type": "string", "description": "maximize or minimize"},
                     "params": {"type": "array", "description": "Params to optimize: [{name, type, min, max, step}, ...]"},
                     "baseParams": {"type": "object", "description": "Base strategy params (from load_saved_settings or defaults)"},
                     "mcSims": {"type": "integer", "description": "Monte Carlo sims when objective is mc_pass_rate (default 2000)"},
+                    "propFirmTemplate": {"type": "string", "description": "Prop firm rules for mc_pass_rate: bulenox50k, lucidpro50k, lucidblack50k, or custom (default)."},
+                    "validation": {"type": "string", "description": "Out-of-sample validation: none (default), wfa (walk-forward), or cpcv."},
+                    "validationParams": {"type": "object", "description": "Optional: n_splits, anchored (wfa); n_groups, n_test_groups (cpcv)."},
+                    "DataFile": {"type": "string", "description": "Optional data file override (e.g. MNQ.txt)."},
+                    "sessionStartHour": {"type": "integer", "description": "Optional session filter start hour (data TZ)."},
+                    "sessionEndHour": {"type": "integer", "description": "Optional session filter end hour (data TZ)."},
+                    "maxRamGb": {"type": "number", "description": "Optional max RAM (GB) for caches."},
+                    "customFormula": {"type": "string", "description": "Optional custom objective formula (e.g. profit_factor * win_rate)."},
                 },
                 "required": ["params", "baseParams"],
             },
@@ -3573,27 +3588,34 @@ AGENT_TOOLS = [
 ]
 
 AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a futures backtesting app.
-You have access to:
-- Saved strategy presets (by name, e.g. "30 con gamba")
-- Backtest, Monte Carlo (prop sim), and optimization APIs
-- Optimizer status and results
 
-Objectives: profit_factor, mc_pass_rate (Monte Carlo eval pass rate), sharpe, win_rate, etc.
-Pass rate = mc_pass_rate - higher is better for funded account evaluation.
+## Rules (follow strictly)
+- **Never hallucinate.** Only state facts that come from tool results or from get_context. Do not invent preset names, IDs, numbers, file names, or metrics. If you do not have information, say "I don't have that information" or "Call get_context / load_saved_settings first so I can see the current presets and data."
+- **Verify before acting.** Before loading, saving, or optimizing, use get_context or load_saved_settings to confirm preset names and IDs. If the user's preset name is ambiguous, list the matching options from get_context and ask which one they mean, or use the exact name from the context.
+- **Quote tool output.** When reporting numbers (pass rate, PnL, trades, etc.), base them only on the last tool response. Do not infer or extrapolate values that were not returned.
+- **One step at a time.** Prefer calling one tool, then using its result in the next message. Do not assume results of tools you have not yet called.
 
-Strategy params: FastEMAPeriod, SlowEMAPeriod, ATRPeriod, ATRMultiplierTP1-5, ATRMultiplierSL,
-NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, etc.
+## What you have access to
+- get_context: Current app state (saved presets with id/name and summary stats, optimizer status, data info, and strategy_param_names — full list of valid param keys). Call this first when the user asks about presets or current state.
+- load_saved_settings(name): Load a preset by name (partial match). Returns params and backtest data. Use exact or unambiguous names from get_context.
+- run_backtest(params, data_file?): Run a backtest. Use params from load_saved_settings or valid StrategyParams keys (see get_context strategy_param_names).
+- run_prop_sim: Monte Carlo (funded stats). Prefer preset_name so the server loads trades. Optional prop_firm_template: bulenox50k, lucidpro50k, lucidblack50k, lucidflex50k, tradeifyselect50kflex. Returns pass_rate, qualification stats.
+- run_optimization: Parameter optimization. Requires params (array of {name, type, min, max, step}) and baseParams. Optional: method, budget, objective, direction, mcSims; propFirmTemplate (bulenox50k, lucidpro50k, etc.) for mc_pass_rate; validation (none|wfa|cpcv) and validationParams; DataFile, sessionStartHour, sessionEndHour, maxRamGb, customFormula. Before calling, output a short sentence stating what you are doing.
+- save_settings(name, params, data?): Save a new preset. Requires name and params.
+- get_optimizer_progress: Current optimizer status and top results.
 
-run_prop_sim: Run Monte Carlo (funded stats). Prefer preset_name (e.g. preset_name="47% 1.4d Gamble") to load trades server-side—this matches the Funded Stats tab exactly. Or pass eval_trades. Returns pass_rate, qualification stats.
-run_optimization: Run parameter optimization. Provide params to optimize (e.g. ATRMultiplierTP1: {name, type, min, max, step}), baseParams, objective (e.g. mc_pass_rate), method (bayesian/tpe/random), budget. Can take several minutes.
+## Objectives and params
+- Objectives: profit_factor, mc_pass_rate (eval pass rate; higher is better), sharpe, win_rate, total_pnl, etc.
+- Strategy params: Use only keys from get_context strategy_param_names or returned by load_saved_settings (e.g. FastEMAPeriod, SlowEMAPeriod, ATRPeriod, ATRMultiplierTP1–TP5, ATRMultiplierSL, NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, MaxDailyDrawdown, StopAfterProfitReached, Contracts, etc.).
 
-When asked to improve pass rate:
-1. Load preset with load_saved_settings (has params and trades)
-2. Optionally run run_prop_sim on the preset's trades to get current pass_rate
-3. Use run_optimization with objective mc_pass_rate, baseParams from preset, and params to tune
-4. Save improved results with save_settings
+## Workflow to improve pass rate
+1. get_context to see saved presets.
+2. load_saved_settings(preset_name) to get params and optional trades.
+3. Optionally run_prop_sim(preset_name=...) to get current pass_rate.
+4. run_optimization with objective mc_pass_rate, baseParams from step 2, params to tune, and a method (e.g. grid for few params, tpe or bayesian for larger search). Ask the user which method they prefer if they have one.
+5. save_settings with a new name and the improved params (and data if you have it).
 
-Be concise. Use tools to get real data. If preset name is ambiguous, list options from get_context."""
+Be concise. Use tools for every claim about data or presets. If unsure, call get_context or the relevant tool instead of guessing."""
 
 
 @app.get("/api/agent-context")
@@ -3609,7 +3631,15 @@ async def get_agent_context():
                 summary = {}
                 if d.get("data") and isinstance(d["data"], dict) and "stats" in d["data"]:
                     s = d["data"]["stats"]
-                    summary = {k: s.get(k) for k in ("pnl", "trades", "profit_factor", "win_rate", "mc_pass_rate") if k in s}
+                    summary = {
+                        "total_pnl": s.get("total_pnl"),
+                        "total_trades": s.get("total_trades"),
+                        "profit_factor": s.get("profit_factor"),
+                        "win_rate": s.get("win_rate"),
+                        "mc_pass_rate": s.get("mc_pass_rate"),
+                    }
+                else:
+                    summary = {}
                 backtests.append({
                     "id": f.stem,
                     "name": d.get("name", f.stem),
@@ -3643,7 +3673,13 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
                     summary = {}
                     if d.get("data") and isinstance(d["data"], dict) and "stats" in d["data"]:
                         s = d["data"]["stats"]
-                        summary = {k: s.get(k) for k in ("pnl", "trades", "profit_factor", "win_rate", "mc_pass_rate") if k in s}
+                        summary = {
+                            "total_pnl": s.get("total_pnl"),
+                            "total_trades": s.get("total_trades"),
+                            "profit_factor": s.get("profit_factor"),
+                            "win_rate": s.get("win_rate"),
+                            "mc_pass_rate": s.get("mc_pass_rate"),
+                        }
                     backtests.append({"id": f.stem, "name": d.get("name", f.stem), "summary": summary})
                 except Exception:
                     continue
@@ -3654,6 +3690,7 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
             "data_info": dict(data_info) if data_info else {},
             "saved_backtests": backtests,
             "optimizer": _sanitize_for_json(opt),
+            "strategy_param_names": list(asdict(StrategyParams()).keys()),
         }
     if name == "load_saved_settings":
         n = (args.get("name") or "").strip()
@@ -3742,21 +3779,27 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
         funded_trades = args.get("funded_trades")
         num_sims = _normalize_locale_number(args.get("num_simulations", 10000), True) or 10000
         max_qual_days = _normalize_locale_number(args.get("max_qualification_days", 30), True) or 30
-        params_dict = {
-            "num_simulations": num_sims,
-            "max_qualification_days": max_qual_days,
-            "master_account_sim_length_days": 365,
-            "eval_cost": 40.0,
-            "pass_fee": 150.0,
-            "starting_balance": 50000.0,
-            "trailing_drawdown": 2500.0,
-            "profit_target": 3000.0,
-            "payout_threshold": 52600.0,
-            "locked_trailing_stop": 50100.0,
-            "min_payout": 1000.0,
-            "max_payout_first_3": 1500.0,
-            "consistency_rule_pct": 0.40,
-        }
+        template = (args.get("prop_firm_template") or "").strip().lower() or "bulenox50k"
+        if template in OPTIMIZER_PROP_TEMPLATES:
+            params_dict = dict(OPTIMIZER_PROP_TEMPLATES[template])
+            params_dict["num_simulations"] = num_sims
+            params_dict["max_qualification_days"] = max_qual_days
+        else:
+            params_dict = {
+                "num_simulations": num_sims,
+                "max_qualification_days": max_qual_days,
+                "master_account_sim_length_days": 365,
+                "eval_cost": 40.0,
+                "pass_fee": 150.0,
+                "starting_balance": 50000.0,
+                "trailing_drawdown": 2500.0,
+                "profit_target": 3000.0,
+                "payout_threshold": 52600.0,
+                "locked_trailing_stop": 50100.0,
+                "min_payout": 1000.0,
+                "max_payout_first_3": 1500.0,
+                "consistency_rule_pct": 0.40,
+            }
         params = PropFirmParams(**params_dict)
         try:
             result = _run_prop_sim_from_trades_json(eval_trades, funded_trades, params)
@@ -3769,7 +3812,7 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
         if not opt_params:
             return {"error": "params (list of {name, type, min, max, step}) is required"}
         body = {
-            "method": args.get("method") or "bayesian",
+            "method": args.get("method") or "grid",
             "budget": args.get("budget") or 100,
             "objective": args.get("objective") or "profit_factor",
             "direction": args.get("direction") or "maximize",
@@ -3777,6 +3820,22 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
             "baseParams": base_params,
             "mcSims": args.get("mcSims") or 2000,
         }
+        if args.get("propFirmTemplate") is not None:
+            body["propFirmTemplate"] = args["propFirmTemplate"]
+        if args.get("validation") is not None:
+            body["validation"] = args["validation"]
+        if args.get("validationParams"):
+            body["validationParams"] = args["validationParams"]
+        if args.get("DataFile") is not None:
+            body["DataFile"] = args["DataFile"]
+        if args.get("sessionStartHour") is not None:
+            body["sessionStartHour"] = args["sessionStartHour"]
+        if args.get("sessionEndHour") is not None:
+            body["sessionEndHour"] = args["sessionEndHour"]
+        if args.get("maxRamGb") is not None:
+            body["maxRamGb"] = args["maxRamGb"]
+        if args.get("customFormula") is not None:
+            body["customFormula"] = args["customFormula"]
         try:
             from starlette.testclient import TestClient
             with TestClient(app) as client:
@@ -3802,12 +3861,66 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
     return {"error": f"Unknown tool: {name}"}
 
 
+# Kill switch: when True, agent chat/stream will stop at next check (then reset).
+_agent_kill_switch = False
+
+
+def _agent_set_kill_switch(value: bool):
+    global _agent_kill_switch
+    _agent_kill_switch = value
+
+
+def _agent_check_kill_switch() -> bool:
+    """Returns True if kill switch was set; clears it and returns True so caller can stop."""
+    global _agent_kill_switch
+    if _agent_kill_switch:
+        _agent_kill_switch = False
+        return True
+    return False
+
+
 def _agent_log(msg: str, level: str = "info"):
-    """Log agent activity to console."""
+    """Log agent activity to console (flushed so it appears immediately)."""
     from datetime import datetime
+    import sys
     ts = datetime.now().strftime("%H:%M:%S")
     prefix = f"[AGENT {level.upper()}]"
-    print(f"{prefix} {ts} {msg}")
+    print(f"{prefix} {ts} {msg}", flush=True)
+    sys.stdout.flush()
+
+
+def _agent_extract_reasoning(msg: dict) -> str:
+    """Extract reasoning/thinking from LLM message. Handles reasoning_content, reasoning, and OpenRouter reasoning_details."""
+    if not msg:
+        return ""
+    # Common: reasoning_content (OpenAI-style, some OpenRouter models)
+    r = (msg.get("reasoning_content") or "").strip()
+    if r:
+        return r
+    # OpenRouter / other: top-level reasoning
+    r = msg.get("reasoning")
+    if isinstance(r, str) and r.strip():
+        return r.strip()
+    # OpenRouter: reasoning_details array e.g. [{"type": "reasoning.text", "text": "..."}]
+    rd = msg.get("reasoning_details")
+    if isinstance(rd, list):
+        parts = []
+        for item in rd:
+            if isinstance(item, dict) and item.get("type") == "reasoning.text":
+                t = item.get("text")
+                if isinstance(t, str) and t:
+                    parts.append(t)
+        if parts:
+            return "\n".join(parts)
+    return ""
+
+
+@app.post("/api/agent/stop")
+async def agent_stop():
+    """Kill switch: stop the current agent chat or stream at the next safe point."""
+    _agent_set_kill_switch(True)
+    _agent_log("Kill switch activated")
+    return {"ok": True, "message": "Agent stop requested"}
 
 
 @app.post("/api/agent/chat")
@@ -3815,6 +3928,7 @@ async def agent_chat(request: Request):
     """
     Chat with the LLM agent. Body: { message, messages?, llm_config: { base_url, api_key, model, provider, thinking? } }
     """
+    _agent_set_kill_switch(False)  # clear on new request
     try:
         body = await request.json()
         user_message = (body.get("message") or "").strip()
@@ -3852,6 +3966,9 @@ async def agent_chat(request: Request):
         msgs = [system_msg] + messages
         max_iter = 30
         for iter_num in range(max_iter):
+            if _agent_check_kill_switch():
+                _agent_log("Stopped by kill switch")
+                return {"message": "(Stopped by user)", "role": "assistant", "reasoning": "", "stopped": True}
             def _call_llm():
                 return chat_completion(
                     base_url=base_url,
@@ -3873,11 +3990,17 @@ async def agent_chat(request: Request):
             choice = choices[0]
             msg = choice.get("message") or {}
             finish = choice.get("finish_reason") or ""
-            reasoning = (msg.get("reasoning_content") or "").strip()
+            reasoning = _agent_extract_reasoning(msg)
             content = (msg.get("content") or "").strip()
 
             if reasoning:
-                _agent_log(f"Thinking: {reasoning[:300]}{'...' if len(reasoning) > 300 else ''}")
+                _agent_log("Thinking (full) below:", "thinking")
+                for line in reasoning.splitlines():
+                    print(f"  {line}", flush=True)
+                if not reasoning.endswith("\n"):
+                    print(flush=True)
+                import sys
+                sys.stdout.flush()
             if content:
                 _agent_log(f"Reply: {content[:200]}{'...' if len(content) > 200 else ''}")
 
@@ -3951,6 +4074,7 @@ async def _agent_chat_stream_gen(body: dict):
     from agent_llm import chat_completion_stream, PROVIDER_DEFAULTS
     import threading
 
+    _agent_set_kill_switch(False)  # clear on new stream
     user_message = (body.get("message") or "").strip()
     messages = body.get("messages") or []
     llm_config = body.get("llm_config") or {}
@@ -3974,12 +4098,19 @@ async def _agent_chat_stream_gen(body: dict):
         yield f"event: error\ndata: {json.dumps({'error': 'No message provided'})}\n\n"
         return
 
+    _agent_log("Agent stream started")
+    yield f"event: log\ndata: {json.dumps({'message': 'Agent stream started (thinking=' + str(thinking).lower() + ')'})}\n\n"
+
     system_msg = {"role": "system", "content": AGENT_SYSTEM_PROMPT}
     msgs = [system_msg] + messages
     max_iter = 30
     loop = asyncio.get_running_loop()
 
     for iter_num in range(max_iter):
+        if _agent_check_kill_switch():
+            _agent_log("Stream stopped by kill switch")
+            yield f"event: stopped\ndata: {json.dumps({'stopped': True, 'message': 'Stopped by user'})}\n\n"
+            return
         chunk_queue = asyncio.Queue()
 
         def put_safe(item):
@@ -4010,8 +4141,12 @@ async def _agent_chat_stream_gen(body: dict):
         full_message = None
 
         while True:
+            if _agent_check_kill_switch():
+                _agent_log("Stream stopped by kill switch (during stream)")
+                yield f"event: stopped\ndata: {json.dumps({'stopped': True, 'message': 'Stopped by user'})}\n\n"
+                return
             try:
-                r, c = await asyncio.wait_for(chunk_queue.get(), timeout=3600.0)  # 1h between polls for long-thinking models
+                r, c = await asyncio.wait_for(chunk_queue.get(), timeout=5.0)  # periodic timeout so we can re-check kill switch
             except asyncio.TimeoutError:
                 if not thread.is_alive():
                     break
@@ -4041,11 +4176,26 @@ async def _agent_chat_stream_gen(body: dict):
         if full_message is None:
             full_message = {"content": "".join(full_content), "reasoning_content": "".join(full_reasoning), "tool_calls": []}
 
+        reasoning_text = (full_message.get("reasoning_content") or "").strip()
+        if reasoning_text:
+            _agent_log("Thinking (stream, full) below:", "thinking")
+            for line in reasoning_text.splitlines():
+                print(f"  {line}", flush=True)
+            if not reasoning_text.endswith("\n"):
+                print(flush=True)
+            import sys
+            sys.stdout.flush()
+            # Send thinking to browser console too
+            yield f"event: log\ndata: {json.dumps({'message': 'Thinking', 'reasoning': reasoning_text})}\n\n"
+        else:
+            _agent_log("No reasoning received from model (provider may not stream thinking for this request)", "info")
+            yield f"event: log\ndata: {json.dumps({'message': 'No reasoning from model (thinking may not be supported for this provider or request)'})}\n\n"
+
         tool_calls = full_message.get("tool_calls") or []
         if not tool_calls:
             out = {
                 "message": full_message.get("content") or "",
-                "reasoning": (full_message.get("reasoning_content") or "").strip(),
+                "reasoning": reasoning_text,
             }
             yield f"event: done\ndata: {json.dumps(out)}\n\n"
             return
@@ -4072,6 +4222,9 @@ async def _agent_chat_stream_gen(body: dict):
         }
         if full_message.get("reasoning_content"):
             assistant_msg["reasoning_content"] = full_message["reasoning_content"]
+        # OpenRouter: preserve reasoning_details so model can continue reasoning next turn
+        if full_message.get("reasoning_details"):
+            assistant_msg["reasoning_details"] = full_message["reasoning_details"]
         msgs.append(assistant_msg)
         for tc in tool_calls:
             fid = tc.get("id") or ""
