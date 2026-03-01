@@ -7,6 +7,37 @@ import urllib.request
 import urllib.error
 from typing import Any, Dict, List, Optional
 
+
+def _parse_llm_error_body(body_str: str, status_code: int) -> str:
+    """Extract a helpful error message from API error response (OpenRouter/OpenAI shape)."""
+    msg = body_str
+    try:
+        err = json.loads(body_str)
+        if isinstance(err, dict):
+            # OpenAI / OpenRouter: { "error": { "message": "...", "code": "..." } }
+            err_obj = err.get("error") or err
+            if isinstance(err_obj, dict):
+                m = err_obj.get("message") or err.get("message")
+                if m:
+                    msg = m
+                code = err_obj.get("code") or err.get("code")
+                if code:
+                    msg = f"{msg} (code: {code})"
+            # Some providers: { "message": "..." } or nested provider error
+            elif not msg or msg == "Provider returned error":
+                alt = err.get("message") or (err.get("error") if isinstance(err.get("error"), str) else None)
+                if alt:
+                    msg = alt
+            if (not msg or msg == "Provider returned error") and len(body_str) < 800:
+                msg = body_str
+            elif (not msg or msg == "Provider returned error") and len(body_str) >= 800:
+                msg = msg or "Provider returned error"
+                msg = f"{msg} — Raw response (first 500 chars): {body_str[:500]}"
+    except Exception:
+        if len(body_str) > 500:
+            msg = body_str[:500] + "..."
+    return msg
+
 # Default configs for known providers
 PROVIDER_DEFAULTS = {
     "openai": {
@@ -102,11 +133,7 @@ def chat_completion(
             return data
     except urllib.error.HTTPError as e:
         body_str = e.read().decode() if e.fp else str(e)
-        try:
-            err_json = json.loads(body_str)
-            msg = err_json.get("error", {}).get("message", body_str)
-        except Exception:
-            msg = body_str
+        msg = _parse_llm_error_body(body_str, e.code)
         raise RuntimeError(f"LLM API error {e.code}: {msg}")
     except urllib.error.URLError as e:
         raise RuntimeError(f"LLM API connection error: {e.reason}")
@@ -248,11 +275,7 @@ def chat_completion_stream(
             yield ("_done_", full_message)
     except urllib.error.HTTPError as e:
         body_str = e.read().decode() if e.fp else str(e)
-        try:
-            err_json = json.loads(body_str)
-            msg = err_json.get("error", {}).get("message", body_str)
-        except Exception:
-            msg = body_str
+        msg = _parse_llm_error_body(body_str, e.code)
         raise RuntimeError(f"LLM API error {e.code}: {msg}")
     except urllib.error.URLError as e:
         raise RuntimeError(f"LLM API connection error: {e.reason}")

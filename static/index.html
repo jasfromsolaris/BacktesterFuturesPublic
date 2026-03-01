@@ -1489,6 +1489,12 @@
         if (!input) continue;
         if (input.type === 'checkbox') {
           input.checked = !!val;
+          // Force toggle visuals to update (Qt WebEngine / browsers may not repaint on programmatic .checked change)
+          if (input.classList && input.classList.contains('toggle')) {
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            input.style.transform = 'translateZ(0)';
+            requestAnimationFrame(() => { input.style.transform = ''; });
+          }
         } else if (input.tagName === 'SELECT' && key === 'TPSLMode') {
           input.value = (val === 1 || val === true || val === 'DollarAmount') ? 'DollarAmount' : 'ATR';
         } else {

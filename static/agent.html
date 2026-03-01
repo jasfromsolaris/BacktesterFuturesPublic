@@ -343,7 +343,50 @@
       if (el) el.remove();
     }
 
-    async function sendMessage(text) {
+    /** On LLM error: keep thinking visible by turning the streaming bubble into a permanent message, then remove it. */
+    function finalizeStreamingBubbleOnError(errorMessage) {
+      const b = getStreamingBubble();
+      if (!b) return;
+      const reasoningSoFar = (b.reasoningEl && b.reasoningEl.textContent) ? b.reasoningEl.textContent.trim() : '';
+      const contentSoFar = (b.contentEl && b.contentEl.textContent) ? b.contentEl.textContent.trim() : '';
+      const reasoningToShow = reasoningSoFar || '(Thinking was cut off by error.)';
+      const finalContent = contentSoFar
+        ? (contentSoFar + '\n\nError: ' + errorMessage)
+        : ('Error: ' + errorMessage);
+      messages.push({ role: 'assistant', content: finalContent, reasoning: reasoningToShow });
+      appendMessage('assistant', finalContent, reasoningToShow);
+      saveCurrentChat();
+      removeStreamingBubble();
+      // Add Retry button so user can resend and let the model pick up where it left off
+      const container = document.getElementById('chat-messages');
+      const lastBlock = container && container.lastElementChild;
+      if (lastBlock) {
+        const retryRow = document.createElement('div');
+        retryRow.className = 'mt-2 flex items-center gap-2';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded transition-colors';
+        retryBtn.textContent = 'Retry';
+        retryBtn.addEventListener('click', () => retryLastRequest());
+        retryRow.appendChild(retryBtn);
+        lastBlock.appendChild(retryRow);
+      }
+    }
+
+    /** Remove the last (error) assistant message and resend the last user message so the model can pick up where it left off. */
+    function retryLastRequest() {
+      if (messages.length < 2 || messages[messages.length - 1].role !== 'assistant') return;
+      const lastUser = messages[messages.length - 2];
+      if (lastUser.role !== 'user') return;
+      messages.pop();
+      const container = document.getElementById('chat-messages');
+      if (container && container.lastElementChild) container.removeChild(container.lastElementChild);
+      saveCurrentChat();
+      hideError();
+      sendMessage(lastUser.content, true);
+    }
+
+    async function sendMessage(text, isRetry) {
       const input = document.getElementById('chat-input');
       const sendBtn = document.getElementById('chat-send');
       if (!text.trim() || !input || !sendBtn) return;
@@ -355,11 +398,13 @@
       }
 
       hideError();
-      messages.push({ role: 'user', content: text.trim() });
-      appendMessage('user', text.trim());
-      saveCurrentChat();
-      input.value = '';
-      input.style.height = 'auto';
+      if (!isRetry) {
+        messages.push({ role: 'user', content: text.trim() });
+        appendMessage('user', text.trim());
+        saveCurrentChat();
+        input.value = '';
+        input.style.height = 'auto';
+      }
       sendBtn.disabled = true;
       const stopBtn = document.getElementById('chat-stop');
       if (stopBtn) stopBtn.classList.remove('hidden');
@@ -423,7 +468,7 @@
                   if (currentEvent === 'error' && parsed.error) {
                     console.error('[Agent] Error:', parsed.error);
                     showError(parsed.error);
-                    removeStreamingBubble();
+                    finalizeStreamingBubbleOnError(parsed.error);
                     if (stopBtn) stopBtn.classList.add('hidden');
                     agentAbortController = null;
                     sendBtn.disabled = false;
@@ -508,11 +553,12 @@
         appendMessage('assistant', finalReply, reasoningToShow);
         saveCurrentChat();
       } catch (e) {
-        removeStreamingBubble();
+        const errMsg = e.name === 'AbortError' ? 'Stopped by user' : ('Network error: ' + e.message);
+        if (e.name !== 'AbortError') showError(errMsg);
+        finalizeStreamingBubbleOnError(errMsg);
         hideStatus();
         if (document.getElementById('chat-stop')) document.getElementById('chat-stop').classList.add('hidden');
         agentAbortController = null;
-        if (e.name !== 'AbortError') showError('Network error: ' + e.message);
       }
       sendBtn.disabled = false;
     }
