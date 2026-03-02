@@ -2170,11 +2170,28 @@
     }
 
     // ── Refresh trade source dropdowns ──
-    async function refreshTradeSourceDropdowns() {
+    const SAVED_BACKTESTS_CACHE_KEY = 'savedBacktestsListCache';
+    const SAVED_BACKTESTS_CACHE_TTL_MS = 2 * 60 * 1000;
+    async function getSavedBacktestsForDropdowns() {
       try {
+        const cached = sessionStorage.getItem(SAVED_BACKTESTS_CACHE_KEY);
+        if (cached) {
+          const { backtests, ts } = JSON.parse(cached);
+          if (backtests && Array.isArray(backtests) && (Date.now() - (ts || 0)) < SAVED_BACKTESTS_CACHE_TTL_MS)
+            return backtests;
+        }
         const res = await fetch('/api/saved-backtests');
         const data = await res.json();
-        const savedBacktests = data.backtests || [];
+        const backtests = data.backtests || [];
+        try { sessionStorage.setItem(SAVED_BACKTESTS_CACHE_KEY, JSON.stringify({ backtests, ts: Date.now() })); } catch (e) {}
+        return backtests;
+      } catch (e) {
+        return [];
+      }
+    }
+    async function refreshTradeSourceDropdowns() {
+      try {
+        const savedBacktests = await getSavedBacktestsForDropdowns();
         
         const evalSelect = document.getElementById('prop-eval-source');
         const fundedSelect = document.getElementById('prop-funded-source');

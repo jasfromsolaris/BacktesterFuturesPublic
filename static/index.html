@@ -340,6 +340,8 @@
               <input type="number" name="ATRMultiplierTP5" step="0.1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
             <label class="block"><span class="text-[11px] text-slate-500">SL (ATR x)</span>
               <input type="number" name="ATRMultiplierSL" step="0.1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
+          </div>
+          <div id="backtest-tpsl-shared" class="grid grid-cols-2 gap-x-3 gap-y-3 mt-3">
             <label class="block"><span class="text-[11px] text-slate-500">BE Cushion (ticks)</span>
               <input type="number" name="BreakEvenCushionTicks" step="1" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
             <label class="block"><span class="text-[11px] text-slate-500"># TP Levels</span>
@@ -3706,6 +3708,7 @@
 
           if (p.type === 'bool') {
             // Wire up 3-way toggle buttons
+            const paramDef = p;
             const toggle = row.querySelector('.opt-bool-toggle');
             const btns = row.querySelectorAll('.opt-bool-btn');
             const hiddenCheck = row.querySelector('.opt-param-check');
@@ -4123,7 +4126,7 @@
       const id = sel?.value;
       if (!id) { showAlert('Select saved settings first.'); return; }
       try {
-        const res = await fetch(`/api/saved-backtest/${id}`);
+        const res = await fetch(`/api/saved-backtest/${id}?fields=params`);
         if (!res.ok) { showAlert('Settings not found.'); return; }
         const backtest = await res.json();
         if (backtest.params) {
@@ -4554,11 +4557,26 @@
 
     window.currentBacktestData = null;
     window.currentBacktestParams = null;
+    const SAVED_BACKTESTS_CACHE_KEY = 'savedBacktestsListCache';
+    const SAVED_BACKTESTS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+    function invalidateSavedBacktestsCache() {
+      try { sessionStorage.removeItem(SAVED_BACKTESTS_CACHE_KEY); } catch (e) {}
+    }
     async function getSavedBacktests() {
       try {
+        const cached = sessionStorage.getItem(SAVED_BACKTESTS_CACHE_KEY);
+        if (cached) {
+          const { backtests, ts } = JSON.parse(cached);
+          if (backtests && Array.isArray(backtests) && (Date.now() - (ts || 0)) < SAVED_BACKTESTS_CACHE_TTL_MS)
+            return backtests;
+        }
         const res = await fetch('/api/saved-backtests');
         const data = await res.json();
-        return data.backtests || [];
+        const backtests = data.backtests || [];
+        try {
+          sessionStorage.setItem(SAVED_BACKTESTS_CACHE_KEY, JSON.stringify({ backtests, ts: Date.now() }));
+        } catch (e) {}
+        return backtests;
       } catch (e) {
         console.error('Error loading saved backtests:', e);
         return [];
@@ -4602,6 +4620,7 @@
           return;
         }
         
+        invalidateSavedBacktestsCache();
         await renderSavedBacktestsList();
         
         // Show confirmation
@@ -4663,57 +4682,25 @@
     }
 
     async function renderSavedBacktestsList() {
-      console.log('[LIST] renderSavedBacktestsList called');
       const list = document.getElementById('saved-backtests-list');
-      if (!list) {
-        console.error('[LIST] saved-backtests-list element not found!');
-        return;
-      }
-      
-      console.log('[LIST] Fetching saved backtests...');
+      if (!list) return;
       const savedBacktests = await getSavedBacktests();
-      console.log('[LIST] Found backtests:', savedBacktests.length);
-      console.log('[LIST] Backtests:', savedBacktests);
-      
       if (savedBacktests.length === 0) {
         list.innerHTML = '<p class="text-xs text-slate-500 text-center py-4">No saved settings</p>';
         return;
       }
-      
-      // Fetch full backtest data to get params for tooltip and check for backtest data
-      const backtestsWithParams = await Promise.all(
-        savedBacktests.map(async (bt) => {
-          try {
-            const res = await fetch(`/api/saved-backtest/${bt.id}?t=${Date.now()}`);
-            if (res.ok) {
-              const fullData = await res.json();
-              const hasBacktestData = fullData.data && typeof fullData.data === 'object' && (
-                (fullData.data.stats && Object.keys(fullData.data.stats).length > 0) ||
-                (Array.isArray(fullData.data.trades) && fullData.data.trades.length > 0) ||
-                (Array.isArray(fullData.data.equity_curve) && fullData.data.equity_curve.length > 0)
-              );
-              return { 
-                ...bt, 
-                params: fullData.params || null,
-                hasBacktestData: hasBacktestData
-              };
-            }
-          } catch (e) {
-            console.error('Error fetching backtest params:', e);
-          }
-          return { ...bt, params: null, hasBacktestData: false };
-        })
-      );
-      
-       const html = backtestsWithParams.map(bt => {
-         const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
-         const tooltipText = bt.params ? formatParamsForTooltip(bt.params) : 'No parameters available';
-         const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
-         const statusIcon = bt.hasBacktestData 
+      // List already includes params and has_backtest_data from API
+      const html = savedBacktests.map(bt => {
+        const hasBacktestData = bt.has_backtest_data === true;
+        const params = bt.params || null;
+        const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
+        const tooltipText = params ? formatParamsForTooltip(params) : 'No parameters available';
+        const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
+        const statusIcon = hasBacktestData 
            ? '<span class="settings-status-icon text-emerald-400 text-xs mr-1.5 shrink-0" title="Has backtest data — Right-click to rename">✓</span>' 
            : '<span class="settings-status-icon text-amber-500/90 text-xs mr-1.5 shrink-0" title="No backtest data — Right-click to run">×</span>';
          return `
-           <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}" data-name="${(bt.name || '').replace(/"/g, '&quot;')}" title="Right-click for options">
+           <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${hasBacktestData}" data-name="${(bt.name || '').replace(/"/g, '&quot;')}" title="Right-click for options">
              <div class="flex items-center justify-between">
                <div class="flex-1 min-w-0 flex items-center">
                  ${statusIcon}
@@ -4734,21 +4721,7 @@
        }).join('');
       
       list.innerHTML = html;
-      console.log('[LIST] Rendered', savedBacktests.length, 'backtests');
-      console.log('[LIST] List innerHTML length:', list.innerHTML.length);
-      console.log('[LIST] List element:', list);
-      console.log('[LIST] List element offsetParent:', list.offsetParent);
-      console.log('[LIST] List element computed style display:', window.getComputedStyle(list).display);
-      console.log('[LIST] List parent:', list.parentElement);
-      console.log('[LIST] List parent visible:', list.parentElement ? list.parentElement.offsetParent !== null : 'no parent');
-      console.log('[LIST] List parent computed style display:', list.parentElement ? window.getComputedStyle(list.parentElement).display : 'no parent');
-      
-      // Force a reflow to ensure visibility
-      list.offsetHeight;
-      
-      // Add click handlers to load backtests
       const items = list.querySelectorAll('[data-id]');
-      console.log('[LIST] Found', items.length, 'clickable items');
       items.forEach(el => {
         el.addEventListener('click', (e) => {
           if (e.target.tagName === 'BUTTON') return; // Don't load if clicking delete
@@ -4794,6 +4767,7 @@
             if (statusSpan) statusSpan.textContent = '…';
             try {
               const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, { method: 'POST' });
+              invalidateSavedBacktestsCache();
               if (res.ok) renderSavedBacktestsList();
               else {
                 const err = await res.json();
@@ -4813,7 +4787,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: newName.trim() }),
               });
-              if (res.ok) renderSavedBacktestsList();
+              if (res.ok) { invalidateSavedBacktestsCache(); renderSavedBacktestsList(); }
               else {
                 const err = await res.json();
                 await showAlert('Error renaming: ' + (err.error || res.statusText), 'Error');
@@ -4863,7 +4837,7 @@
 
     async function loadSettings(id) {
       try {
-        const res = await fetch(`/api/saved-backtest/${id}`);
+        const res = await fetch(`/api/saved-backtest/${id}?fields=params`);
         if (!res.ok) {
           const err = await res.json();
           await showAlert('Error loading settings: ' + (err.error || res.statusText), 'Load Error');
@@ -4907,7 +4881,7 @@
           await showAlert('Error deleting settings: ' + (err.error || res.statusText), 'Delete Error');
           return;
         }
-        
+        invalidateSavedBacktestsCache();
         renderSavedBacktestsList();
       } catch (e) {
         await showAlert('Error deleting settings: ' + e.message, 'Delete Error');

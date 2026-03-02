@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 import threading
 from datetime import datetime
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -769,12 +769,25 @@ async def get_saved_backtests():
         try:
             with open(file, 'r') as f:
                 data = json.load(f)
-                backtests.append({
-                    "id": file.stem,
-                    "name": data.get("name", file.stem),
-                    "date": data.get("date", ""),
-                    "filename": file.name,
-                })
+            saved_data = data.get("data")
+            has_backtest_data = False
+            if isinstance(saved_data, dict):
+                st = saved_data.get("stats")
+                tr = saved_data.get("trades")
+                eq = saved_data.get("equity_curve")
+                has_backtest_data = (
+                    (isinstance(st, dict) and len(st) > 0)
+                    or (isinstance(tr, list) and len(tr) > 0)
+                    or (isinstance(eq, list) and len(eq) > 0)
+                )
+            backtests.append({
+                "id": file.stem,
+                "name": data.get("name", file.stem),
+                "date": data.get("date", ""),
+                "filename": file.name,
+                "params": data.get("params"),
+                "has_backtest_data": has_backtest_data,
+            })
         except Exception as e:
             print(f"[GET SAVED BACKTESTS] Error reading {file}: {e}")
     
@@ -785,8 +798,8 @@ async def get_saved_backtests():
 
 
 @app.get("/api/saved-backtest/{backtest_id}")
-async def get_saved_backtest(backtest_id: str):
-    """Load a saved backtest by ID."""
+async def get_saved_backtest(backtest_id: str, fields: Optional[str] = Query(None)):
+    """Load a saved backtest by ID. Use ?fields=params to return only params (no backtest data)."""
     # In bundle mode, use EXE_DIR (where executable is), not BASE_DIR (temp bundle dir)
     if _EXE_DIR:
         saved_dir = _EXE_DIR / "saved_backtests"
@@ -809,6 +822,13 @@ async def get_saved_backtest(backtest_id: str):
         print(f"[GET SAVED BACKTEST] ✓ File loaded successfully")
         print(f"[GET SAVED BACKTEST] Has params: {bool(data.get('params'))}")
         print(f"[GET SAVED BACKTEST] Has data: {bool(data.get('data'))}")
+        if fields == "params":
+            return {
+                "id": backtest_id,
+                "name": data.get("name", backtest_id),
+                "date": data.get("date", ""),
+                "params": data.get("params"),
+            }
         return data
     except Exception as e:
         print(f"[GET SAVED BACKTEST] ✗ Error loading file: {e}")

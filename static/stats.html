@@ -1311,11 +1311,24 @@
     }
 
     // ── Saved Backtests Management ──
+    const SAVED_BACKTESTS_CACHE_KEY = 'savedBacktestsListCache';
+    const SAVED_BACKTESTS_CACHE_TTL_MS = 2 * 60 * 1000;
+    function invalidateSavedBacktestsCache() {
+      try { sessionStorage.removeItem(SAVED_BACKTESTS_CACHE_KEY); } catch (e) {}
+    }
     async function getSavedBacktests() {
       try {
+        const cached = sessionStorage.getItem(SAVED_BACKTESTS_CACHE_KEY);
+        if (cached) {
+          const { backtests, ts } = JSON.parse(cached);
+          if (backtests && Array.isArray(backtests) && (Date.now() - (ts || 0)) < SAVED_BACKTESTS_CACHE_TTL_MS)
+            return backtests;
+        }
         const res = await fetch('/api/saved-backtests');
         const data = await res.json();
-        return data.backtests || [];
+        const backtests = data.backtests || [];
+        try { sessionStorage.setItem(SAVED_BACKTESTS_CACHE_KEY, JSON.stringify({ backtests, ts: Date.now() })); } catch (e) {}
+        return backtests;
       } catch (e) {
         console.error('Error loading saved backtests:', e);
         return [];
@@ -1367,48 +1380,22 @@
     async function renderSavedBacktestsList() {
       const list = document.getElementById('saved-backtests-list');
       if (!list) return;
-      
       const savedBacktests = await getSavedBacktests();
-      
       if (savedBacktests.length === 0) {
         list.innerHTML = '<p class="text-xs text-slate-500 text-center py-4">No saved settings</p>';
         return;
       }
-      
-      // Fetch full backtest data to get params for tooltip and check for backtest data
-      const backtestsWithParams = await Promise.all(
-        savedBacktests.map(async (bt) => {
-          try {
-            const res = await fetch(`/api/saved-backtest/${bt.id}`);
-            if (res.ok) {
-              const fullData = await res.json();
-              const hasBacktestData = fullData.data && typeof fullData.data === 'object' && (
-                (fullData.data.stats && Object.keys(fullData.data.stats).length > 0) ||
-                (Array.isArray(fullData.data.trades) && fullData.data.trades.length > 0) ||
-                (Array.isArray(fullData.data.equity_curve) && fullData.data.equity_curve.length > 0)
-              );
-              return { 
-                ...bt, 
-                params: fullData.params || null,
-                hasBacktestData: hasBacktestData
-              };
-            }
-          } catch (e) {
-            console.error('Error fetching backtest params:', e);
-          }
-          return { ...bt, params: null, hasBacktestData: false };
-        })
-      );
-      
-      const html = backtestsWithParams.map(bt => {
+      const html = savedBacktests.map(bt => {
+        const hasBacktestData = bt.has_backtest_data === true;
+        const params = bt.params || null;
         const date = bt.date ? new Date(bt.date).toLocaleString() : 'Unknown date';
-        const tooltipText = bt.params ? formatParamsForTooltip(bt.params) : 'No parameters available';
+        const tooltipText = params ? formatParamsForTooltip(params) : 'No parameters available';
         const tooltipHtml = tooltipText.replace(/\n/g, '<br>');
-        const statusIcon = bt.hasBacktestData 
+        const statusIcon = hasBacktestData 
           ? '<span class="settings-status-icon text-emerald-400 text-xs mr-1.5 shrink-0" title="Has backtest data — Right-click to rename">✓</span>' 
           : '<span class="settings-status-icon text-amber-500/90 text-xs mr-1.5 shrink-0" title="No backtest data — Right-click to run">×</span>';
         return `
-          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${bt.hasBacktestData}" data-name="${(bt.name || '').replace(/"/g, '&quot;')}" title="Right-click for options">
+          <div class="bg-slate-800 p-3 hover:bg-slate-700 transition-colors cursor-pointer group relative" data-id="${bt.id}" data-has-backtest="${hasBacktestData}" data-name="${(bt.name || '').replace(/"/g, '&quot;')}" title="Right-click for options">
             <div class="flex items-center justify-between">
               <div class="flex-1 min-w-0 flex items-center">
                 ${statusIcon}
@@ -1477,6 +1464,7 @@
             if (statusSpan) statusSpan.textContent = '…';
             try {
               const res = await fetch(`/api/saved-backtest/${backtestId}/ensure-backtest`, { method: 'POST' });
+              invalidateSavedBacktestsCache();
               if (res.ok) renderSavedBacktestsList();
               else {
                 const err = await res.json();
@@ -1496,7 +1484,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: newName.trim() }),
               });
-              if (res.ok) renderSavedBacktestsList();
+              if (res.ok) { invalidateSavedBacktestsCache(); renderSavedBacktestsList(); }
               else {
                 const err = await res.json();
                 await showAlert('Error renaming: ' + (err.error || res.statusText), 'Error');
@@ -1673,7 +1661,7 @@
           await showAlert('Error deleting settings: ' + (err.error || res.statusText), 'Delete Error');
           return;
         }
-        
+        invalidateSavedBacktestsCache();
         renderSavedBacktestsList();
       } catch (e) {
         await showAlert('Error deleting settings: ' + e.message, 'Delete Error');
@@ -1742,7 +1730,7 @@
           await showAlert('Error saving settings: ' + (err.error || res.statusText), 'Save Error');
           return;
         }
-        
+        invalidateSavedBacktestsCache();
         await renderSavedBacktestsList();
         
         // Show confirmation
@@ -1863,6 +1851,18 @@
     } else {
       init();
     }
+
+    // When leaving the Stats page, clear stored backtest result so we don't re-run on return.
+    function clearBacktestStorageOnLeave() {
+      try {
+        sessionStorage.removeItem('backtestData');
+        sessionStorage.removeItem('backtestParams');
+        sessionStorage.removeItem('backtestDataTrimmed');
+        sessionStorage.removeItem('backtestJustRan');
+      } catch (e) {}
+    }
+    window.addEventListener('pagehide', clearBacktestStorageOnLeave);
+    window.addEventListener('beforeunload', clearBacktestStorageOnLeave);
 
     // ── Window Controls (for frameless desktop app) ──
     (function() {

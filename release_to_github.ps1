@@ -71,7 +71,7 @@ if (-not $SkipBuild) {
         }
     }
     Write-Host "Building executable..." -ForegroundColor Cyan
-    python build_exe.py
+    python build_exe.py --version $Version
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "Creating distribution package..." -ForegroundColor Cyan
     & .\create_distribution.ps1 -Version $Version

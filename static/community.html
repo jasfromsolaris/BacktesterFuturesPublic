@@ -234,14 +234,31 @@
       return res.json();
     }
 
+    const SAVED_BACKTESTS_CACHE_KEY = 'savedBacktestsListCache';
+    const SAVED_BACKTESTS_CACHE_TTL_MS = 2 * 60 * 1000;
+    function invalidateSavedBacktestsCache() {
+      try { sessionStorage.removeItem(SAVED_BACKTESTS_CACHE_KEY); } catch (e) {}
+    }
     async function getSavedBacktests() {
-      const res = await fetch('/api/saved-backtests');
-      const data = await res.json();
-      return data.backtests || [];
+      try {
+        const cached = sessionStorage.getItem(SAVED_BACKTESTS_CACHE_KEY);
+        if (cached) {
+          const { backtests, ts } = JSON.parse(cached);
+          if (backtests && Array.isArray(backtests) && (Date.now() - (ts || 0)) < SAVED_BACKTESTS_CACHE_TTL_MS)
+            return backtests;
+        }
+        const res = await fetch('/api/saved-backtests');
+        const data = await res.json();
+        const backtests = data.backtests || [];
+        try { sessionStorage.setItem(SAVED_BACKTESTS_CACHE_KEY, JSON.stringify({ backtests, ts: Date.now() })); } catch (e) {}
+        return backtests;
+      } catch (e) {
+        return [];
+      }
     }
 
     async function getSavedBacktest(id) {
-      const res = await fetch(`/api/saved-backtest/${id}`);
+      const res = await fetch(`/api/saved-backtest/${id}?fields=params`);
       if (!res.ok) throw new Error('Preset not found');
       return res.json();
     }
@@ -525,6 +542,7 @@
         const preset = await getCommunityPreset(id);
         await saveBacktestLocally(preset);
         await showAlert(`"${preset.name}" has been saved to your Saved Settings.`, 'Imported');
+        invalidateSavedBacktestsCache();
         renderSavedBacktestsList();
       } catch (e) {
         await showAlert('Error importing: ' + e.message, 'Import Error');
