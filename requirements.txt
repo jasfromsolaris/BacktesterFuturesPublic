@@ -9,3 +9,4 @@ numba>=0.60
 pyinstaller>=6.0
 supabase>=2.0.0
 python-dotenv>=1.0.0
+PyJWT>=2.0.0

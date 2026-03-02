@@ -26,14 +26,22 @@
 </head>
 
 <body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
-
+  <script src="/static/auth-gate.js" type="module"></script>
+  <script src="/static/auth-header.js"></script>
   <!-- ═══ Header ═══ -->
   <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-4">
       <img src="/static/set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png" alt="BananaAlgo" class="h-6 w-6 object-contain">
       <h1 class="text-lg font-semibold tracking-tight">BananaAlgo</h1>
+      <span id="data-info" class="text-xs text-slate-500"></span>
     </div>
-    <div id="data-info" class="text-xs text-slate-500"></div>
+    <div id="header-right" class="flex items-center gap-4">
+      <div id="discord-account" class="flex items-center gap-2 text-sm text-slate-300 hidden">
+        <img id="discord-avatar" src="" alt="" class="h-8 w-8 rounded-full object-cover bg-slate-700">
+        <span id="discord-username" class="font-medium"></span>
+        <a href="#" id="sign-out-link" class="text-xs text-slate-500 hover:text-slate-300 transition-colors ml-1">Sign out</a>
+      </div>
+    </div>
   </header>
 
   <!-- ═══ Main layout ═══ -->
@@ -89,6 +97,19 @@
     <!-- ═══ Content Area ═══ -->
     <main class="flex-1 overflow-y-auto bg-slate-950">
       <div class="max-w-6xl mx-auto p-8 space-y-6">
+
+        <!-- Discord account (top of settings) -->
+        <div id="settings-discord-card" class="bg-slate-900 border border-slate-800 p-6 hidden">
+          <h2 class="text-xl font-semibold text-slate-100 mb-4">Account</h2>
+          <div class="flex items-center gap-4 flex-wrap">
+            <img id="settings-discord-avatar" src="" alt="" class="h-14 w-14 rounded-full object-cover bg-slate-700">
+            <div>
+              <p id="settings-discord-username" class="text-slate-100 font-medium"></p>
+              <p id="settings-discord-email" class="text-sm text-slate-500 mt-0.5"></p>
+              <a href="#" id="settings-sign-out" class="inline-block mt-2 text-sm text-slate-500 hover:text-slate-300 transition-colors">Sign out</a>
+            </div>
+          </div>
+        </div>
         
         <!-- UI Theme Section -->
         <div class="bg-slate-900 border border-slate-800 p-6">
@@ -756,8 +777,61 @@
       }
     }
 
+    // ── Discord account card (header user block is initialized by auth-header.js) ──
+    async function initDiscordAccount() {
+      const card = document.getElementById('settings-discord-card');
+      const cardAvatar = document.getElementById('settings-discord-avatar');
+      const cardUsername = document.getElementById('settings-discord-username');
+      const cardEmail = document.getElementById('settings-discord-email');
+
+      async function waitSupabase() {
+        for (let i = 0; i < 50; i++) {
+          if (window.__supabase) return window.__supabase;
+          await new Promise(r => setTimeout(r, 100));
+        }
+        return null;
+      }
+
+      const supabase = await waitSupabase();
+      if (!supabase) return;
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session || !session.user) return;
+
+      const user = session.user;
+      const meta = user.user_metadata || {};
+      const avatarUrl = meta.avatar_url || meta.picture || null;
+      const username = meta.full_name || meta.name || meta.user_name || user.email || 'Signed in';
+      const email = user.email || '';
+
+      if (card && cardAvatar) {
+        if (avatarUrl) {
+          cardAvatar.src = avatarUrl;
+          cardAvatar.alt = username;
+        } else {
+          cardAvatar.style.display = 'none';
+        }
+        cardUsername.textContent = username;
+        cardEmail.textContent = email || '';
+        cardEmail.style.display = email ? '' : 'none';
+        card.classList.remove('hidden');
+      }
+
+      function onSignOut(e) {
+        e.preventDefault();
+        (async () => {
+          if (window.__supabase) await window.__supabase.auth.signOut();
+          window.location.href = '/login';
+        })();
+      }
+
+      document.getElementById('settings-sign-out')?.addEventListener('click', onSignOut);
+    }
+
     // ── Initialize ──
     async function init() {
+      initDiscordAccount();
+
       // Load data info in header (non-blocking)
       requestAnimationFrame(async () => {
         try {
@@ -1076,7 +1150,8 @@
           controls.innerHTML = '<button class="window-btn minimize" title="Minimize"><svg viewBox="0 0 12 12" fill="currentColor"><rect x="0" y="5" width="12" height="1"/></svg></button><button class="window-btn close" title="Close"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>';
           controls.querySelector('.minimize').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.minimize(); } catch(e) {} };
           controls.querySelector('.close').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.close(); } catch(e) {} };
-          header.appendChild(controls);
+          const right = header.querySelector('#header-right');
+          (right || header).appendChild(controls);
         });
       }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { addWindowControls(); setInterval(addWindowControls, 2000); });

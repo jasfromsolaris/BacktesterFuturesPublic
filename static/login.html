@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <script>(function(){var t;try{t=localStorage.getItem('bananaalgo-ui-theme')||'slate-dark';}catch(e){t='slate-dark';}var h=document.documentElement;h.classList.remove('theme-slate-dark','theme-jet-black','theme-custom');if(t==='jet-black')h.classList.add('theme-jet-black');else if(t==='custom'){h.classList.add('theme-custom');var bg=localStorage.getItem('bananaalgo-custom-bg')||'#0f172a';var p=localStorage.getItem('bananaalgo-custom-panels')||'#1e293b';var a=localStorage.getItem('bananaalgo-custom-accent')||'#3b82f6';h.style.setProperty('--theme-bg',bg);h.style.setProperty('--theme-panels',p);h.style.setProperty('--theme-accent',a);var m=/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(bg);if(m){var r=parseInt(m[1],16)/255,g=parseInt(m[2],16)/255,b=parseInt(m[3],16)/255;var lin=function(c){return c<=0.03928?c/12.92:Math.pow((c+0.055)/1.055,2.4);};var Y=0.2126*lin(r)+0.7152*lin(g)+0.0722*lin(b);h.style.setProperty('--theme-text',Y>0.2?'#0f172a':'#f8fafc');h.style.setProperty('--theme-text-muted',Y>0.2?'#475569':'#94a3b8');}}else h.classList.add('theme-slate-dark');})();</script>
+  <link rel="stylesheet" href="/static/theme.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign in - BananaAlgo</title>
+  <link rel="stylesheet" href="/static/tailwind.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; }
+    header { -webkit-app-region: drag; }
+    button, a { -webkit-app-region: no-drag !important; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
+  <header class="flex items-center gap-3 px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
+    <img src="/static/set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png" alt="BananaAlgo" class="h-6 w-6 object-contain">
+    <h1 class="text-lg font-semibold tracking-tight">BananaAlgo</h1>
+  </header>
+
+  <main class="flex-1 flex items-center justify-center p-8">
+    <div class="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-xl p-8 text-center">
+      <h2 class="text-xl font-semibold text-slate-100 mb-2">Sign in to continue</h2>
+      <p class="text-sm text-slate-400 mb-6">Use your Discord account to access the app and manage your shared presets.</p>
+      <button id="discord-btn" class="w-full py-3 px-4 bg-[#5865F2] hover:bg-[#4752c4] text-white font-medium rounded-lg transition-colors flex items-center justify-center gap-2">
+        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+        Sign in with Discord
+      </button>
+      <p id="login-status" class="text-xs text-slate-500 mt-4"></p>
+    </div>
+  </main>
+
+  <script type="module">
+    (async function() {
+      const statusEl = document.getElementById('login-status');
+      const btn = document.getElementById('discord-btn');
+
+      function setStatus(msg) {
+        if (statusEl) statusEl.textContent = msg;
+      }
+
+      const r = await fetch('/api/auth/config');
+      const cfg = await r.json();
+      if (!cfg.url || !cfg.anon_key) {
+        setStatus('Auth not configured. Contact the app administrator.');
+        return;
+      }
+
+      const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+      const supabase = createClient(cfg.url, cfg.anon_key);
+
+      // OAuth callback: Supabase redirects here with hash (#access_token=...&refresh_token=...)
+      if (window.location.hash && window.location.hash.length > 1) {
+        setStatus('Completing sign-in…');
+        try {
+          const params = new URLSearchParams(window.location.hash.slice(1));
+          const access_token = params.get('access_token');
+          const refresh_token = params.get('refresh_token');
+          if (access_token && refresh_token) {
+            await supabase.auth.setSession({ access_token, refresh_token });
+          }
+          window.location.replace('/');
+          return;
+        } catch (e) {
+          setStatus('Sign-in failed. Try again.');
+        }
+        return;
+      }
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) {
+        window.location.replace('/');
+        return;
+      }
+
+      btn.addEventListener('click', async () => {
+        setStatus('Redirecting to Discord…');
+        btn.disabled = true;
+        try {
+          const { error } = await supabase.auth.signInWithOAuth({ provider: 'discord' });
+          if (error) {
+            setStatus(error.message || 'Sign-in failed.');
+            btn.disabled = false;
+          }
+        } catch (e) {
+          setStatus('Sign-in failed. Try again.');
+          btn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

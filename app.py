@@ -8,7 +8,10 @@ import sys
 # ── Load environment variables from .env file if it exists ──
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv()  # cwd (e.g. when running from project root)
+    # When run from desktop shortcut (.exe), cwd may not be project folder; load from exe/script dir
+    _env_dir = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+    load_dotenv(os.path.join(_env_dir, ".env"))
 except ImportError:
     pass  # python-dotenv not installed, skip
 
@@ -76,11 +79,16 @@ def _normalize_params_for_strategy(params_dict: dict) -> dict:
             out[k] = _normalize_locale_number(v, expect_int=True)
         else:
             out[k] = _normalize_locale_number(v, expect_int=False)
+    # Only 5 TP levels are defined (ATRMultiplierTP1–TP5 / DollarTP1–TP5); cap to avoid index errors
+    if "NumTPLevels" in out:
+        out["NumTPLevels"] = max(1, min(5, int(out["NumTPLevels"])))
     return out
 
 # ── Import Monte Carlo simulation ──
 from monte_carlo_prop import (
     PropFirmParams, run_monte_carlo_from_daily_pnl, SimulationResults,
+    ordered_daily_pnl_from_trades_json, run_monte_carlo_bulenox_block_bootstrap,
+    attempts_from_trades_json, run_monte_carlo_bulenox_attempt_bootstrap,
 )
 
 # ── Import optimizer engine ──
@@ -314,17 +322,18 @@ def _find_bar_index(target_dt):
 
 
 def _find_bar_index_in_list(bars_list, target_dt):
-    """Binary search for bar index in a given list of bars."""
+    """Binary search for bar index in a given list of bars. Clamps to valid range."""
     if not bars_list:
         return 0
-    lo, hi = 0, len(bars_list) - 1
+    n = len(bars_list)
+    lo, hi = 0, n - 1
     while lo < hi:
         mid = (lo + hi) // 2
         if bars_list[mid].dt < target_dt:
             lo = mid + 1
         else:
             hi = mid
-    return lo
+    return min(max(0, lo), n - 1)
 
 
 def _build_one_trade_chart(t, trade_idx: int, bars_list, indicators, total_trades: int) -> dict:
@@ -472,6 +481,14 @@ async def guide_page():
 async def community_page():
     return FileResponse(
         str(BASE_DIR / "static" / "community.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+    )
+
+
+@app.get("/login")
+async def login_page():
+    return FileResponse(
+        str(BASE_DIR / "static" / "login.html"),
         headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
     )
 
@@ -1076,11 +1093,171 @@ def _get_supabase_client():
         return None
 
 
+def _get_supabase_service_client():
+    """Return Supabase client with service role (for server-side delete by owner). Requires SUPABASE_SERVICE_ROLE_KEY."""
+    url = (os.environ.get("SUPABASE_URL", "") or _SUPABASE_DEFAULT_URL).strip()
+    key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "") or "").strip()
+    if not url or not key:
+        return None
+    try:
+        from supabase import create_client
+        return create_client(url, key)
+    except Exception:
+        return None
+
+
+def _get_supabase_jwt_secret():
+    """JWT secret for verifying Supabase access tokens (Project Settings → API → JWT Secret)."""
+    return (os.environ.get("SUPABASE_JWT_SECRET", "") or "").strip()
+
+
+# Cache for JWKS (new Supabase signing keys): url -> (keys_list, timestamp)
+_jwks_cache: dict = {}
+_JWKS_CACHE_TTL_SEC = 600  # 10 min
+
+
+def _decode_jwt_unverified(token: str):
+    """Decode JWT header and payload without verification. Returns (header, payload) or (None, None)."""
+    import base64
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None, None
+        def _b64_decode(s):
+            pad = (4 - len(s) % 4) % 4
+            return base64.urlsafe_b64decode(s + "=" * pad)
+        header = json.loads(_b64_decode(parts[0]).decode("utf-8"))
+        payload = json.loads(_b64_decode(parts[1]).decode("utf-8"))
+        return header, payload
+    except Exception:
+        return None, None
+
+
+def _verify_supabase_token_jwks(token: str, iss: str) -> Optional[str]:
+    """Verify token using Supabase JWKS (new signing keys). Returns sub or None."""
+    import urllib.request
+    global _jwks_cache
+    jwks_url = iss.rstrip("/") + "/.well-known/jwks.json"
+    now = time.time()
+    if jwks_url in _jwks_cache:
+        keys_data, cached_at = _jwks_cache[jwks_url]
+        if now - cached_at < _JWKS_CACHE_TTL_SEC:
+            keys_list = keys_data
+        else:
+            keys_list = None
+    else:
+        keys_list = None
+    if keys_list is None:
+        try:
+            req = urllib.request.Request(jwks_url, headers={"User-Agent": "BananaAlgo/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            keys_list = data.get("keys") or []
+            _jwks_cache[jwks_url] = (keys_list, now)
+        except Exception as e:
+            print(f"[Community] JWKS fetch failed: {e}")
+            return None
+    header, _ = _decode_jwt_unverified(token)
+    if not header:
+        return None
+    kid = header.get("kid")
+    alg = header.get("alg", "RS256")
+    jwk_key = None
+    for k in keys_list:
+        if k.get("kid") == kid:
+            jwk_key = k
+            break
+    if not jwk_key:
+        print("[Community] JWKS: no key found for kid=", kid)
+        return None
+    try:
+        import jwt as pyjwt
+        if jwk_key.get("kty") == "RSA" or alg == "RS256":
+            from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+            from cryptography.hazmat.backends import default_backend
+            from cryptography.hazmat.primitives import serialization
+            import base64
+            n_b64 = jwk_key.get("n", "")
+            e_b64 = jwk_key.get("e", "AQAB")
+            pad = lambda s: s + "=" * ((4 - len(s) % 4) % 4)
+            n = int.from_bytes(base64.urlsafe_b64decode(pad(n_b64)), "big")
+            e = int.from_bytes(base64.urlsafe_b64decode(pad(e_b64)), "big")
+            pub = RSAPublicNumbers(e, n).public_key(default_backend())
+            key_pem = pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+            payload = pyjwt.decode(token, key_pem, algorithms=["RS256"], options={"verify_aud": False})
+        elif jwk_key.get("kty") == "EC" or alg == "ES256":
+            from cryptography.hazmat.primitives.asymmetric import ec
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.backends import default_backend
+            import base64
+            x_b64 = jwk_key.get("x", "")
+            y_b64 = jwk_key.get("y", "")
+            crv = jwk_key.get("crv", "P-256")
+            pad = lambda s: s + "=" * ((4 - len(s) % 4) % 4)
+            x = int.from_bytes(base64.urlsafe_b64decode(pad(x_b64)), "big")
+            y = int.from_bytes(base64.urlsafe_b64decode(pad(y_b64)), "big")
+            if crv == "P-256":
+                curve = ec.SECP256R1()
+            else:
+                return None
+            pub = ec.EllipticCurvePublicNumbers(x, y, curve).public_key(default_backend())
+            key_pem = pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+            payload = pyjwt.decode(token, key_pem, algorithms=["ES256"], options={"verify_aud": False})
+        else:
+            return None
+        return (payload.get("sub") or "").strip() or None
+    except Exception as e:
+        print(f"[Community] JWKS verify failed: {e}")
+        return None
+
+
+def _verify_supabase_token(authorization: Optional[str]) -> Optional[str]:
+    """Extract and verify Bearer token; return user id (sub) or None.
+    Tries legacy JWT secret (HS256) first, then Supabase JWKS (RS256/ES256) for migrated projects."""
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
+    token = authorization[7:].strip()
+    secret = _get_supabase_jwt_secret()
+    if secret:
+        try:
+            import jwt as pyjwt
+            payload = pyjwt.decode(token, secret, algorithms=["HS256"], options={"verify_aud": False})
+            return (payload.get("sub") or "").strip() or None
+        except (pyjwt.InvalidSignatureError, pyjwt.InvalidAlgorithmError):
+            pass  # Try JWKS (new signing keys) below
+        except pyjwt.ExpiredSignatureError:
+            print("[Community] JWT verification: ExpiredSignatureError (token expired, sign in again)")
+            return None
+        except pyjwt.DecodeError as e:
+            print(f"[Community] JWT verification: DecodeError — {e}")
+            return None
+        except Exception as e:
+            print(f"[Community] JWT verification failed: {type(e).__name__} — {e}")
+            return None
+    # Fallback: verify with JWKS (Supabase new signing keys)
+    header, payload = _decode_jwt_unverified(token)
+    if not payload:
+        return None
+    iss = (payload.get("iss") or "").strip()
+    if not iss or "/auth/v1" not in iss:
+        return None
+    return _verify_supabase_token_jwks(token, iss)
+
+
+@app.get("/api/auth/config")
+async def get_auth_config():
+    """Return Supabase URL and anon key for frontend auth (Discord login)."""
+    url = (os.environ.get("SUPABASE_URL", "") or _SUPABASE_DEFAULT_URL).strip()
+    anon_key = (os.environ.get("SUPABASE_ANON_KEY", "") or _SUPABASE_DEFAULT_ANON_KEY).strip()
+    return {"url": url, "anon_key": anon_key}
+
+
 @app.get("/api/community/status")
 async def get_community_status():
-    """Return whether community (Supabase) is configured."""
+    """Return whether community (Supabase) is configured and auth (JWT) is set for Delete."""
     client = _get_supabase_client()
-    return {"configured": client is not None}
+    secret = _get_supabase_jwt_secret()
+    return {"configured": client is not None, "auth_configured": bool(secret)}
 
 
 @app.get("/api/community/tags")
@@ -1125,24 +1302,27 @@ async def get_community_presets(request: Request):
             "author_name": row.get("author_name") or "Anonymous",
             "created_at": row.get("created_at", ""),
             "tags": row.get("tags") or [],
+            "owner_id": row.get("owner_id"),
         }
     try:
         tags_param = (request.query_params.get("tags") or "").strip()
         tag_list = [t.strip().lower() for t in tags_param.split(",") if t.strip()] if tags_param else []
 
-        q = client.table("community_presets").select("id,name,description,author_name,created_at,tags").order("created_at", desc=True).limit(100)
+        q = client.table("community_presets").select("id,name,description,author_name,created_at,tags,owner_id").order("created_at", desc=True).limit(100)
         if tag_list:
             q = q.overlaps("tags", tag_list)
         r = q.execute()
-        return {"presets": [_preset_row(row) for row in (r.data or [])]}
+        return {"presets": [_preset_row(row) for row in (r.data or [])], "owner_id_supported": True}
     except Exception as e:
         err_msg = str(e)
         err_code = getattr(e, "code", None) or (e.args[0] if e.args and isinstance(e.args[0], dict) else {}).get("code")
-        if err_code == "42703" or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()):
+        if err_code == "42703" or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()) or ("owner_id" in err_msg.lower() and "does not exist" in err_msg.lower()):
             try:
-                q = client.table("community_presets").select("id,name,description,author_name,created_at").order("created_at", desc=True).limit(100)
+                q = client.table("community_presets").select("id,name,description,author_name,created_at,tags").order("created_at", desc=True).limit(100)
+                if tag_list:
+                    q = q.overlaps("tags", tag_list)
                 r = q.execute()
-                return {"presets": [_preset_row(row) for row in (r.data or [])]}
+                return {"presets": [_preset_row(row) for row in (r.data or [])], "owner_id_supported": False}
             except Exception as e2:
                 print(f"[Community] Error fetching presets (fallback): {e2}")
                 return JSONResponse(status_code=500, content={"error": str(e2)})
@@ -1173,10 +1353,11 @@ async def get_community_preset(preset_id: str):
             "created_at": row.get("created_at", ""),
             "params": row.get("params") or {},
             "tags": row.get("tags") or [],
+            "owner_id": row.get("owner_id"),
         }
     except Exception as e:
         err_msg = str(e)
-        if "42703" in err_msg or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()):
+        if "42703" in err_msg or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()) or ("owner_id" in err_msg.lower() and "does not exist" in err_msg.lower()):
             try:
                 r = client.table("community_presets").select("id,name,description,author_name,created_at,params").eq("id", preset_id).limit(1).execute()
                 rows = r.data or []
@@ -1191,6 +1372,7 @@ async def get_community_preset(preset_id: str):
                     "created_at": row.get("created_at", ""),
                     "params": row.get("params") or {},
                     "tags": [],
+                    "owner_id": row.get("owner_id"),
                 }
             except Exception as e2:
                 print(f"[Community] Error fetching preset (fallback): {e2}")
@@ -1201,7 +1383,7 @@ async def get_community_preset(preset_id: str):
 
 @app.post("/api/community/presets")
 async def post_community_preset(request: Request):
-    """Share a preset to the community (Supabase)."""
+    """Share a preset to the community (Supabase). Optional Authorization Bearer token links preset to user (owner_id) for later delete."""
     client = _get_supabase_client()
     if not client:
         return JSONResponse(
@@ -1209,6 +1391,11 @@ async def post_community_preset(request: Request):
             content={"error": "Community sharing not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY."}
         )
     try:
+        auth_header = request.headers.get("Authorization")
+        owner_id = _verify_supabase_token(auth_header)
+        jwt_secret_set = bool(_get_supabase_jwt_secret())
+        print(f"[Community] Share preset: has_auth_header={bool(auth_header)}, jwt_secret_configured={jwt_secret_set}, owner_id_set={bool(owner_id)}")
+
         body = await request.json()
         name = (body.get("name") or "").strip() or "Unnamed preset"
         description = (body.get("description") or "").strip()
@@ -1227,21 +1414,52 @@ async def post_community_preset(request: Request):
             "params": params,
             "tags": tags,
         }
+        if owner_id:
+            row["owner_id"] = owner_id
+        used_fallback = False
         try:
             r = client.table("community_presets").insert(row).execute()
         except Exception as insert_err:
             err_msg = str(insert_err)
-            if "42703" in err_msg or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()):
-                row_no_tags = {k: v for k, v in row.items() if k != "tags"}
-                r = client.table("community_presets").insert(row_no_tags).execute()
+            if "42703" in err_msg or ("tags" in err_msg.lower() and "does not exist" in err_msg.lower()) or ("owner_id" in err_msg.lower() and "does not exist" in err_msg.lower()):
+                used_fallback = True
+                row_fallback = {k: v for k, v in row.items() if k not in ("tags", "owner_id")}
+                r = client.table("community_presets").insert(row_fallback).execute()
             else:
                 raise insert_err
         rows = r.data or []
         if not rows:
             return JSONResponse(status_code=500, content={"error": "Failed to insert preset"})
-        return {"success": True, "id": rows[0].get("id")}
+        out_owner_id = None if used_fallback else (rows[0].get("owner_id") or owner_id)
+        return {"success": True, "id": rows[0].get("id"), "owner_id": out_owner_id}
     except Exception as e:
         print(f"[Community] Error posting preset: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.delete("/api/community/presets/{preset_id}")
+async def delete_community_preset(preset_id: str, request: Request):
+    """Delete a community preset. Requires Authorization Bearer token; only the owner can delete."""
+    auth_header = request.headers.get("Authorization")
+    user_id = _verify_supabase_token(auth_header)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "Sign in required to delete."})
+    service = _get_supabase_service_client()
+    if not service:
+        return JSONResponse(status_code=503, content={"error": "Delete not configured. Set SUPABASE_SERVICE_ROLE_KEY."})
+    try:
+        r = service.table("community_presets").select("owner_id").eq("id", preset_id).limit(1).execute()
+        rows = r.data or []
+        if not rows:
+            return JSONResponse(status_code=404, content={"error": "Preset not found"})
+        if rows[0].get("owner_id") is None:
+            return JSONResponse(status_code=403, content={"error": "This preset was shared anonymously and cannot be deleted."})
+        if str(rows[0].get("owner_id")) != str(user_id):
+            return JSONResponse(status_code=403, content={"error": "You can only delete your own shared presets."})
+        service.table("community_presets").delete().eq("id", preset_id).execute()
+        return {"success": True}
+    except Exception as e:
+        print(f"[Community] Error deleting preset: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
@@ -1276,7 +1494,7 @@ async def get_community_optimizer_templates(request: Request):
         tags_param = (request.query_params.get("tags") or "").strip()
         tag_list = [t.strip().lower() for t in tags_param.split(",") if t.strip()] if tags_param else []
         q = client.table("community_optimizer_templates").select(
-            "id,name,description,author_name,created_at,tags"
+            "id,name,description,author_name,created_at,tags,owner_id"
         ).order("created_at", desc=True).limit(100)
         if tag_list:
             q = q.overlaps("tags", tag_list)
@@ -1290,9 +1508,32 @@ async def get_community_optimizer_templates(request: Request):
                 "author_name": row.get("author_name") or "Anonymous",
                 "created_at": row.get("created_at", ""),
                 "tags": row.get("tags") or [],
+                "owner_id": row.get("owner_id"),
             })
         return {"templates": items}
     except Exception as e:
+        err_msg = str(e)
+        if "42703" in err_msg or ("owner_id" in err_msg.lower() and "does not exist" in err_msg.lower()):
+            try:
+                q = client.table("community_optimizer_templates").select("id,name,description,author_name,created_at,tags").order("created_at", desc=True).limit(100)
+                if tag_list:
+                    q = q.overlaps("tags", tag_list)
+                r = q.execute()
+                items = []
+                for row in (r.data or []):
+                    items.append({
+                        "id": row.get("id"),
+                        "name": row.get("name", ""),
+                        "description": row.get("description") or "",
+                        "author_name": row.get("author_name") or "Anonymous",
+                        "created_at": row.get("created_at", ""),
+                        "tags": row.get("tags") or [],
+                        "owner_id": None,
+                    })
+                return {"templates": items}
+            except Exception as e2:
+                print(f"[Community] Error fetching optimizer templates (fallback): {e2}")
+                return JSONResponse(status_code=500, content={"error": str(e2)})
         print(f"[Community] Error fetching optimizer templates: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -1317,6 +1558,7 @@ async def get_community_optimizer_template(template_id: str):
             "created_at": row.get("created_at", ""),
             "config": row.get("config") or {},
             "tags": row.get("tags") or [],
+            "owner_id": row.get("owner_id"),
         }
     except Exception as e:
         print(f"[Community] Error fetching optimizer template: {e}")
@@ -1325,11 +1567,14 @@ async def get_community_optimizer_template(template_id: str):
 
 @app.post("/api/community/optimizer-templates")
 async def post_community_optimizer_template(request: Request):
-    """Share an optimizer template to the community."""
+    """Share an optimizer template to the community. Optional Authorization Bearer token sets owner_id for later delete."""
     client = _get_supabase_client()
     if not client:
         return JSONResponse(status_code=503, content={"error": "Community not configured."})
     try:
+        auth_header = request.headers.get("Authorization")
+        owner_id = _verify_supabase_token(auth_header)
+
         body = await request.json()
         name = (body.get("name") or "").strip() or "Unnamed template"
         description = (body.get("description") or "").strip()
@@ -1348,13 +1593,49 @@ async def post_community_optimizer_template(request: Request):
             "config": config,
             "tags": tags,
         }
-        r = client.table("community_optimizer_templates").insert(row).execute()
+        if owner_id:
+            row["owner_id"] = owner_id
+        try:
+            r = client.table("community_optimizer_templates").insert(row).execute()
+        except Exception as insert_err:
+            err_msg = str(insert_err)
+            if "42703" in err_msg or ("owner_id" in err_msg.lower() and "does not exist" in err_msg.lower()):
+                row_fallback = {k: v for k, v in row.items() if k != "owner_id"}
+                r = client.table("community_optimizer_templates").insert(row_fallback).execute()
+            else:
+                raise insert_err
         rows = r.data or []
         if not rows:
             return JSONResponse(status_code=500, content={"error": "Failed to insert template"})
         return {"success": True, "id": rows[0].get("id")}
     except Exception as e:
         print(f"[Community] Error posting optimizer template: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.delete("/api/community/optimizer-templates/{template_id}")
+async def delete_community_optimizer_template(template_id: str, request: Request):
+    """Delete a community optimizer template. Requires Authorization Bearer token; only the owner can delete."""
+    auth_header = request.headers.get("Authorization")
+    user_id = _verify_supabase_token(auth_header)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "Sign in required to delete."})
+    service = _get_supabase_service_client()
+    if not service:
+        return JSONResponse(status_code=503, content={"error": "Delete not configured. Set SUPABASE_SERVICE_ROLE_KEY."})
+    try:
+        r = service.table("community_optimizer_templates").select("owner_id").eq("id", template_id).limit(1).execute()
+        rows = r.data or []
+        if not rows:
+            return JSONResponse(status_code=404, content={"error": "Template not found"})
+        if rows[0].get("owner_id") is None:
+            return JSONResponse(status_code=403, content={"error": "This template was shared anonymously and cannot be deleted."})
+        if str(rows[0].get("owner_id")) != str(user_id):
+            return JSONResponse(status_code=403, content={"error": "You can only delete your own shared templates."})
+        service.table("community_optimizer_templates").delete().eq("id", template_id).execute()
+        return {"success": True}
+    except Exception as e:
+        print(f"[Community] Error deleting optimizer template: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
@@ -1566,6 +1847,9 @@ def _run_backtest_sync(params_dict: dict, data_file: str = None) -> dict:
             raise ValueError(f"Failed to load data from {data_file}")
         print(f"  Loaded {len(test_bars):,} bars from {data_file}")
 
+    if not test_bars or (hasattr(test_bars, "__len__") and len(test_bars) == 0):
+        raise ValueError("No bar data available. Load a data file on the Backtest page first, or ensure the data file contains valid bars.")
+
     backtest_progress = {
         "phase": "indicators", "percent": 0,
         "bars_done": 0, "total_bars": len(test_bars),
@@ -1698,6 +1982,7 @@ def _build_results(bt: BananaBacktester) -> dict:
             "duration_min": dur_min,
             "wins": t.wins,
             "losses": t.losses,
+            "reason": getattr(t, "exit_reason", "") or "",
         })
 
     # ── Avg duration ──
@@ -1845,12 +2130,13 @@ def _build_results_lite(bt: BananaBacktester) -> dict:
         "total_commission": round(total_commission, 2),
     }
 
-    # Minimal trade list — only PnL + exit_time (for scoring / validation splits)
+    # Minimal trade list — PnL, exit_time, reason (reason used for Bulenox MC attempt segmentation)
     trade_list = []
     for t in trades:
         trade_list.append({
             "pnl": round(t.total_pnl, 2),
             "exit_time": t.exit_time.strftime("%Y-%m-%d %H:%M") if t.exit_time else "",
+            "reason": getattr(t, "exit_reason", "") or "",
         })
 
     return {"stats": stats, "trades": trade_list}
@@ -1890,15 +2176,37 @@ def _run_prop_sim_from_trades_json(
     if not eval_daily_pnl:
         return {"error": "No valid eval trade data to simulate from."}
     
-    # Build daily PnL for funded phase (if different trades provided)
-    funded_daily_pnl = None
-    if funded_trades_json and len(funded_trades_json) > 0:
-        funded_daily_pnl = _aggregate_trades_json_to_daily_pnl(funded_trades_json)
-        if not funded_daily_pnl:
-            funded_daily_pnl = None  # Fall back to eval trades
-    
-    # Run simulation with separate eval/funded PnL
-    results = run_monte_carlo_from_daily_pnl(eval_daily_pnl, params, funded_daily_pnl)
+    # Bulenox: attempt-based MC when trades have reason (reset→breach chunks); else block bootstrap
+    template_id = (params.template_id or "").strip().lower()
+    if template_id == "bulenox50k":
+        eval_attempts = attempts_from_trades_json(eval_trades_json)
+        funded_attempts = None
+        if funded_trades_json and len(funded_trades_json) > 0:
+            funded_attempts = attempts_from_trades_json(funded_trades_json)
+            if not funded_attempts:
+                funded_attempts = None
+        if eval_attempts and len(eval_attempts) >= 1:
+            results = run_monte_carlo_bulenox_attempt_bootstrap(
+                eval_attempts, params, funded_attempts=funded_attempts
+            )
+        else:
+            ordered_eval = ordered_daily_pnl_from_trades_json(eval_trades_json)
+            funded_ordered = None
+            if funded_trades_json and len(funded_trades_json) > 0:
+                funded_ordered = ordered_daily_pnl_from_trades_json(funded_trades_json)
+                if not funded_ordered:
+                    funded_ordered = None
+            results = run_monte_carlo_bulenox_block_bootstrap(
+                ordered_eval, params, block_len=5, funded_ordered_daily_pnl=funded_ordered
+            )
+    else:
+        # Build daily PnL for funded phase (if different trades provided)
+        funded_daily_pnl = None
+        if funded_trades_json and len(funded_trades_json) > 0:
+            funded_daily_pnl = _aggregate_trades_json_to_daily_pnl(funded_trades_json)
+            if not funded_daily_pnl:
+                funded_daily_pnl = None  # Fall back to eval trades
+        results = run_monte_carlo_from_daily_pnl(eval_daily_pnl, params, funded_daily_pnl)
     elapsed = time.time() - t0
     
     # Metadata so UI can confirm which data was used for each phase
@@ -3419,6 +3727,8 @@ async def api_optimize(request: Request):
             rl["trades"] = len(trades_list) if isinstance(trades_list, list) else (trades_list or 0)
             full_params = dict(base_params)
             full_params.update(rl.get("params", {}))
+            if "NumTPLevels" in full_params:
+                full_params["NumTPLevels"] = max(1, min(5, int(full_params["NumTPLevels"])))
             rl["params"] = full_params
             # Ensure pnl is always set (fallback to metrics.total_pnl for display consistency)
             if rl.get("pnl") is None and rl.get("metrics"):
@@ -3586,7 +3896,7 @@ AGENT_TOOLS = [
         "type": "function",
         "function": {
             "name": "run_optimization",
-            "description": "Run parameter optimization. Specify method, objective, budget, params to optimize, and baseParams. Runs to completion (can take several minutes), then returns status 'complete', top results, and a hint to summarize for the user and suggest next steps (e.g. save_settings).",
+            "description": "Run parameter optimization. Specify method, objective, budget, params to optimize, and baseParams. Runs to completion (can take several minutes). Returns status 'complete', best_params (full dict—pass this to save_settings), best_score, top_results_summary. Call save_settings(name, best_params) in the same turn to complete the flow, then reply to the user.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -3619,7 +3929,7 @@ AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a fut
 - **Never hallucinate.** Only state facts that come from tool results or from get_context. Do not invent preset names, IDs, numbers, file names, or metrics. If you do not have information, say "I don't have that information" or "Call get_context / load_saved_settings first so I can see the current presets and data."
 - **Verify before acting.** Before loading, saving, or optimizing, use get_context or load_saved_settings to confirm preset names and IDs. If the user's preset name is ambiguous, list the matching options from get_context and ask which one they mean, or use the exact name from the context.
 - **Quote tool output.** When reporting numbers (pass rate, PnL, trades, etc.), base them only on the last tool response. Do not infer or extrapolate values that were not returned.
-- **One step at a time.** Prefer calling one tool, then using its result in the next message. Do not assume results of tools you have not yet called.
+- **You may call multiple tools in sequence** when the user's goal requires it (e.g. run_optimization then save_settings with the best result in the same turn). Do not assume results of tools you have not yet called.
 
 ## What you have access to
 - get_context: Current app state (saved presets with id/name and summary stats, optimizer status, data info, and strategy_param_names — full list of valid param keys). Call this first when the user asks about presets or current state.
@@ -3636,11 +3946,11 @@ AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a fut
 - **Objective**: profit_factor, mc_pass_rate (eval pass rate), sharpe, win_rate, total_pnl, max_drawdown_inv, mc_blow_rate_inv, or custom (then provide customFormula). Set direction to maximize or minimize accordingly (e.g. maximize profit_factor, minimize mc_avg_days_to_pass).
 - **minTrades (recommended)**: To avoid overfitting to strategies that have a high score but very few trades, set minTrades to a positive integer (e.g. 20–50). The optimizer will exclude any result with fewer than that many trades. Use this especially for mc_pass_rate or custom formulas.
 - **Validation**: none = in-sample only (default); wfa = walk-forward (validationParams: n_splits, anchored); cpcv = combinatorial purge (validationParams: n_groups, n_test_groups). Use wfa/cpcv when the user wants out-of-sample robustness.
-- **Flow**: 1) get_context or load_saved_settings to get baseParams and param names. 2) Choose 2–5 params to tune and sensible min/max/step. 3) Call run_optimization with method, budget (e.g. 100–300), objective, baseParams, params, and optionally minTrades (e.g. 30). 4) When it returns, summarize top results and suggest save_settings with a new name.
+- **Flow**: 1) get_context or load_saved_settings to get baseParams and param names. 2) Choose 2–5 params to tune and sensible min/max/step. 3) Call run_optimization with method, budget (e.g. 100–300), objective, baseParams, params, and optionally minTrades (e.g. 30). 4) When it returns, use the **best_params** from the response and call save_settings with a name (e.g. "Optimizer best 90% pass" or user-suggested name), then reply to the user. Do not stop after run_optimization and ask for a name—call save_settings in the same turn so the flow completes.
 
 ## Objectives and params
 - Objectives: profit_factor, mc_pass_rate (eval pass rate; higher is better), sharpe, win_rate, total_pnl, max_drawdown_inv, mc_blow_rate_inv, or **custom**. For **custom**, set objective to "custom" and provide **customFormula** (see below).
-- Strategy params: Use only keys from get_context strategy_param_names or returned by load_saved_settings (e.g. FastEMAPeriod, SlowEMAPeriod, ATRPeriod, ATRMultiplierTP1–TP5, ATRMultiplierSL, NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, MaxDailyDrawdown, StopAfterProfitReached, Contracts, etc.).
+- Strategy params: Use only keys from get_context strategy_param_names or returned by load_saved_settings (e.g. FastEMAPeriod, SlowEMAPeriod, ATRPeriod, ATRMultiplierTP1–TP5, ATRMultiplierSL, NumTPLevels, UseADXFilter, ADXMinimum, UseRSIFilter, MaxDailyDrawdown, StopAfterProfitReached, Contracts, etc.). **NumTPLevels must be between 1 and 5** (only 5 TP levels exist); values outside this range are clamped.
 
 ## Custom objective formula
 When the user wants to optimize on a combination of metrics or a custom score, use run_optimization with objective "custom" and customFormula set to a **Python expression** using only these variable names (all are numbers; missing metrics e.g. mc_* when MC did not run are 0):
@@ -3652,11 +3962,12 @@ Examples: profit_factor * win_rate | 0.7*mc_pass_rate + 0.3*sharpe | total_pnl /
 2. load_saved_settings(preset_name) to get params and optional trades.
 3. Optionally run_prop_sim(preset_name=...) to get current pass_rate.
 4. run_optimization with objective mc_pass_rate, baseParams from step 2, params to tune, and a method (e.g. grid for few params, tpe or bayesian for larger search). Ask the user which method they prefer if they have one.
-5. save_settings with a new name and the improved params (and data if you have it).
+5. **Immediately after** run_optimization returns: call save_settings with **best_params** from the response and a name (e.g. "Optimizer best 90% pass"), then reply to the user. Do not stop after step 4 and ask "give it a name"—complete the flow by saving in the same turn.
 
 ## After run_optimization completes
-- When run_optimization returns (it includes status "complete"), the optimization is finished. Do not call run_optimization again or wait for more data.
-- Always reply to the user in natural language: briefly summarize the top results (best score, best params or key values) and suggest next steps (e.g. "I can save the best params as a new preset with save_settings—give it a name" or "Run another backtest with these params?"). Then stop; only call more tools if the user asks.
+- run_optimization returns status "complete", **best_params** (full dict to pass to save_settings), best_score, and top_results_summary. Use best_params to call save_settings in the same turn so the user gets a saved preset without another round-trip.
+- Then reply in natural language: e.g. "Optimization finished. Best score 90.2%. I saved the best params as 'Optimizer best 90% pass'. Run a backtest or Monte Carlo on it next?"
+- Only skip save_settings if the user explicitly said they do not want to save.
 
 ## Important: always send a user-facing reply
 - After using any tool (especially run_optimization or run_prop_sim), you must output a short summary in your main response text, not only in reasoning. The user sees your main response; if it is empty they see "(No response)". So after tool use, always write 1–3 sentences in your reply (e.g. "Optimization finished. Best score 90.2. I can save the best params—give a preset name.").
@@ -3900,12 +4211,19 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
                     return {"error": f"HTTP {resp.status_code}: {resp.text[:500]}"}
             data = resp.json()
             results_list = data.get("results", [])
+            best = results_list[0] if results_list else {}
+            best_params = best.get("params", {})
+            # Agent-friendly shape: best_params first so save_settings can use it; short summary so response fits and flow continues
             out = {
                 "status": "complete",
-                "message": "Optimization finished. Summarize the top results for the user and suggest saving the best params with save_settings(name, params), or ask what they want to do next. Do not call run_optimization again.",
+                "best_params": best_params,
+                "best_score": best.get("score"),
+                "best_trades": best.get("trades"),
+                "best_pnl": best.get("pnl"),
                 "results_count": len(results_list),
                 "objective_label": data.get("objective_label", ""),
-                "top_results": results_list[:10],
+                "top_results_summary": [{"score": r.get("score"), "trades": r.get("trades"), "pnl": r.get("pnl")} for r in results_list[:5]],
+                "message": "Optimization finished. Call save_settings(name, params) with best_params and a name (e.g. 'Optimizer best 90% pass'), then reply to the user.",
                 "performance": data.get("performance", {}),
             }
             return _sanitize_for_json(out)
@@ -4112,7 +4430,7 @@ async def agent_chat(request: Request):
                     result = _agent_execute_tool(fn, args)
                 result_preview = json.dumps(result)[:150] + ("..." if len(json.dumps(result)) > 150 else "")
                 _agent_log(f"Tool result: {result_preview}")
-                result_str = json.dumps(result)[:8000]
+                result_str = json.dumps(result)[:16000]
                 msgs.append({
                     "role": "tool",
                     "tool_call_id": fid,
@@ -4308,7 +4626,7 @@ async def _agent_chat_stream_gen(body: dict):
                 )
             else:
                 result = _agent_execute_tool(fn, args)
-            result_str = json.dumps(result)[:8000]
+            result_str = json.dumps(result)[:16000]
             msgs.append({"role": "tool", "tool_call_id": fid, "content": result_str})
 
     out = {

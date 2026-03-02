@@ -24,6 +24,9 @@ Thumbs.db
 MNQ *.Last.txt
 MNQ_Continuous*.txt
 
+# Env (secrets - do not commit)
+.env
+
 # User data
 saved_backtests/
 optimizer_templates/

@@ -22,12 +22,21 @@
 </head>
 
 <body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
+  <script src="/static/auth-gate.js" type="module"></script>
+  <script src="/static/auth-header.js"></script>
   <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-4">
       <img src="/static/set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png" alt="BananaAlgo" class="h-6 w-6 object-contain">
       <h1 class="text-lg font-semibold tracking-tight">BananaAlgo</h1>
+      <span id="data-info" class="text-xs text-slate-500"></span>
     </div>
-    <div id="data-info" class="text-xs text-slate-500"></div>
+    <div id="header-right" class="flex items-center gap-4">
+      <div id="discord-account" class="flex items-center gap-2 text-sm text-slate-300 hidden">
+        <img id="discord-avatar" src="" alt="" class="h-8 w-8 rounded-full object-cover bg-slate-700">
+        <span id="discord-username" class="font-medium"></span>
+        <a href="#" id="sign-out-link" class="text-xs text-slate-500 hover:text-slate-300 transition-colors ml-1">Sign out</a>
+      </div>
+    </div>
   </header>
 
   <div class="flex flex-1 overflow-hidden">
@@ -67,10 +76,6 @@
               </select>
             </div>
             <div class="flex-1 min-w-[200px]">
-              <label class="block text-xs text-slate-500 mb-1">Your name (optional)</label>
-              <input type="text" id="share-author" placeholder="Anonymous" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
-            </div>
-            <div class="flex-1 min-w-[200px]">
               <label class="block text-xs text-slate-500 mb-1">Description (optional)</label>
               <input type="text" id="share-description" placeholder="e.g. Best for NQ range" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
             </div>
@@ -95,10 +100,6 @@
               <select id="share-opt-template-select" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none">
                 <option value="">— select a template —</option>
               </select>
-            </div>
-            <div class="flex-1 min-w-[200px]">
-              <label class="block text-xs text-slate-500 mb-1">Your name (optional)</label>
-              <input type="text" id="share-opt-author" placeholder="Anonymous" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
             </div>
             <div class="flex-1 min-w-[200px]">
               <label class="block text-xs text-slate-500 mb-1">Description (optional)</label>
@@ -186,6 +187,22 @@
       });
     }
 
+    // ── Auth: get Bearer token for API calls (set by auth-gate) ──
+    async function getAuthHeaders() {
+      const supabase = window.__supabase;
+      if (!supabase) return {};
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      return token ? { Authorization: 'Bearer ' + token } : {};
+    }
+
+    async function getCurrentUserId() {
+      const supabase = window.__supabase;
+      if (!supabase) return null;
+      const { data: { session } } = await supabase.auth.getSession();
+      return session?.user?.id || null;
+    }
+
     // ── Data fetching ──
     async function getCommunityStatus() {
       const res = await fetch('/api/community/status');
@@ -246,9 +263,11 @@
     }
 
     async function sharePresetToCommunity(body) {
+      const auth = await getAuthHeaders();
+      const headers = { 'Content-Type': 'application/json', ...auth };
       const res = await fetch('/api/community/presets', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
       });
       if (!res.ok) {
@@ -312,9 +331,11 @@
     }
 
     async function shareOptimizerTemplateToCommunity(body) {
+      const auth = await getAuthHeaders();
+      const headers = { 'Content-Type': 'application/json', ...auth };
       const res = await fetch('/api/community/optimizer-templates', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
       });
       if (!res.ok) {
@@ -325,22 +346,31 @@
     }
 
     // ── Render ──
-    function renderCommunityStatus(configured) {
+    function renderCommunityStatus(configured, authConfigured) {
       const el = document.getElementById('community-status');
       if (!el) return;
-      if (configured) {
-        el.innerHTML = '';
-      } else {
+      if (!configured) {
         el.innerHTML = `
           <div class="bg-amber-500/10 border border-amber-500/30 rounded-lg p-4 text-amber-200 text-sm">
             <strong>Community not configured.</strong> Set <code class="bg-slate-800 px-1 rounded">SUPABASE_URL</code> and
             <code class="bg-slate-800 px-1 rounded">SUPABASE_ANON_KEY</code> to enable sharing.
             See <code class="bg-slate-800 px-1 rounded">docs/COMMUNITY_SETUP.md</code> for setup.
           </div>`;
+        return;
       }
+      if (authConfigured === false) {
+        el.innerHTML = `
+          <div class="bg-amber-500/10 border border-amber-500/30 rounded-lg p-4 text-amber-200 text-sm">
+            <strong>Delete button not available.</strong> The server needs <code class="bg-slate-800 px-1 rounded">SUPABASE_JWT_SECRET</code>
+            (and <code class="bg-slate-800 px-1 rounded">SUPABASE_SERVICE_ROLE_KEY</code>) in a <code class="bg-slate-800 px-1 rounded">.env</code> file
+            in the app folder (<code class="bg-slate-800 px-1 rounded">BacktesterFutures</code>). Restart the app after adding them.
+          </div>`;
+        return;
+      }
+      el.innerHTML = '';
     }
 
-    function renderCommunityPresets(presets, configured) {
+    function renderCommunityPresets(presets, configured, currentUserId) {
       const container = document.getElementById('community-presets');
       if (!container) return;
       if (!configured) {
@@ -354,9 +384,11 @@
       const tagPills = (p) => (p.tags || []).length
         ? (p.tags || []).map(t => `<span class="inline-block px-1.5 py-0.5 text-[10px] rounded bg-slate-700 text-slate-300 mr-1 mb-1">${escapeHtml(t)}</span>`).join('')
         : '';
+      const canDelete = (p) => p.owner_id && currentUserId && String(p.owner_id) === String(currentUserId);
       container.innerHTML = presets.map(p => {
         const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
         const desc = (p.description || '').slice(0, 100);
+        const showDelete = canDelete(p);
         return `
           <div class="bg-slate-800 border border-slate-700 rounded-lg p-4 hover:border-slate-600 transition-colors">
             <div class="flex items-start justify-between gap-2">
@@ -366,9 +398,12 @@
                 ${tagPills(p) ? `<div class="flex flex-wrap mt-1.5">${tagPills(p)}</div>` : ''}
                 ${desc ? `<p class="text-sm text-slate-400 mt-2 line-clamp-2">${escapeHtml(desc)}</p>` : ''}
               </div>
-              <button class="import-btn shrink-0 px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium rounded transition-colors" data-id="${p.id}">
-                Import
-              </button>
+              <div class="shrink-0 flex flex-col gap-1.5 items-end">
+                <button class="import-btn px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium rounded transition-colors" data-id="${p.id}">
+                  Import
+                </button>
+                ${showDelete ? `<button class="delete-preset-btn px-2.5 py-1.5 bg-red-600/80 hover:bg-red-500 text-white text-xs font-medium rounded transition-colors" data-id="${p.id}" title="Delete your shared preset">Delete</button>` : ''}
+              </div>
             </div>
           </div>`;
       }).join('');
@@ -376,12 +411,27 @@
       container.querySelectorAll('.import-btn').forEach(btn => {
         btn.addEventListener('click', () => importPreset(btn.dataset.id));
       });
+      container.querySelectorAll('.delete-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => deletePreset(btn.dataset.id));
+      });
+    }
+
+    async function deletePreset(id) {
+      if (!confirm('Delete this shared preset? This cannot be undone.')) return;
+      const auth = await getAuthHeaders();
+      const res = await fetch(`/api/community/presets/${id}`, { method: 'DELETE', headers: auth });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        await showAlert(err.error || res.statusText || 'Delete failed', 'Delete Error');
+        return;
+      }
+      await loadAndRenderCommunity();
     }
 
     let selectedOptFilterTag = '';
     let communityOptTagsList = [];
 
-    function renderCommunityOptTemplates(templates, configured) {
+    function renderCommunityOptTemplates(templates, configured, currentUserId) {
       const container = document.getElementById('community-opt-templates');
       const statusEl = document.getElementById('community-opt-status');
       if (!container) return;
@@ -397,9 +447,11 @@
       const tagPills = (t) => (t.tags || []).length
         ? (t.tags || []).map(tag => `<span class="inline-block px-1.5 py-0.5 text-[10px] rounded bg-slate-700 text-slate-300 mr-1 mb-1">${escapeHtml(tag)}</span>`).join('')
         : '';
+      const canDelete = (t) => t.owner_id && currentUserId && String(t.owner_id) === String(currentUserId);
       container.innerHTML = templates.map(t => {
         const date = t.created_at ? new Date(t.created_at).toLocaleDateString() : '';
         const desc = (t.description || '').slice(0, 100);
+        const showDelete = canDelete(t);
         return `
           <div class="bg-slate-800 border border-slate-700 rounded-lg p-4 hover:border-slate-600 transition-colors">
             <div class="flex items-start justify-between gap-2">
@@ -409,15 +461,33 @@
                 ${tagPills(t) ? `<div class="flex flex-wrap mt-1.5">${tagPills(t)}</div>` : ''}
                 ${desc ? `<p class="text-sm text-slate-400 mt-2 line-clamp-2">${escapeHtml(desc)}</p>` : ''}
               </div>
-              <button class="import-opt-btn shrink-0 px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium rounded transition-colors" data-id="${t.id}">
-                Import
-              </button>
+              <div class="shrink-0 flex flex-col gap-1.5 items-end">
+                <button class="import-opt-btn px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium rounded transition-colors" data-id="${t.id}">
+                  Import
+                </button>
+                ${showDelete ? `<button class="delete-opt-btn px-2.5 py-1.5 bg-red-600/80 hover:bg-red-500 text-white text-xs font-medium rounded transition-colors" data-id="${t.id}" title="Delete your shared template">Delete</button>` : ''}
+              </div>
             </div>
           </div>`;
       }).join('');
       container.querySelectorAll('.import-opt-btn').forEach(btn => {
         btn.addEventListener('click', () => importOptimizerTemplate(btn.dataset.id));
       });
+      container.querySelectorAll('.delete-opt-btn').forEach(btn => {
+        btn.addEventListener('click', () => deleteOptimizerTemplate(btn.dataset.id));
+      });
+    }
+
+    async function deleteOptimizerTemplate(id) {
+      if (!confirm('Delete this shared template? This cannot be undone.')) return;
+      const auth = await getAuthHeaders();
+      const res = await fetch(`/api/community/optimizer-templates/${id}`, { method: 'DELETE', headers: auth });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        await showAlert(err.error || res.statusText || 'Delete failed', 'Delete Error');
+        return;
+      }
+      await loadAndRenderCommunityOpt();
     }
 
     function renderOptFilterBar(allTags) {
@@ -521,13 +591,25 @@
       return raw ? raw.split(',').map(t => t.trim()).filter(Boolean) : [];
     }
 
+    async function getCurrentAuthor() {
+      for (let i = 0; i < 50; i++) {
+        if (window.__supabase) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!window.__supabase) return 'Anonymous';
+      const { data: { session } } = await window.__supabase.auth.getSession();
+      if (!session?.user) return 'Anonymous';
+      const meta = session.user.user_metadata || {};
+      return meta.full_name || meta.name || meta.user_name || session.user.email || 'Anonymous';
+    }
+
     async function sharePresetById(id) {
       try {
         const preset = await getSavedBacktest(id);
-        const author = document.getElementById('share-author')?.value?.trim() || 'Anonymous';
+        const author = await getCurrentAuthor();
         const description = document.getElementById('share-description')?.value?.trim() || '';
         const tags = getShareTagsArray();
-        await sharePresetToCommunity({
+        const result = await sharePresetToCommunity({
           name: preset.name,
           params: preset.params || {},
           author_name: author,
@@ -535,7 +617,7 @@
           tags,
         });
         await showAlert(`"${preset.name}" has been shared to the community.`, 'Shared');
-        loadAndRenderCommunity();
+        loadAndRenderCommunity(result && result.id ? { id: result.id, owner_id: result.owner_id } : null);
       } catch (e) {
         await showAlert('Error sharing: ' + e.message, 'Share Error');
       }
@@ -561,7 +643,7 @@
         const res = await fetch(`/api/optimizer-template/${id}`);
         if (!res.ok) throw new Error('Template not found');
         const template = await res.json();
-        const author = document.getElementById('share-opt-author')?.value?.trim() || 'Anonymous';
+        const author = await getCurrentAuthor();
         const description = document.getElementById('share-opt-description')?.value?.trim() || '';
         const tags = getShareOptTagsArray();
         await shareOptimizerTemplateToCommunity({
@@ -634,10 +716,15 @@
         statusEl.innerHTML = '';
       }
       if (!configured) {
-        renderCommunityOptTemplates([], false);
+        renderCommunityOptTemplates([], false, null);
         return;
       }
       try {
+        for (let i = 0; i < 50; i++) {
+          if (window.__supabase) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
+        const userId = await getCurrentUserId();
         const [data, tagsData] = await Promise.all([
           getCommunityOptimizerTemplates(selectedOptFilterTag ? [selectedOptFilterTag] : null),
           getCommunityOptimizerTemplateTags(),
@@ -645,29 +732,41 @@
         const allTags = tagsData.tags || [];
         renderOptFilterBar(allTags);
         populateShareOptTagsDatalist(allTags);
-        renderCommunityOptTemplates(data.templates || [], true);
+        renderCommunityOptTemplates(data.templates || [], true, userId);
       } catch (e) {
         if (statusEl) {
           statusEl.innerHTML = `<div class="bg-red-500/10 border border-red-500/30 rounded-lg p-4 text-red-200 text-sm">Error: ${escapeHtml(e.message)}</div>`;
         }
-        renderCommunityOptTemplates([], true);
+        renderCommunityOptTemplates([], true, null);
       }
     }
 
-    async function loadAndRenderCommunity() {
+    async function loadAndRenderCommunity(justShared) {
       const status = await getCommunityStatus();
       const configured = status.configured === true;
-      renderCommunityStatus(configured);
+      const authConfigured = status.auth_configured === true;
+      renderCommunityStatus(configured, authConfigured);
       if (configured) {
         try {
+          // Wait for auth so we have currentUserId for Delete button visibility
+          for (let i = 0; i < 50; i++) {
+            if (window.__supabase) break;
+            await new Promise(r => setTimeout(r, 100));
+          }
+          const userId = await getCurrentUserId();
           const [data, tagsData] = await Promise.all([
             getCommunityPresets(selectedFilterTag ? [selectedFilterTag] : null),
             getCommunityTags(),
           ]);
+          let presets = data.presets || [];
+          if (justShared && justShared.id && justShared.owner_id) {
+            const p = presets.find(x => x.id === justShared.id);
+            if (p) p.owner_id = justShared.owner_id;
+          }
           const allTags = tagsData.tags || [];
           renderFilterBar(allTags);
           populateShareTagsDatalist(allTags);
-          renderCommunityPresets(data.presets || [], true);
+          renderCommunityPresets(presets, true, userId);
           await loadAndRenderCommunityOpt();
         } catch (e) {
           renderCommunityStatus(false);
@@ -708,6 +807,11 @@
         const btn = e.target.closest('.filter-opt-tag-btn');
         if (btn) onFilterOptTagClick(btn.dataset.tag || '');
       });
+      document.getElementById('sign-out-link')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        if (window.__supabase) await window.__supabase.auth.signOut();
+        window.location.href = '/login';
+      });
       document.getElementById('save-backtest-btn')?.addEventListener('click', () => {
         window.location.href = '/';
       });
@@ -728,7 +832,8 @@
           controls.innerHTML = '<button class="window-btn minimize" title="Minimize"><svg viewBox="0 0 12 12" fill="currentColor"><rect x="0" y="5" width="12" height="1"/></svg></button><button class="window-btn close" title="Close"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>';
           controls.querySelector('.minimize').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.minimize(); } catch(e) {} };
           controls.querySelector('.close').onclick = () => { try { window.pywebview && window.pywebview.api && window.pywebview.api.close(); } catch(e) {} };
-          header.appendChild(controls);
+          const right = header.querySelector('#header-right');
+          (right || header).appendChild(controls);
         });
       }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { addWindowControls(); setInterval(addWindowControls, 2000); });

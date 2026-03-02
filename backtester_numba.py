@@ -234,7 +234,9 @@ F_DOLLAR_TP3 = 18
 F_DOLLAR_TP4 = 19
 F_DOLLAR_TP5 = 20
 F_DOLLAR_SL = 21
-N_FLOAT_PARAMS = 22
+F_BULENOX_STARTING_BALANCE = 22
+F_BULENOX_TRAILING_DD = 23
+N_FLOAT_PARAMS = 24
 
 # Bool params (as int8: 0/1)
 B_ALLOW_TRADE_IN_RANGE = 0
@@ -248,7 +250,7 @@ B_USE_VWAP_STDDEV_FILTER = 7
 B_USE_ADX_FILTER = 8
 B_USE_RSI_FILTER = 9
 B_ENABLE_CONSEC_LOSS_STOP = 10
-B_TRAILING_DAILY_LOSS_LIMIT = 11
+B_BULENOX_MODE = 11
 B_TPSL_DOLLAR = 12
 N_BOOL_PARAMS = 13
 
@@ -312,6 +314,8 @@ def params_to_arrays(p):
     float_p[F_DOLLAR_TP4] = p.DollarTP4
     float_p[F_DOLLAR_TP5] = p.DollarTP5
     float_p[F_DOLLAR_SL] = p.DollarSL
+    float_p[F_BULENOX_STARTING_BALANCE] = getattr(p, 'BulenoxStartingBalance', 50000.0)
+    float_p[F_BULENOX_TRAILING_DD] = getattr(p, 'BulenoxTrailingDrawdown', 2500.0)
     
     bool_p[B_ALLOW_TRADE_IN_RANGE] = int(p.AllowTradingInRangeAfterBreak)
     bool_p[B_ENABLE_BE] = int(p.EnableBreakEvenSL)
@@ -324,7 +328,7 @@ def params_to_arrays(p):
     bool_p[B_USE_ADX_FILTER] = int(p.UseADXFilter)
     bool_p[B_USE_RSI_FILTER] = int(p.UseRSIFilter)
     bool_p[B_ENABLE_CONSEC_LOSS_STOP] = int(p.EnableConsecutiveLossStop)
-    bool_p[B_TRAILING_DAILY_LOSS_LIMIT] = int(p.TrailingDailyLossLimit)
+    bool_p[B_BULENOX_MODE] = int(getattr(p, 'BulenoxMode', False))
     tpsl_str = (p.TPSLMode or "").strip().lower()
     bool_p[B_TPSL_DOLLAR] = 1 if tpsl_str == "dollaramount" else 0
     
@@ -426,7 +430,9 @@ def backtest_kernel(
     use_adx_filter = bool_p[B_USE_ADX_FILTER] != 0
     use_rsi_filter = bool_p[B_USE_RSI_FILTER] != 0
     enable_consec_loss_stop = bool_p[B_ENABLE_CONSEC_LOSS_STOP] != 0
-    trailing_daily_loss_limit = bool_p[B_TRAILING_DAILY_LOSS_LIMIT] != 0
+    bulenox_mode = bool_p[B_BULENOX_MODE] != 0
+    bulenox_starting = float_p[F_BULENOX_STARTING_BALANCE]
+    bulenox_dd = float_p[F_BULENOX_TRAILING_DD]
     tpsl_dollar = bool_p[B_TPSL_DOLLAR] != 0
     dollar_tp1 = float_p[F_DOLLAR_TP1]
     dollar_tp2 = float_p[F_DOLLAR_TP2]
@@ -454,8 +460,10 @@ def backtest_kernel(
     entry_atr = 0.0
     is_trailing_active = False
     daily_pnl_start = 0.0
-    daily_pnl_high_watermark = 0.0  # For trailing DLL
+    daily_pnl_high_watermark = 0.0  # For non-Bulenox daily loss
     daily_dd_breached = False
+    peak_balance = bulenox_starting if bulenox_mode else 0.0
+    bulenox_breached = False
     profit_target_reached = False
     prev_macd = 0.0
     macd = 0.0
@@ -732,61 +740,93 @@ def backtest_kernel(
                         unrl += (tp_entry[j] - bar_c) * q * point_value
             total_d = realized_d + unrl
             
-            # Daily drawdown (static or trailing from intraday high)
-            if trailing_daily_loss_limit:
-                if total_d > daily_pnl_high_watermark:
-                    daily_pnl_high_watermark = total_d
-                daily_loss = daily_pnl_high_watermark - total_d
+            if bulenox_mode:
+                total_balance = bulenox_starting + realized_pnl + unrl
+                if total_balance > peak_balance:
+                    peak_balance = total_balance
+                if total_balance <= peak_balance - bulenox_dd and not bulenox_breached:
+                    bulenox_breached = True
+                    target_realized = peak_balance - bulenox_dd - bulenox_starting
+                    target_total_d = target_realized - daily_pnl_start
+                    ep = bar_c
+                    if total_qty_u > 0 and point_value > 0:
+                        if position == 1:
+                            breach_price = (target_total_d - realized_d + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        else:
+                            breach_price = (sum_entry_qty_pv + realized_d - target_total_d) / (total_qty_u * point_value)
+                        if bar_l <= breach_price <= bar_h:
+                            ep = breach_price
+                    if position == 1:
+                        ep = ep - slip
+                    else:
+                        ep = ep + slip
+                    for j in range(num_tp):
+                        if tp_filled[j] == 0:
+                            pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
+                                                  position == 1, point_value, commission)
+                            realized_pnl += pnl
+                            tp_filled[j] = 1
+                            if pnl < 0:
+                                last_loss_epoch = bar_epoch[i]
+                    act_pnl = realized_pnl - trade_entry_realized_pnl
+                    if n_trades < max_trades:
+                        trade_pnls[n_trades] = act_pnl
+                        trade_epochs[n_trades] = bar_epoch[i]
+                        trade_is_long[n_trades] = 1 if position == 1 else 0
+                        n_trades += 1
+                        cum_pnl += act_pnl
+                        if cum_pnl > peak_pnl:
+                            peak_pnl = cum_pnl
+                        dd = peak_pnl - cum_pnl
+                        if dd > max_dd:
+                            max_dd = dd
+                    position = 0
+                    position_qty = 0
+                    # Reset on breach so trailing is multi-day but trading continues from new balance
+                    peak_balance = bulenox_starting + realized_pnl
+                    bulenox_breached = False
             else:
                 daily_loss = -min(0.0, total_d)
-            if daily_loss >= max_daily_dd and not daily_dd_breached:
-                daily_dd_breached = True
-                # Target total_d after exit: trailing = high - max_dd, else -max_dd
-                if trailing_daily_loss_limit:
-                    target_total_d = daily_pnl_high_watermark - max_daily_dd
-                else:
+                if daily_loss >= max_daily_dd and not daily_dd_breached:
+                    daily_dd_breached = True
                     target_total_d = -max_daily_dd
-                ep = bar_c
-                if total_qty_u > 0 and point_value > 0:
+                    ep = bar_c
+                    if total_qty_u > 0 and point_value > 0:
+                        if position == 1:
+                            breach_price = (target_total_d - realized_d + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        else:
+                            breach_price = (sum_entry_qty_pv + realized_d - target_total_d) / (total_qty_u * point_value)
+                        if bar_l <= breach_price <= bar_h:
+                            ep = breach_price
                     if position == 1:
-                        breach_price = (target_total_d - realized_d + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        ep = ep - slip
                     else:
-                        breach_price = (sum_entry_qty_pv + realized_d - target_total_d) / (total_qty_u * point_value)
-                    if bar_l <= breach_price <= bar_h:
-                        ep = breach_price
-                if position == 1:
-                    ep = ep - slip
-                else:
-                    ep = ep + slip
-                # Exit position (force close)
-                for j in range(num_tp):
-                    if tp_filled[j] == 0:
-                        pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
-                                              position == 1, point_value, commission)
-                        realized_pnl += pnl
-                        tp_filled[j] = 1
-                        if pnl < 0:
-                            last_loss_epoch = bar_epoch[i]
-                
-                # Record completed trade (total PnL including partial fills)
-                act_pnl = realized_pnl - trade_entry_realized_pnl
-                if n_trades < max_trades:
-                    trade_pnls[n_trades] = act_pnl
-                    trade_epochs[n_trades] = bar_epoch[i]
-                    trade_is_long[n_trades] = 1 if position == 1 else 0
-                    n_trades += 1
-                    cum_pnl += act_pnl
-                    if cum_pnl > peak_pnl:
-                        peak_pnl = cum_pnl
-                    dd = peak_pnl - cum_pnl
-                    if dd > max_dd:
-                        max_dd = dd
-                
-                position = 0
-                position_qty = 0
+                        ep = ep + slip
+                    for j in range(num_tp):
+                        if tp_filled[j] == 0:
+                            pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
+                                                  position == 1, point_value, commission)
+                            realized_pnl += pnl
+                            tp_filled[j] = 1
+                            if pnl < 0:
+                                last_loss_epoch = bar_epoch[i]
+                    act_pnl = realized_pnl - trade_entry_realized_pnl
+                    if n_trades < max_trades:
+                        trade_pnls[n_trades] = act_pnl
+                        trade_epochs[n_trades] = bar_epoch[i]
+                        trade_is_long[n_trades] = 1 if position == 1 else 0
+                        n_trades += 1
+                        cum_pnl += act_pnl
+                        if cum_pnl > peak_pnl:
+                            peak_pnl = cum_pnl
+                        dd = peak_pnl - cum_pnl
+                        if dd > max_dd:
+                            max_dd = dd
+                    position = 0
+                    position_qty = 0
             
             # Profit target (realtime)
-            elif stop_after_profit > 0 and not profit_target_reached:
+            if not bulenox_breached and not daily_dd_breached and stop_after_profit > 0 and not profit_target_reached:
                 total_profit = max(0.0, total_d)
                 if total_profit >= stop_after_profit:
                     profit_target_reached = True
@@ -848,11 +888,17 @@ def backtest_kernel(
                 position = 0
                 position_qty = 0
             
-            daily_dd_breached = False
+            if not bulenox_mode:
+                daily_dd_breached = False
             profit_target_reached = False
-            daily_pnl_high_watermark = realized_pnl  # For trailing DLL
+            if not bulenox_mode:
+                daily_pnl_high_watermark = 0.0
         
         # ── If drawdown/profit breached, skip ──
+        if bulenox_mode and bulenox_breached:
+            if i >= DBG_START and i <= DBG_END:
+                print("  SKIP: bulenox_breached")
+            continue
         if daily_dd_breached:
             if i >= DBG_START and i <= DBG_END:
                 print("  SKIP: daily_dd_breached")
@@ -955,7 +1001,7 @@ def backtest_kernel(
                             tp_sl[j] = _round_to_tick(vwap_val, tick_size)
                             tp_is_initial_sl[j] = 0
             
-            # ATR trailing stop
+            # ATR trailing stop (independent of TP/SL mode: always ATR-based when enabled)
             if enable_trailing and is_trailing_active:
                 # Mark all unfilled levels as non-initial SL (matches Python backtester
                 # which unconditionally sets order_stop_loss_type = False when trailing
@@ -996,7 +1042,8 @@ def backtest_kernel(
         # ── Phase 2 session reset (full state reset) ──
         if is_new_session:
             daily_pnl_start = realized_pnl
-            daily_pnl_high_watermark = realized_pnl  # For trailing DLL
+            # Trailing DLL uses session-relative PnL; keep high in same units (0 = session start).
+            daily_pnl_high_watermark = 0.0
             
             if require_orb:
                 range_high = -1e18
@@ -1053,62 +1100,88 @@ def backtest_kernel(
                     else:
                         unrl += (tp_entry[j] - bar_c) * q * point_value
         total_session = real_t + unrl
-        
-        if trailing_daily_loss_limit:
-            if total_session > daily_pnl_high_watermark:
-                daily_pnl_high_watermark = total_session
-            loss_d = daily_pnl_high_watermark - total_session
-        else:
-            loss_d = -min(0.0, total_session)
         profit_d = max(0.0, total_session)
         
-        if i >= DBG_START and i <= DBG_END:
-            print("  CP4: DD check, loss_d=", loss_d, "max_dd=", max_daily_dd, "profit_d=", profit_d, "stop_after=", stop_after_profit)
-        
-        if loss_d >= max_daily_dd:
-            daily_dd_breached = True
-            if i >= DBG_START and i <= DBG_END:
-                print("  SKIP: bar-level DD breached, loss_d=", loss_d, "max=", max_daily_dd)
-            if position != 0:
-                if trailing_daily_loss_limit:
-                    target_total_d = daily_pnl_high_watermark - max_daily_dd
-                else:
-                    target_total_d = -max_daily_dd
-                ep = bar_c
-                if total_qty_u > 0 and point_value > 0:
+        if bulenox_mode:
+            total_balance_bar = bulenox_starting + realized_pnl + unrl
+            if total_balance_bar > peak_balance:
+                peak_balance = total_balance_bar
+            if total_balance_bar <= peak_balance - bulenox_dd and not bulenox_breached:
+                bulenox_breached = True
+                if i >= DBG_START and i <= DBG_END:
+                    print("  SKIP: bar-level Bulenox DD breached")
+                if position != 0:
+                    target_realized = peak_balance - bulenox_dd - bulenox_starting
+                    target_total_d = target_realized - daily_pnl_start
+                    ep = bar_c
+                    if total_qty_u > 0 and point_value > 0:
+                        if position == 1:
+                            breach_price = (target_total_d - real_t + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        else:
+                            breach_price = (sum_entry_qty_pv + real_t - target_total_d) / (total_qty_u * point_value)
+                        if bar_l <= breach_price <= bar_h:
+                            ep = breach_price
                     if position == 1:
-                        breach_price = (target_total_d - real_t + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        ep = ep - slip
                     else:
-                        breach_price = (sum_entry_qty_pv + real_t - target_total_d) / (total_qty_u * point_value)
-                    if bar_l <= breach_price <= bar_h:
-                        ep = breach_price
-                if position == 1:
-                    ep = ep - slip
-                else:
-                    ep = ep + slip
-                for j in range(num_tp):
-                    if tp_filled[j] == 0:
-                        pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
-                                              position == 1, point_value, commission)
-                        realized_pnl += pnl
-                        tp_filled[j] = 1
-                        if pnl < 0:
-                            last_loss_epoch = bar_epoch[i]
-                act_pnl = realized_pnl - trade_entry_realized_pnl
-                if n_trades < max_trades:
-                    trade_pnls[n_trades] = act_pnl
-                    trade_epochs[n_trades] = bar_epoch[i]
-                    trade_is_long[n_trades] = 1 if position == 1 else 0
-                    n_trades += 1
-                    cum_pnl += act_pnl
-                    if cum_pnl > peak_pnl:
-                        peak_pnl = cum_pnl
-                    dd = peak_pnl - cum_pnl
-                    if dd > max_dd:
-                        max_dd = dd
-                position = 0
-                position_qty = 0
-            continue
+                        ep = ep + slip
+                    for j in range(num_tp):
+                        if tp_filled[j] == 0:
+                            pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
+                                                  position == 1, point_value, commission)
+                            realized_pnl += pnl
+                            tp_filled[j] = 1
+                            if pnl < 0:
+                                last_loss_epoch = bar_epoch[i]
+                # Reset on breach so trailing is multi-day but trading continues from new balance
+                peak_balance = bulenox_starting + realized_pnl
+                bulenox_breached = False
+                continue
+        else:
+            loss_d = -min(0.0, total_session)
+            if i >= DBG_START and i <= DBG_END:
+                print("  CP4: DD check, loss_d=", loss_d, "max_dd=", max_daily_dd, "profit_d=", profit_d, "stop_after=", stop_after_profit)
+            if loss_d >= max_daily_dd:
+                daily_dd_breached = True
+                if i >= DBG_START and i <= DBG_END:
+                    print("  SKIP: bar-level DD breached, loss_d=", loss_d, "max=", max_daily_dd)
+                if position != 0:
+                    target_total_d = -max_daily_dd
+                    ep = bar_c
+                    if total_qty_u > 0 and point_value > 0:
+                        if position == 1:
+                            breach_price = (target_total_d - real_t + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        else:
+                            breach_price = (sum_entry_qty_pv + real_t - target_total_d) / (total_qty_u * point_value)
+                        if bar_l <= breach_price <= bar_h:
+                            ep = breach_price
+                    if position == 1:
+                        ep = ep - slip
+                    else:
+                        ep = ep + slip
+                    for j in range(num_tp):
+                        if tp_filled[j] == 0:
+                            pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
+                                                  position == 1, point_value, commission)
+                            realized_pnl += pnl
+                            tp_filled[j] = 1
+                            if pnl < 0:
+                                last_loss_epoch = bar_epoch[i]
+                    act_pnl = realized_pnl - trade_entry_realized_pnl
+                    if n_trades < max_trades:
+                        trade_pnls[n_trades] = act_pnl
+                        trade_epochs[n_trades] = bar_epoch[i]
+                        trade_is_long[n_trades] = 1 if position == 1 else 0
+                        n_trades += 1
+                        cum_pnl += act_pnl
+                        if cum_pnl > peak_pnl:
+                            peak_pnl = cum_pnl
+                        dd = peak_pnl - cum_pnl
+                        if dd > max_dd:
+                            max_dd = dd
+                    position = 0
+                    position_qty = 0
+                continue
         
         if stop_after_profit > 0 and profit_d >= stop_after_profit and not profit_target_reached:
             profit_target_reached = True

@@ -180,14 +180,22 @@
 </head>
 
 <body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
-
+  <script src="/static/auth-gate.js" type="module"></script>
+  <script src="/static/auth-header.js"></script>
   <!-- ═══ Header ═══ -->
   <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-4">
       <img src="/static/set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png" alt="BananaAlgo" class="h-6 w-6 object-contain">
       <h1 class="text-lg font-semibold tracking-tight">BananaAlgo</h1>
+      <span id="data-info" class="text-xs text-slate-500"></span>
     </div>
-    <div id="data-info" class="text-xs text-slate-500"></div>
+    <div id="header-right" class="flex items-center gap-4">
+      <div id="discord-account" class="flex items-center gap-2 text-sm text-slate-300 hidden">
+        <img id="discord-avatar" src="" alt="" class="h-8 w-8 rounded-full object-cover bg-slate-700">
+        <span id="discord-username" class="font-medium"></span>
+        <a href="#" id="sign-out-link" class="text-xs text-slate-500 hover:text-slate-300 transition-colors ml-1">Sign out</a>
+      </div>
+    </div>
   </header>
 
   <!-- ═══ Main layout ═══ -->
@@ -1322,7 +1330,7 @@
         'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
         'TP/SL': ['TPSLMode', 'ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'DollarTP1', 'DollarTP2', 'DollarTP3', 'DollarTP4', 'DollarTP5', 'DollarSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
         'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
-        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'TrailingDailyLossLimit', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'BulenoxMode', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
         'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
         'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit'],
         'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
@@ -1535,7 +1543,21 @@
           window.currentBacktestData = checkData.data;
           window.currentBacktestParams = checkData.params;
           window._statsRestoredParamsKey = null;
-          sessionStorage.setItem('backtestData', JSON.stringify(checkData.data));
+          try {
+            sessionStorage.setItem('backtestData', JSON.stringify(checkData.data));
+            sessionStorage.removeItem('backtestDataTrimmed');
+          } catch (storageErr) {
+            if (storageErr.name === 'QuotaExceededError' || storageErr.code === 22 || (storageErr.message && storageErr.message.toLowerCase().includes('quota'))) {
+              const trimmed = Object.assign({}, checkData.data, { trade_charts: [] });
+              try {
+                sessionStorage.setItem('backtestData', JSON.stringify(trimmed));
+                sessionStorage.setItem('backtestDataTrimmed', '1');
+              } catch (e2) {
+                sessionStorage.removeItem('backtestData');
+                sessionStorage.removeItem('backtestDataTrimmed');
+              }
+            } else { throw storageErr; }
+          }
           if (checkData.params) {
             sessionStorage.setItem('backtestParams', JSON.stringify(checkData.params));
           }
@@ -1883,7 +1905,8 @@
             }
           });
           
-          header.appendChild(controls);
+          const right = header.querySelector('#header-right');
+          (right || header).appendChild(controls);
         });
       }
       

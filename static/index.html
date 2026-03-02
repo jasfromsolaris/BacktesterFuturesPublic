@@ -210,14 +210,22 @@
 </head>
 
 <body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden">
-
+  <script src="/static/auth-gate.js" type="module"></script>
+  <script src="/static/auth-header.js"></script>
   <!-- ═══ Header ═══ -->
   <header class="flex items-center justify-between px-5 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-4">
       <img src="/static/set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png" alt="BananaAlgo" class="h-6 w-6 object-contain">
       <h1 class="text-lg font-semibold tracking-tight">BananaAlgo</h1>
+      <span id="data-info" class="text-xs text-slate-500"></span>
     </div>
-    <div id="data-info" class="text-xs text-slate-500"></div>
+    <div id="header-right" class="flex items-center gap-4">
+      <div id="discord-account" class="flex items-center gap-2 text-sm text-slate-300 hidden">
+        <img id="discord-avatar" src="" alt="" class="h-8 w-8 rounded-full object-cover bg-slate-700">
+        <span id="discord-username" class="font-medium"></span>
+        <a href="#" id="sign-out-link" class="text-xs text-slate-500 hover:text-slate-300 transition-colors ml-1">Sign out</a>
+      </div>
+    </div>
   </header>
 
   <!-- ═══ Main layout ═══ -->
@@ -385,12 +393,12 @@
           </div>
         </div>
 
-        <!-- Trailing Stop -->
-        <div>
+        <!-- Trailing Stop (always ATR-based; works with either TP/SL mode) -->
+        <div title="Trailing stop is always ATR-based and works with both ATR and Dollar TP/SL modes.">
           <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider pb-3">Trailing Stop</h3>
           <div class="mt-2 space-y-2">
             <label class="flex items-center justify-between"><span class="text-sm text-slate-400">Enable Trailing SL</span>
-              <input type="checkbox" name="EnableTrailingSL" class="toggle"></label>
+              <input type="checkbox" name="EnableTrailingSL" class="toggle" title="ATR-based trailing stop; independent of TP/SL mode."></label>
           </div>
           <div class="grid grid-cols-2 gap-x-3 gap-y-3 pt-2">
             <label class="block"><span class="text-[11px] text-slate-500">At TP Level</span>
@@ -414,8 +422,8 @@
               <input type="number" name="DelayAfterLossMinutes" step="1" min="0" class="w-full mt-0.5 bg-slate-800 border border-slate-700  px-2.5 py-1 text-sm focus:border-blue-500 focus:outline-none"></label>
           </div>
           <div class="mt-2 space-y-2">
-            <label class="flex items-center justify-between"><span class="text-sm text-slate-400">Trailing daily loss limit</span>
-              <input type="checkbox" name="TrailingDailyLossLimit" class="toggle"></label>
+            <label class="flex items-center justify-between"><span class="text-sm text-slate-400">Bulenox mode</span>
+              <input type="checkbox" name="BulenoxMode" class="toggle" title="Multi-day trailing DD from peak ($2500); resets on breach so trading continues"></label>
             <label class="flex items-center justify-between"><span class="text-sm text-slate-400">Enable Consec. Loss Stop</span>
               <input type="checkbox" name="EnableConsecutiveLossStop" class="toggle"></label>
           </div>
@@ -1122,6 +1130,15 @@
       if ($resetBtn) {
         $resetBtn.addEventListener('click', () => {
           if (defaults) populateForm(defaults);
+        });
+      }
+
+      const $signOutLink = document.getElementById('sign-out-link');
+      if ($signOutLink) {
+        $signOutLink.addEventListener('click', async (e) => {
+          e.preventDefault();
+          if (window.__supabase) await window.__supabase.auth.signOut();
+          window.location.href = '/login';
         });
       }
       
@@ -2229,7 +2246,7 @@
         'TP1': 'Profit Target 1', 'TP2': 'Profit Target 2', 'TP3': 'Profit Target 3', 'TP4': 'Profit Target 4', 'TP5': 'Profit Target 5',
         'InitialStopLoss': 'Initial Stop Loss', 'TrailingStopLoss': 'Trailing Stop Loss', 'BreakEven': 'Break-Even Stop',
         'SL': 'Initial Stop Loss', 'TrailingSL': 'Trailing Stop Loss',  // legacy
-        'DailyLossLimit': 'Daily Loss Limit', 'TrailingDailyLossLimit': 'Trailing Daily Loss Limit',
+        'DailyLossLimit': 'Daily Loss Limit', 'BulenoxTrailingDD': 'Bulenox Trailing Drawdown',
         'MaxDailyLoss_Realtime': 'Daily Loss Limit', 'MaxLossHit': 'Daily Loss Limit',  // legacy
         'ProfitTarget_Realtime': 'Profit Target (daily)', 'ProfitTargetReached': 'Profit Target (daily)',
         'TimeExit': 'Time Exit', 'SessionClose': 'Session Close', 'ReverseOnOppositeSignal': 'Reverse Signal',
@@ -2248,7 +2265,7 @@
         if (f.reason.startsWith('TP')) {
           fillColors.push('#22c55e');
           fillSymbols.push('star');
-        } else if (['SL','InitialStopLoss','TrailingSL','TrailingStopLoss','BreakEven','DailyLossLimit','TrailingDailyLossLimit','MaxDailyLoss_Realtime','MaxLossHit'].includes(f.reason)) {
+        } else if (['SL','InitialStopLoss','TrailingSL','TrailingStopLoss','BreakEven','DailyLossLimit','BulenoxTrailingDD','MaxDailyLoss_Realtime','MaxLossHit'].includes(f.reason)) {
           fillColors.push('#ef4444');
           fillSymbols.push('x');
         } else {
@@ -3474,7 +3491,7 @@
       { name: 'TrailingSLATRMultiplier',  label: 'Trail ATR Mult',      group: 'Trailing Stop',    type: 'float', default: 1.0,  min: 0.3,  max: 5.0,  step: 0.1 },
       // Risk Management
       { name: 'MaxDailyDrawdown',      label: 'Max Daily DD ($)',       group: 'Risk',             type: 'float', default: 500,  min: 100,  max: 2000, step: 50 },
-      { name: 'TrailingDailyLossLimit', label: 'Trailing Daily Loss Limit', group: 'Risk',          type: 'bool',  default: false, min: 0,    max: 1,    step: 1 },
+      { name: 'BulenoxMode', label: 'Bulenox mode', group: 'Risk', type: 'bool', default: false, min: 0, max: 1, step: 1 },
       { name: 'StopAfterProfitReached', label: 'Profit Target ($)',     group: 'Risk',             type: 'float', default: 0,    min: 0,    max: 3000, step: 50 },
       { name: 'MaxConsecutiveLosses',  label: 'Max Consec Losses',      group: 'Risk',             type: 'int',   default: 3,    min: 1,    max: 10,   step: 1 },
       { name: 'DelayAfterLossMinutes', label: 'Delay After Loss (min)', group: 'Risk',             type: 'int',   default: 0,    min: 0,    max: 60,   step: 5 },
@@ -3720,7 +3737,8 @@
                 row.classList.add('opacity-40');
                 row.classList.remove('border-purple-700/50');
               }
-              updateSelectedCount();
+              if (paramDef.name === 'TPSLMode') updateTPSLParamRowLock();
+              else updateSelectedCount();
             };
             btns.forEach(b => b.addEventListener('click', () => applyBoolState(b.dataset.val)));
             applyBoolState('false'); // default state
@@ -3744,16 +3762,60 @@
         section.appendChild(grid);
         list.appendChild(section);
       }
+      updateTPSLParamRowLock();
+    }
 
+    // Grey out and lock optimizer rows for TP/SL params inactive for current TPSL mode. Trailing SL params stay editable.
+    function updateTPSLParamRowLock() {
+      const ATR_TP_SL_NAMES = ['ATRMultiplierTP1','ATRMultiplierTP2','ATRMultiplierTP3','ATRMultiplierTP4','ATRMultiplierTP5','ATRMultiplierSL'];
+      const DOLLAR_TP_SL_NAMES = ['DollarTP1','DollarTP2','DollarTP3','DollarTP4','DollarTP5','DollarSL'];
+      const TRAILING_NAMES = ['TrailingSLAtTPLevel','TrailingSLATRMultiplier'];
+      let tpslDollarMode = null;
+      const tpslRow = document.querySelector('#opt-params-list .opt-param-row[data-param-name="TPSLMode"]');
+      if (tpslRow) {
+        const tpslToggle = tpslRow.querySelector('.opt-bool-toggle');
+        const tpslState = tpslToggle ? tpslToggle.dataset.state : 'false';
+        if (tpslState === 'true') tpslDollarMode = true;
+        else if (tpslState === 'false') tpslDollarMode = false;
+      }
+      document.querySelectorAll('#opt-params-list .opt-param-row:not([data-param-type="bool"])').forEach(row => {
+        const name = row.dataset.paramName;
+        const locked = (tpslDollarMode === true && ATR_TP_SL_NAMES.indexOf(name) >= 0) ||
+          (tpslDollarMode === false && DOLLAR_TP_SL_NAMES.indexOf(name) >= 0);
+        const neverLock = TRAILING_NAMES.indexOf(name) >= 0;
+        const shouldLock = locked && !neverLock;
+        row.classList.toggle('opacity-50', shouldLock);
+        row.classList.toggle('pointer-events-none', shouldLock);
+        row.querySelectorAll('.opt-range-min, .opt-range-max, .opt-range-step').forEach(inp => { inp.disabled = shouldLock; });
+      });
+      updateSelectedCount();
     }
 
     function updateSelectedCount() {
+      const ATR_TP_SL_NAMES = ['ATRMultiplierTP1','ATRMultiplierTP2','ATRMultiplierTP3','ATRMultiplierTP4','ATRMultiplierTP5','ATRMultiplierSL'];
+      const DOLLAR_TP_SL_NAMES = ['DollarTP1','DollarTP2','DollarTP3','DollarTP4','DollarTP5','DollarSL'];
+      let tpslDollarMode = null;
+      const tpslRow = document.querySelector('#opt-params-list .opt-param-row[data-param-name="TPSLMode"]');
+      if (tpslRow) {
+        const tpslToggle = tpslRow.querySelector('.opt-bool-toggle');
+        const tpslState = tpslToggle ? tpslToggle.dataset.state : 'false';
+        if (tpslState === 'true') tpslDollarMode = true;
+        else if (tpslState === 'false') tpslDollarMode = false;
+      }
+      function shouldCountParam(name) {
+        if (tpslDollarMode === true && ATR_TP_SL_NAMES.indexOf(name) >= 0) return false;
+        if (tpslDollarMode === false && DOLLAR_TP_SL_NAMES.indexOf(name) >= 0) return false;
+        return true;
+      }
+
       let count = 0;
       let totalCombos = 1;
       let hasRange = false;
 
-      // Numeric params: count where min ≠ max, compute combos
+      // Numeric params: count where min ≠ max, compute combos (exclude ATR when $ mode, $ when ATR mode)
       document.querySelectorAll('#opt-params-list .opt-param-row:not([data-param-type="bool"])').forEach(row => {
+        const name = row.dataset.paramName;
+        if (!shouldCountParam(name)) return;
         const minI = row.querySelector('.opt-range-min');
         const maxI = row.querySelector('.opt-range-max');
         const stepI = row.querySelector('.opt-range-step');
@@ -4093,6 +4155,23 @@
         validationParams.embargo_pct = parseLocaleNum(document.getElementById('opt-cpcv-embargo').value, false) || 1.0;
       }
 
+      // TPSL mode: when Dollar is on, don't optimize ATR TP/SL; when ATR is on, don't optimize $ TP/SL
+      const ATR_TP_SL_NAMES = ['ATRMultiplierTP1','ATRMultiplierTP2','ATRMultiplierTP3','ATRMultiplierTP4','ATRMultiplierTP5','ATRMultiplierSL'];
+      const DOLLAR_TP_SL_NAMES = ['DollarTP1','DollarTP2','DollarTP3','DollarTP4','DollarTP5','DollarSL'];
+      let tpslDollarMode = null;
+      const tpslRow = document.querySelector('#opt-params-list .opt-param-row[data-param-name="TPSLMode"]');
+      if (tpslRow) {
+        const tpslToggle = tpslRow.querySelector('.opt-bool-toggle');
+        const tpslState = tpslToggle ? tpslToggle.dataset.state : 'false';
+        if (tpslState === 'true') tpslDollarMode = true;
+        else if (tpslState === 'false') tpslDollarMode = false;
+      }
+      function shouldOptimizeParam(name) {
+        if (tpslDollarMode === true && ATR_TP_SL_NAMES.indexOf(name) >= 0) return false;
+        if (tpslDollarMode === false && DOLLAR_TP_SL_NAMES.indexOf(name) >= 0) return false;
+        return true;
+      }
+
       const params = [];
       const boolOverrides = {}; // locked bool values from the optimizer toggle
       document.querySelectorAll('#opt-params-list .opt-param-row').forEach(row => {
@@ -4109,6 +4188,7 @@
             boolOverrides[paramDef.name] = (state === 'true');
           }
         } else {
+          if (!shouldOptimizeParam(paramDef.name)) return;
           const minVal = parseLocaleNum(row.querySelector('.opt-range-min').value, false);
           const maxVal = parseLocaleNum(row.querySelector('.opt-range-max').value, false);
           const stepVal = parseLocaleNum(row.querySelector('.opt-range-step').value, false);
@@ -4548,7 +4628,7 @@
         'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
         'TP/SL': ['TPSLMode', 'ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'DollarTP1', 'DollarTP2', 'DollarTP3', 'DollarTP4', 'DollarTP5', 'DollarSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
         'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
-        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'TrailingDailyLossLimit', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'BulenoxMode', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
         'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
         'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit'],
         'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
@@ -4796,13 +4876,9 @@
         if (!saved.params.UserTimeZone) {
           saved.params.UserTimeZone = 'EST';
         }
-        // Load parameters into the backtest form
+        // Load parameters into the backtest form (including EnableConsecutiveLossStop from saved value)
         populateForm(saved.params);
-        // Always enable consec loss stop when loading a strategy
-        saved.params.EnableConsecutiveLossStop = true;
-        const consecCb = document.querySelector('input[name="EnableConsecutiveLossStop"]');
-        if (consecCb) consecCb.checked = true;
-        
+
         // Store params reference
         window.currentBacktestParams = saved.params;
         // Sync optimizer parameter values to match the loaded settings
@@ -4905,8 +4981,8 @@
             }
           });
           
-          // Insert controls at the end of header
-          header.appendChild(controls);
+          const right = header.querySelector('#header-right');
+          (right || header).appendChild(controls);
         });
       }
       

@@ -68,8 +68,11 @@ class StrategyParams:
 
     # Risk management
     MaxDailyDrawdown: float = 500.0
-    TrailingDailyLossLimit: bool = False  # When True, DLL trails from intraday high
     StopAfterProfitReached: float = 0.0
+    # Bulenox mode: $2500 trailing drawdown from all-time peak, multi-day, no daily reset; breach = account done
+    BulenoxMode: bool = False
+    BulenoxStartingBalance: float = 50000.0
+    BulenoxTrailingDrawdown: float = 2500.0
 
     # EMA slope
     EMASlopeThreshold: float = 1.0
@@ -624,6 +627,7 @@ class CompletedTrade:
     wins: int = 0
     losses: int = 0
     tags: List[str] = field(default_factory=list)
+    exit_reason: str = ""   # "TP1", "SL", "BulenoxTrailingDD", etc. — for MC attempt segmentation
     # Chart data
     fills: List[TradeFill] = field(default_factory=list)
     sl_price: float = 0.0
@@ -718,8 +722,11 @@ class BananaBacktester:
 
         # Drawdown trackers
         self.daily_pnl_start = 0.0
-        self.daily_pnl_high_watermark = 0.0  # For trailing DLL
+        self.daily_pnl_high_watermark = 0.0  # For non-Bulenox daily loss
         self.daily_drawdown_breached = False
+        # Bulenox: all-time peak and permanent breach (never reset until run ends)
+        self.peak_balance: float = 0.0
+        self.bulenox_breached: bool = False
 
         # Cumulative realized PnL (replaces SystemPerformance.AllTrades)
         self.realized_pnl = 0.0
@@ -833,7 +840,8 @@ class BananaBacktester:
     def session_full_reset(self, i: int):
         """Phase 2: Full session state reset (after trailing stops)."""
         self.daily_pnl_start = self.realized_pnl
-        self.daily_pnl_high_watermark = self.realized_pnl  # For trailing DLL
+        # Trailing DLL uses session-relative PnL (total_d / total_pnl_bar); keep high in same units (0 = session start).
+        self.daily_pnl_high_watermark = 0.0
 
         if self.p.RequireORB:
             self.range_high = -1e18
@@ -1139,7 +1147,8 @@ class BananaBacktester:
                     quantity=r.quantity,
                 ))
 
-        # Record completed trade
+        # Record completed trade (exit_reason from last fill for MC attempt segmentation)
+        exit_reason = fills[-1].reason if fills else ""
         ct = CompletedTrade(
             entry_time=self.trade_results[list(self.current_trade_tags)[0]].entry_time if self.current_trade_tags else None,
             exit_time=self.trade_results[list(self.current_trade_tags)[0]].exit_time if self.current_trade_tags else None,
@@ -1151,6 +1160,7 @@ class BananaBacktester:
             wins=wins,
             losses=losses,
             tags=list(self.current_trade_tags),
+            exit_reason=exit_reason,
             fills=fills,
             sl_price=self.original_entry_sl,
             tp_prices=list(self.original_tp_list),
@@ -1226,7 +1236,7 @@ class BananaBacktester:
                         self.trade_sl_prices[tag] = self._round_to_tick(vwap_val, self.p.TickSize)
                         self.order_stop_loss_type[tag] = False
 
-        # ATR trailing stop
+        # ATR trailing stop (independent of TP/SL mode: always ATR-based when enabled)
         if self.p.EnableTrailingSL and self.is_trailing_sl_active:
             required_tp_hit = False
             if self.required_tp_level_for_trailing == 0:
@@ -1321,6 +1331,9 @@ class BananaBacktester:
                 tp_dist = (dollar_tps[k] / (pv * size_each)) if (pv > 0 and size_each > 0) else 0.0
                 tp_p = signal_price + (1 if is_long else -1) * tp_dist
                 tp_prices_list.append(self._round_to_tick(tp_p, tick))
+            # If NumTPLevels > 5, extend with last TP (only 5 dollar levels defined)
+            while len(tp_prices_list) < self.p.NumTPLevels:
+                tp_prices_list.append(tp_prices_list[-1])
         else:
             if is_long:
                 self.stop_price = self._round_to_tick(signal_price - self.p.ATRMultiplierSL * self.entry_atr, tick)
@@ -1333,11 +1346,18 @@ class BananaBacktester:
                 self._round_to_tick(signal_price + direction * tps[k] * self.entry_atr, tick)
                 for k in range(5)
             ]
+            # If NumTPLevels > 5, extend using last ATR multiplier for extra levels
+            last_mult = tps[-1]
+            while len(tp_prices_list) < self.p.NumTPLevels:
+                extra = self._round_to_tick(signal_price + direction * last_mult * self.entry_atr, tick)
+                tp_prices_list.append(extra)
 
         # Cap initial stop so one full stop-out does not exceed room before DD breach
-        # Room = current daily PnL + max DD (e.g. up $300 with $50 DD -> room $350)
         if pv > 0 and self.p.Contracts > 0:
-            room = (self.realized_pnl - self.daily_pnl_start) + self.p.MaxDailyDrawdown
+            if self.p.BulenoxMode:
+                room = (self.peak_balance - self.p.BulenoxTrailingDrawdown) - (self.p.BulenoxStartingBalance + self.realized_pnl)
+            else:
+                room = (self.realized_pnl - self.daily_pnl_start) + self.p.MaxDailyDrawdown
             if room > 0:
                 max_sl_points = room / (pv * self.p.Contracts)
                 if is_long:
@@ -1622,6 +1642,11 @@ class BananaBacktester:
         t0 = _time.time()
         report_interval = self.n // 20  # Report every 5%
 
+        # Bulenox mode: multi-day trailing from peak; reset on breach so trading continues
+        if self.p.BulenoxMode:
+            self.peak_balance = self.p.BulenoxStartingBalance
+            self.bulenox_breached = False
+
         for i in range(self.n):
             if not silent and report_interval > 0 and i > 0 and i % report_interval == 0:
                 pct = i * 100 / self.n
@@ -1646,22 +1671,29 @@ class BananaBacktester:
                 unrealized = self.get_unrealized_pnl(bar.close)
                 total_d = realized_d + unrealized
 
-                # Daily drawdown (static or trailing from intraday high)
-                if self.p.TrailingDailyLossLimit:
-                    self.daily_pnl_high_watermark = max(self.daily_pnl_high_watermark, total_d)
-                    daily_loss = self.daily_pnl_high_watermark - total_d
+                if self.p.BulenoxMode:
+                    # Bulenox: multi-day trailing from peak; reset on breach so trading continues
+                    total_balance = self.p.BulenoxStartingBalance + self.realized_pnl + unrealized
+                    self.peak_balance = max(self.peak_balance, total_balance)
+                    if total_balance <= self.peak_balance - self.p.BulenoxTrailingDrawdown and not self.bulenox_breached:
+                        self.bulenox_breached = True
+                        # Target: after exit, balance = peak - DD → realized_pnl = (peak - DD - start). Session-relative target for fill price:
+                        target_realized = self.peak_balance - self.p.BulenoxTrailingDrawdown - self.p.BulenoxStartingBalance
+                        target_total_d = target_realized - self.daily_pnl_start
+                        ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.BulenoxTrailingDrawdown, target_total_d=target_total_d)
+                        self.exit_position("BulenoxTrailingDD", i, fill_price=ep)
+                        self.peak_balance = self.p.BulenoxStartingBalance + self.realized_pnl
+                        self.bulenox_breached = False
                 else:
+                    # Daily drawdown (fixed from session start)
                     daily_loss = -min(0, total_d)
-                if daily_loss >= self.p.MaxDailyDrawdown and not self.daily_drawdown_breached:
-                    self.daily_drawdown_breached = True
-                    target = (self.daily_pnl_high_watermark - self.p.MaxDailyDrawdown) if self.p.TrailingDailyLossLimit else None
-                    ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.MaxDailyDrawdown, target_total_d=target)
-                    reason = "TrailingDailyLossLimit" if self.p.TrailingDailyLossLimit else "DailyLossLimit"
-                    self.exit_position(reason, i, fill_price=ep)
-                    # fall through to session reset below (matches NT: no return)
+                    if daily_loss >= self.p.MaxDailyDrawdown and not self.daily_drawdown_breached:
+                        self.daily_drawdown_breached = True
+                        ep = self._drawdown_exit_fill_price(bar, realized_d, self.p.MaxDailyDrawdown, target_total_d=None)
+                        self.exit_position("DailyLossLimit", i, fill_price=ep)
 
-                # Profit target (realtime)
-                elif self.p.StopAfterProfitReached > 0 and not self.profit_target_reached:
+                # Profit target (realtime) — only when we didn't just breach
+                if not self.bulenox_breached and not self.daily_drawdown_breached and self.p.StopAfterProfitReached > 0 and not self.profit_target_reached:
                     total_profit = max(0, total_d)
                     if total_profit >= self.p.StopAfterProfitReached:
                         self.profit_target_reached = True
@@ -1672,7 +1704,7 @@ class BananaBacktester:
                 self.session_flag_reset(i)
 
             # ── If drawdown/profit breached, skip ──
-            if self.daily_drawdown_breached:
+            if self.daily_drawdown_breached or (self.p.BulenoxMode and self.bulenox_breached):
                 continue
             if self.p.StopAfterProfitReached > 0 and self.profit_target_reached:
                 continue
@@ -1707,25 +1739,33 @@ class BananaBacktester:
             if self.p.StopAfterProfitReached > 0 and self.profit_target_reached:
                 continue
 
-            # ── Bar-level daily drawdown check ──
+            # ── Bar-level drawdown check ──
             real_t = self.realized_pnl - self.daily_pnl_start
             unrl = self.get_unrealized_pnl(bar.close)
             total_pnl_bar = real_t + unrl
-            if self.p.TrailingDailyLossLimit:
-                self.daily_pnl_high_watermark = max(self.daily_pnl_high_watermark, total_pnl_bar)
-                loss_d = self.daily_pnl_high_watermark - total_pnl_bar
-            else:
-                loss_d = -min(0, total_pnl_bar)
             profit_d = max(0, total_pnl_bar)
 
-            if loss_d >= self.p.MaxDailyDrawdown:
-                self.daily_drawdown_breached = True
-                if self.position != "flat":
-                    target = (self.daily_pnl_high_watermark - self.p.MaxDailyDrawdown) if self.p.TrailingDailyLossLimit else None
-                    ep = self._drawdown_exit_fill_price(bar, real_t, self.p.MaxDailyDrawdown, target_total_d=target)
-                    reason = "TrailingDailyLossLimit" if self.p.TrailingDailyLossLimit else "DailyLossLimit"
-                    self.exit_position(reason, i, fill_price=ep)
-                continue
+            if self.p.BulenoxMode:
+                total_balance_bar = self.p.BulenoxStartingBalance + self.realized_pnl + unrl
+                self.peak_balance = max(self.peak_balance, total_balance_bar)
+                if total_balance_bar <= self.peak_balance - self.p.BulenoxTrailingDrawdown and not self.bulenox_breached:
+                    self.bulenox_breached = True
+                    if self.position != "flat":
+                        target_realized = self.peak_balance - self.p.BulenoxTrailingDrawdown - self.p.BulenoxStartingBalance
+                        target_total_d = target_realized - self.daily_pnl_start
+                        ep = self._drawdown_exit_fill_price(bar, real_t, self.p.BulenoxTrailingDrawdown, target_total_d=target_total_d)
+                        self.exit_position("BulenoxTrailingDD", i, fill_price=ep)
+                    self.peak_balance = self.p.BulenoxStartingBalance + self.realized_pnl
+                    self.bulenox_breached = False
+                    continue
+            else:
+                loss_d = -min(0, total_pnl_bar)
+                if loss_d >= self.p.MaxDailyDrawdown:
+                    self.daily_drawdown_breached = True
+                    if self.position != "flat":
+                        ep = self._drawdown_exit_fill_price(bar, real_t, self.p.MaxDailyDrawdown, target_total_d=None)
+                        self.exit_position("DailyLossLimit", i, fill_price=ep)
+                    continue
 
             if self.p.StopAfterProfitReached > 0 and profit_d >= self.p.StopAfterProfitReached and not self.profit_target_reached:
                 self.profit_target_reached = True

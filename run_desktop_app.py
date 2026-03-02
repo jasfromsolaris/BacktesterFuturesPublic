@@ -10,6 +10,14 @@ import time
 import urllib.request
 from pathlib import Path
 
+# Load .env from this script's directory so SUPABASE_JWT_SECRET etc. are set before app runs
+try:
+    from dotenv import load_dotenv
+    _script_dir = Path(__file__).resolve().parent
+    load_dotenv(_script_dir / ".env")
+except Exception:
+    pass
+
 
 def _webview_storage_path():
     """Persistent folder for webview storage (theme, API keys, chat history). Survives app updates."""

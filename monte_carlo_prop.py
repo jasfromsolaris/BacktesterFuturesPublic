@@ -116,6 +116,55 @@ def aggregate_daily_pnl(trades: List) -> Dict[str, float]:
     return dict(daily)
 
 
+def ordered_daily_pnl_from_trades_json(trades_json: list) -> List[tuple]:
+    """
+    Build ordered list of (date_str, pnl) from JSON trade list, sorted by date.
+    Used for Bulenox path-preserving MC (block bootstrap).
+    """
+    daily = defaultdict(float)
+    for t in trades_json:
+        exit_time = t.get("exit_time", "")
+        pnl = t.get("pnl", 0.0)
+        if exit_time and pnl is not None:
+            date_str = exit_time[:10]
+            daily[date_str] += pnl
+    return sorted(daily.items(), key=lambda x: x[0])
+
+
+def attempts_from_trades_json(trades_json: list) -> List[List[float]]:
+    """
+    Segment trades into Bulenox-style attempts (reset → breach chunks).
+    Any trade with reason "BulenoxTrailingDD" ends the current attempt.
+    Returns list of attempts; each attempt = ordered list of daily PnL values (one per day).
+    Used for attempt-based MC: sample whole attempts with replacement.
+    """
+    if not trades_json:
+        return []
+    # Sort by exit_time so we process in chronological order
+    sorted_trades = sorted(
+        [t for t in trades_json if t.get("exit_time") and t.get("pnl") is not None],
+        key=lambda t: t.get("exit_time", ""),
+    )
+    if not sorted_trades:
+        return []
+    attempts: List[List[float]] = []
+    current_daily: Dict[str, float] = defaultdict(float)
+    breach_reason = "BulenoxTrailingDD"
+    for t in sorted_trades:
+        date_str = (t.get("exit_time") or "")[:10]
+        pnl = float(t.get("pnl", 0.0))
+        current_daily[date_str] += pnl
+        if (t.get("reason") or "").strip() == breach_reason:
+            # End of attempt: flush current attempt as ordered daily PnL list
+            ordered = sorted(current_daily.items(), key=lambda x: x[0])
+            attempts.append([p for _, p in ordered])
+            current_daily = defaultdict(float)
+    if current_daily:
+        ordered = sorted(current_daily.items(), key=lambda x: x[0])
+        attempts.append([p for _, p in ordered])
+    return attempts
+
+
 def _is_lucidpro(params: PropFirmParams) -> bool:
     return (params.template_id or "").lower() == "lucidpro50k"
 
@@ -232,6 +281,210 @@ def simulate_qualification_bulenox(
     result.timed_out = True
     result.final_balance = balance
     result.peak_drawdown = peak_balance - balance
+    return result
+
+
+def _simulate_qualification_bulenox_one_path(
+    path_daily_pnl: List[float],
+    params: PropFirmParams,
+) -> QualificationResult:
+    """
+    Run one Bulenox qualification on a fixed path (ordered list of daily PnLs).
+    No shuffle; path preserves multi-day trailing drawdown context.
+    path_daily_pnl length can be less than max_qualification_days (pad with 0 or use as-is).
+    """
+    result = QualificationResult()
+    balance = params.starting_balance
+    peak_balance = balance
+    target_balance = params.starting_balance + params.profit_target
+    result.balance_history.append(balance)
+    n_days = min(len(path_daily_pnl), params.max_qualification_days)
+    for day in range(1, n_days + 1):
+        day_pnl = path_daily_pnl[day - 1]
+        balance += day_pnl
+        result.balance_history.append(balance)
+        if balance > peak_balance:
+            peak_balance = balance
+        trailing_stop = peak_balance - params.trailing_drawdown
+        if balance <= trailing_stop:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_balance - balance
+            return result
+        if balance >= target_balance:
+            result.passed = True
+            result.days_to_pass = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_balance - balance
+            return result
+        drawdown = peak_balance - balance
+        if drawdown > result.worst_drawdown_survived:
+            result.worst_drawdown_survived = drawdown
+    result.timed_out = True
+    result.final_balance = balance
+    result.peak_drawdown = peak_balance - balance
+    return result
+
+
+def run_monte_carlo_bulenox_block_bootstrap(
+    ordered_daily_pnl: List[tuple],
+    params: PropFirmParams,
+    block_len: int = 5,
+    funded_ordered_daily_pnl: Optional[List[tuple]] = None,
+) -> SimulationResults:
+    """
+    Bulenox path-preserving MC: block bootstrap on ordered daily PnL.
+    Preserves autocorrelation so trailing drawdown sees realistic sequences.
+    ordered_daily_pnl: list of (date_str, pnl) sorted by date.
+    """
+    if not ordered_daily_pnl:
+        return SimulationResults()
+    pnl_values = [p for _, p in ordered_daily_pnl]
+    n_days = len(pnl_values)
+    if n_days < block_len:
+        block_len = max(1, n_days)
+    n_blocks = max(1, n_days - block_len + 1)
+    blocks = [pnl_values[i:i + block_len] for i in range(n_blocks)]
+    max_qual_days = params.max_qualification_days
+
+    qual_results = []
+    for seed in range(params.num_simulations):
+        random.seed(seed)
+        path = []
+        while len(path) < max_qual_days:
+            block = random.choice(blocks)
+            path.extend(block)
+        path = path[:max_qual_days]
+        r = _simulate_qualification_bulenox_one_path(path, params)
+        qual_results.append(r)
+
+    master_pnl_values = pnl_values
+    if funded_ordered_daily_pnl:
+        master_pnl_values = [p for _, p in funded_ordered_daily_pnl]
+    master_n = len(master_pnl_values)
+    master_block_len = min(block_len, master_n) if master_n else block_len
+    master_n_blocks = max(1, master_n - master_block_len + 1) if master_n else 1
+    master_blocks = [master_pnl_values[i:i + master_block_len] for i in range(master_n_blocks)] if master_n else [[0.0]]
+    master_max_days = params.master_account_sim_length_days or 365
+    passed_count = sum(1 for r in qual_results if r.passed)
+    master_results = []
+    for i in range(passed_count):
+        random.seed(params.num_simulations + i)
+        path = []
+        while len(path) < master_max_days:
+            path.extend(random.choice(master_blocks))
+        path = path[:master_max_days]
+        master_results.append(_simulate_master_account_bulenox_one_path(path, params))
+
+    return calculate_statistics(qual_results, master_results, params)
+
+
+def run_monte_carlo_bulenox_attempt_bootstrap(
+    attempts: List[List[float]],
+    params: PropFirmParams,
+    funded_attempts: Optional[List[List[float]]] = None,
+) -> SimulationResults:
+    """
+    Bulenox attempt-based MC: sample whole attempts (reset→breach chunks) with replacement.
+    Preserves within-attempt correlation and attempt-length distribution.
+    attempts: list of attempts; each attempt = ordered list of daily PnL values.
+    """
+    if not attempts:
+        return SimulationResults()
+    max_qual_days = params.max_qualification_days
+    qual_results = []
+    for seed in range(params.num_simulations):
+        random.seed(seed)
+        path: List[float] = []
+        while len(path) < max_qual_days:
+            attempt = random.choice(attempts)
+            path.extend(attempt)
+        path = path[:max_qual_days]
+        r = _simulate_qualification_bulenox_one_path(path, params)
+        qual_results.append(r)
+    # Master phase: sample from funded_attempts or attempts
+    master_attempts = funded_attempts if funded_attempts else attempts
+    master_max_days = params.master_account_sim_length_days or 365
+    passed_count = sum(1 for r in qual_results if r.passed)
+    master_results = []
+    for i in range(passed_count):
+        random.seed(params.num_simulations + i)
+        path = []
+        while len(path) < master_max_days:
+            path.extend(random.choice(master_attempts))
+        path = path[:master_max_days]
+        master_results.append(_simulate_master_account_bulenox_one_path(path, params))
+    return calculate_statistics(qual_results, master_results, params)
+
+
+def _simulate_master_account_bulenox_one_path(
+    path_daily_pnl: List[float],
+    params: PropFirmParams,
+) -> MasterAccountResult:
+    """Run one Bulenox master account on a fixed path (no shuffle)."""
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    peak_balance = balance
+    trailing_locked = False
+    total_profit = 0.0
+    total_withdrawn = 0.0
+    last_payout_day = 0
+    best_day_profit = 0.0
+    max_days = min(len(path_daily_pnl), params.max_simulation_days or params.master_account_sim_length_days or 365)
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        balance_start = balance
+        day_pnl = path_daily_pnl[day - 1]
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if balance > peak_balance:
+            peak_balance = balance
+            if not trailing_locked and balance >= params.payout_threshold:
+                trailing_locked = True
+        if trailing_locked:
+            trailing_stop = params.locked_trailing_stop
+        else:
+            day_high = max(balance_start, balance)
+            trailing_stop = day_high - params.trailing_drawdown
+        if balance <= trailing_stop:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        days_since_payout = day - last_payout_day
+        if days_since_payout >= 10 and balance > params.payout_threshold:
+            available_profit = balance - params.payout_threshold
+            if available_profit >= params.min_payout:
+                if len(result.payouts) < 3:
+                    payout_amount = min(available_profit, params.max_payout_first_3)
+                else:
+                    payout_amount = available_profit
+                do_payout = payout_amount >= params.min_payout
+                if do_payout and total_profit > 0 and params.consistency_rule_pct < 1.0:
+                    max_allowed = total_profit * params.consistency_rule_pct
+                    if best_day_profit > max_allowed:
+                        do_payout = False
+                        result.consistency_blocks.append({"start_day": day, "end_day": day, "days_blocked": 10})
+                if do_payout and payout_amount >= params.min_payout:
+                    total_withdrawn += payout_amount
+                    balance -= payout_amount
+                    last_payout_day = day
+                    best_day_profit = 0.0
+                    total_profit = 0.0
+                    result.payouts.append({
+                        "payout_number": len(result.payouts) + 1,
+                        "day": day,
+                        "amount": payout_amount,
+                        "cumulative_withdrawn": total_withdrawn,
+                        "balance_after": balance,
+                    })
+    result.days_simulated = max_days
+    result.final_balance = balance
     return result
 
 
