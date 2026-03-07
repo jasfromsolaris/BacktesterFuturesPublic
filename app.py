@@ -629,6 +629,17 @@ async def cancel_optimizer():
     return {"status": "cancel_requested"}
 
 
+@app.get("/api/custom-formula-vars")
+async def get_custom_formula_vars():
+    """Return all variable names (and descriptions) available in custom formula objective."""
+    names = sorted(CUSTOM_FORMULA_DEFAULT_NAMESPACE.keys())
+    variables = [
+        {"name": n, "description": CUSTOM_FORMULA_VAR_DESCRIPTIONS.get(n, "Metric")}
+        for n in names
+    ]
+    return {"variables": variables}
+
+
 @app.post("/api/restore-backtest")
 async def restore_backtest(request: Request):
     """Re-run a backtest with given parameters to restore trade chart data in memory."""
@@ -1131,6 +1142,106 @@ def _get_supabase_jwt_secret():
     return (os.environ.get("SUPABASE_JWT_SECRET", "") or "").strip()
 
 
+def _get_supabase_url_and_anon_key():
+    """Return (url, anon_key) for Supabase REST calls; (None, None) if not configured."""
+    url = (os.environ.get("SUPABASE_URL", "") or _SUPABASE_DEFAULT_URL).strip()
+    key = (os.environ.get("SUPABASE_ANON_KEY", "") or _SUPABASE_DEFAULT_ANON_KEY).strip()
+    if not url or not key:
+        return None, None
+    return url, key
+
+
+def _supabase_delete_with_user_token(table: str, record_id: str, auth_header: Optional[str]):
+    """
+    Delete a row via Supabase REST using anon key + user's Bearer token.
+    RLS (e.g. "Allow owner delete") is enforced by Supabase. No service role or JWT secret needed.
+    Returns (success, status_code, error_message).
+    """
+    import urllib.request
+    import urllib.error
+    url, anon_key = _get_supabase_url_and_anon_key()
+    if not url or not anon_key:
+        return False, 503, "Community not configured."
+    if not auth_header or not isinstance(auth_header, str):
+        return False, 401, "Sign in required to delete."
+    auth_header = auth_header.strip()
+    if not auth_header.lower().startswith("bearer "):
+        return False, 401, "Sign in required to delete."
+    try:
+        rest_url = f"{url.rstrip('/')}/rest/v1/{table}?id=eq.{record_id}"
+        req = urllib.request.Request(
+            rest_url,
+            method="DELETE",
+            headers={
+                "apikey": anon_key,
+                "Authorization": auth_header,
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            # 204 No Content or 200 OK = success
+            if resp.status in (200, 204):
+                return True, 200, ""
+            return False, resp.status, resp.reason or "Delete failed"
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = (e.read() or b"").decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        msg = body if body else (e.reason or "Delete failed")
+        return False, e.code, msg
+    except Exception as e:
+        print(f"[Community] Error deleting via REST: {e}")
+        return False, 500, str(e)
+
+
+def _supabase_patch_with_user_token(table: str, record_id: str, payload: dict, auth_header: Optional[str]):
+    """
+    PATCH a row via Supabase REST using anon key + user's Bearer token.
+    RLS (e.g. "Allow owner update") is enforced by Supabase.
+    Returns (success, status_code, error_message).
+    """
+    import urllib.request
+    import urllib.error
+    url, anon_key = _get_supabase_url_and_anon_key()
+    if not url or not anon_key:
+        return False, 503, "Community not configured."
+    if not auth_header or not isinstance(auth_header, str):
+        return False, 401, "Sign in required to update."
+    auth_header = auth_header.strip()
+    if not auth_header.lower().startswith("bearer "):
+        return False, 401, "Sign in required to update."
+    try:
+        rest_url = f"{url.rstrip('/')}/rest/v1/{table}?id=eq.{record_id}"
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            rest_url,
+            data=body,
+            method="PATCH",
+            headers={
+                "apikey": anon_key,
+                "Authorization": auth_header,
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status in (200, 204):
+                return True, 200, ""
+            return False, resp.status, resp.reason or "Update failed"
+    except urllib.error.HTTPError as e:
+        body_str = ""
+        try:
+            body_str = (e.read() or b"").decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        msg = body_str if body_str else (e.reason or "Update failed")
+        return False, e.code, msg
+    except Exception as e:
+        print(f"[Community] Error patching via REST: {e}")
+        return False, 500, str(e)
+
+
 # Cache for JWKS (new Supabase signing keys): url -> (keys_list, timestamp)
 _jwks_cache: dict = {}
 _JWKS_CACHE_TTL_SEC = 600  # 10 min
@@ -1274,10 +1385,9 @@ async def get_auth_config():
 
 @app.get("/api/community/status")
 async def get_community_status():
-    """Return whether community (Supabase) is configured and auth (JWT) is set for Delete."""
+    """Return whether community (Supabase) is configured. Delete is available when configured (RLS path with user JWT)."""
     client = _get_supabase_client()
-    secret = _get_supabase_jwt_secret()
-    return {"configured": client is not None, "auth_configured": bool(secret)}
+    return {"configured": client is not None, "auth_configured": client is not None}
 
 
 @app.get("/api/community/tags")
@@ -1459,28 +1569,70 @@ async def post_community_preset(request: Request):
 
 @app.delete("/api/community/presets/{preset_id}")
 async def delete_community_preset(preset_id: str, request: Request):
-    """Delete a community preset. Requires Authorization Bearer token; only the owner can delete."""
+    """Delete a community preset. Requires Authorization Bearer token; only the owner can delete (enforced by RLS when using anon+JWT)."""
     auth_header = request.headers.get("Authorization")
-    user_id = _verify_supabase_token(auth_header)
-    if not user_id:
-        return JSONResponse(status_code=401, content={"error": "Sign in required to delete."})
     service = _get_supabase_service_client()
-    if not service:
-        return JSONResponse(status_code=503, content={"error": "Delete not configured. Set SUPABASE_SERVICE_ROLE_KEY."})
-    try:
-        r = service.table("community_presets").select("owner_id").eq("id", preset_id).limit(1).execute()
-        rows = r.data or []
-        if not rows:
-            return JSONResponse(status_code=404, content={"error": "Preset not found"})
-        if rows[0].get("owner_id") is None:
-            return JSONResponse(status_code=403, content={"error": "This preset was shared anonymously and cannot be deleted."})
-        if str(rows[0].get("owner_id")) != str(user_id):
-            return JSONResponse(status_code=403, content={"error": "You can only delete your own shared presets."})
-        service.table("community_presets").delete().eq("id", preset_id).execute()
+    if service:
+        # Service role path: verify JWT and delete server-side
+        user_id = _verify_supabase_token(auth_header)
+        if not user_id:
+            return JSONResponse(status_code=401, content={"error": "Sign in required to delete."})
+        try:
+            r = service.table("community_presets").select("owner_id").eq("id", preset_id).limit(1).execute()
+            rows = r.data or []
+            if not rows:
+                return JSONResponse(status_code=404, content={"error": "Preset not found"})
+            if rows[0].get("owner_id") is None:
+                return JSONResponse(status_code=403, content={"error": "This preset was shared anonymously and cannot be deleted."})
+            if str(rows[0].get("owner_id")) != str(user_id):
+                return JSONResponse(status_code=403, content={"error": "You can only delete your own shared presets."})
+            service.table("community_presets").delete().eq("id", preset_id).execute()
+            return {"success": True}
+        except Exception as e:
+            print(f"[Community] Error deleting preset: {e}")
+            return JSONResponse(status_code=500, content={"error": str(e)})
+    # No service role (e.g. EXE): proxy delete with user's token; Supabase RLS enforces owner-only
+    ok, status, err = _supabase_delete_with_user_token("community_presets", preset_id, auth_header)
+    if ok:
         return {"success": True}
-    except Exception as e:
-        print(f"[Community] Error deleting preset: {e}")
-        return JSONResponse(status_code=500, content={"error": str(e)})
+    return JSONResponse(status_code=status, content={"error": err or "Delete failed"})
+
+
+@app.patch("/api/community/presets/{preset_id}")
+async def patch_community_preset(preset_id: str, request: Request):
+    """Update a community preset (e.g. rename). Owner only; enforced by RLS when using anon+JWT."""
+    auth_header = request.headers.get("Authorization")
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+    name = (body.get("name") or "").strip() if isinstance(body, dict) else ""
+    if not name:
+        return JSONResponse(status_code=400, content={"error": "name is required and cannot be empty."})
+    if len(name) > 255:
+        return JSONResponse(status_code=400, content={"error": "name too long."})
+    payload = {"name": name[:255]}
+    service = _get_supabase_service_client()
+    if service:
+        user_id = _verify_supabase_token(auth_header)
+        if not user_id:
+            return JSONResponse(status_code=401, content={"error": "Sign in required to update."})
+        try:
+            r = service.table("community_presets").select("owner_id").eq("id", preset_id).limit(1).execute()
+            rows = r.data or []
+            if not rows:
+                return JSONResponse(status_code=404, content={"error": "Preset not found"})
+            if str(rows[0].get("owner_id")) != str(user_id):
+                return JSONResponse(status_code=403, content={"error": "You can only update your own shared presets."})
+            service.table("community_presets").update(payload).eq("id", preset_id).execute()
+            return {"success": True}
+        except Exception as e:
+            print(f"[Community] Error patching preset: {e}")
+            return JSONResponse(status_code=500, content={"error": str(e)})
+    ok, status, err = _supabase_patch_with_user_token("community_presets", preset_id, payload, auth_header)
+    if ok:
+        return {"success": True}
+    return JSONResponse(status_code=status, content={"error": err or "Update failed"})
 
 
 # ── Community Optimization Templates (Supabase) ─────────────────────────────────
@@ -1635,28 +1787,33 @@ async def post_community_optimizer_template(request: Request):
 
 @app.delete("/api/community/optimizer-templates/{template_id}")
 async def delete_community_optimizer_template(template_id: str, request: Request):
-    """Delete a community optimizer template. Requires Authorization Bearer token; only the owner can delete."""
+    """Delete a community optimizer template. Requires Authorization Bearer token; only the owner can delete (enforced by RLS when using anon+JWT)."""
     auth_header = request.headers.get("Authorization")
-    user_id = _verify_supabase_token(auth_header)
-    if not user_id:
-        return JSONResponse(status_code=401, content={"error": "Sign in required to delete."})
     service = _get_supabase_service_client()
-    if not service:
-        return JSONResponse(status_code=503, content={"error": "Delete not configured. Set SUPABASE_SERVICE_ROLE_KEY."})
-    try:
-        r = service.table("community_optimizer_templates").select("owner_id").eq("id", template_id).limit(1).execute()
-        rows = r.data or []
-        if not rows:
-            return JSONResponse(status_code=404, content={"error": "Template not found"})
-        if rows[0].get("owner_id") is None:
-            return JSONResponse(status_code=403, content={"error": "This template was shared anonymously and cannot be deleted."})
-        if str(rows[0].get("owner_id")) != str(user_id):
-            return JSONResponse(status_code=403, content={"error": "You can only delete your own shared templates."})
-        service.table("community_optimizer_templates").delete().eq("id", template_id).execute()
+    if service:
+        # Service role path: verify JWT and delete server-side
+        user_id = _verify_supabase_token(auth_header)
+        if not user_id:
+            return JSONResponse(status_code=401, content={"error": "Sign in required to delete."})
+        try:
+            r = service.table("community_optimizer_templates").select("owner_id").eq("id", template_id).limit(1).execute()
+            rows = r.data or []
+            if not rows:
+                return JSONResponse(status_code=404, content={"error": "Template not found"})
+            if rows[0].get("owner_id") is None:
+                return JSONResponse(status_code=403, content={"error": "This template was shared anonymously and cannot be deleted."})
+            if str(rows[0].get("owner_id")) != str(user_id):
+                return JSONResponse(status_code=403, content={"error": "You can only delete your own shared templates."})
+            service.table("community_optimizer_templates").delete().eq("id", template_id).execute()
+            return {"success": True}
+        except Exception as e:
+            print(f"[Community] Error deleting optimizer template: {e}")
+            return JSONResponse(status_code=500, content={"error": str(e)})
+    # No service role (e.g. EXE): proxy delete with user's token; Supabase RLS enforces owner-only
+    ok, status, err = _supabase_delete_with_user_token("community_optimizer_templates", template_id, auth_header)
+    if ok:
         return {"success": True}
-    except Exception as e:
-        print(f"[Community] Error deleting optimizer template: {e}")
-        return JSONResponse(status_code=500, content={"error": str(e)})
+    return JSONResponse(status_code=status, content={"error": err or "Delete failed"})
 
 
 # ── Optimizer Templates ──────────────────────────────────────────────────────
@@ -2276,6 +2433,7 @@ _opt_objective = ""
 _opt_custom_formula = None
 _opt_mc_sims = 2000
 _opt_prop_params = None  # PropFirmParams for MC objectives (set from template when run starts)
+_opt_prop_template = None  # "bulenox50k" | "lucidpro50k" | ... so optimizer uses same MC path as Funded Stats page
 _opt_needs_mc = False
 _opt_validation = "none"
 _opt_wfa_splits = 5
@@ -2483,6 +2641,32 @@ OPTIMIZER_PROP_TEMPLATES = {
         "max_payout_tiers": [1500.0, 2000.0, 2500.0, 3000.0, 3000.0],
         "eval_consistency_rule_pct": None,
     },
+    "apexeod50k": {
+        "num_simulations": 10000,
+        "max_qualification_days": 30,
+        "master_account_sim_length_days": 365,
+        "eval_cost": 30.0,
+        "pass_fee": 99.0,
+        "starting_balance": 50000.0,
+        "trailing_drawdown": 2000.0,
+        "profit_target": 3000.0,
+        "payout_threshold": 52600.0,
+        "locked_trailing_stop": 50100.0,
+        "min_payout": 500.0,
+        "max_payout_first_3": 1500.0,
+        "consistency_rule_pct": 0.50,
+        "max_simulation_days": None,
+        "template_id": "apexeod50k",
+        "drawdown_type": "eod",
+        "max_loss_limit": 2000.0,
+        "daily_loss_limit": 1000.0,
+        "initial_trail_balance": 52100.0,
+        "min_profit_days": 5,
+        "min_profit_per_day": 250.0,
+        "days_to_payout": 5,
+        "max_payout_tiers": [1500.0, 1500.0, 2000.0, 2500.0, 2500.0, 3000.0],
+        "close_after_payout_number": 6,
+    },
 }
 
 # MC logging: reasons we've already printed this run (avoid spam)
@@ -2531,6 +2715,38 @@ CUSTOM_FORMULA_DEFAULT_NAMESPACE = {
 }
 # For agent: single source of truth for custom formula variable names (documented in system prompt)
 CUSTOM_FORMULA_VAR_NAMES_STR = ", ".join(sorted(CUSTOM_FORMULA_DEFAULT_NAMESPACE.keys()))
+
+# Short descriptions for UI (custom formula "Available variables" list)
+CUSTOM_FORMULA_VAR_DESCRIPTIONS = {
+    "profit_factor": "Profit factor",
+    "total_pnl": "Net PnL ($)",
+    "win_rate": "Win rate (%)",
+    "max_drawdown": "Max drawdown ($)",
+    "avg_win": "Avg win ($)",
+    "avg_loss": "Avg loss ($, negative)",
+    "total_trades": "Total trade count",
+    "avg_trade": "Avg trade PnL ($)",
+    "max_win_streak": "Max consecutive wins",
+    "max_loss_streak": "Max consecutive losses",
+    "sharpe": "Sharpe ratio",
+    "sortino": "Sortino ratio",
+    "calmar": "Calmar ratio",
+    "mc_pass_rate": "Eval pass rate (%)",
+    "mc_avg_days_to_pass": "Avg days to pass",
+    "mc_pct_getting_payout": "% getting 1st payout",
+    "mc_avg_first_payout": "Avg 1st payout ($)",
+    "mc_avg_days_to_first_payout": "Avg days to 1st payout",
+    "mc_pct_getting_4th_payout": "% getting 4th payout",
+    "mc_avg_days_to_4th_payout": "Avg days to 4th payout",
+    "mc_total_avg_gross": "Avg gross payouts ($)",
+    "mc_total_avg_net": "Avg net to trader ($)",
+    "mc_survival_rate": "Survival rate (%)",
+    "mc_drawdown_lock_rate": "DD lock rate (%)",
+    "mc_blow_rate_inv": "Inverse blow rate (higher better)",
+    "mc_blow_rate": "Eval blow rate (%)",
+    "mc_roi": "First payout ROI",
+    "mc_cost_efficiency": "Cost to first payout",
+}
 
 # Indicator-affecting params (changing these requires recomputation)
 INDICATOR_PARAM_KEYS = frozenset([
@@ -2590,7 +2806,7 @@ def _optimizer_process_pool_init(init_data):
     """Initialize worker process with optimizer state (for ProcessPoolExecutor)."""
     global _opt_bar_arrays, _opt_bars, _opt_base_params
     global _opt_direction, _opt_objective, _opt_custom_formula
-    global _opt_mc_sims, _opt_prop_params, _opt_needs_mc, _opt_validation
+    global _opt_mc_sims, _opt_prop_params, _opt_prop_template, _opt_needs_mc, _opt_validation
     global _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_min_trades
@@ -2606,6 +2822,7 @@ def _optimizer_process_pool_init(init_data):
     _opt_needs_mc = init_data.get("needs_mc", False)
     prop_params_dict = init_data.get("prop_params")
     _opt_prop_params = PropFirmParams(**prop_params_dict) if prop_params_dict else None
+    _opt_prop_template = init_data.get("prop_firm_template")
     _opt_validation = init_data.get("validation", "none")
     _opt_wfa_splits = init_data.get("wfa_splits", 5)
     _opt_wfa_anchored = init_data.get("wfa_anchored", True)
@@ -2724,34 +2941,26 @@ def evaluate_combo(combo_dict):
     else:
         metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
 
-    # MC simulation (if needed) - use fast Numba path when available
+    # MC simulation (if needed). Bulenox: use same path as Funded Stats (attempt/block bootstrap) so results match.
     mc_ran = False
     global _mc_logged_reasons
     if _opt_needs_mc and bt_trades > 0:
-        daily_pnl = _aggregate_trades_json_to_daily_pnl(result.get("trades", []))
-        if not daily_pnl:
-            if "daily_pnl_empty_cpu" not in _mc_logged_reasons:
-                _mc_logged_reasons.add("daily_pnl_empty_cpu")
-                print("[OPTIMIZER MC] CPU: MC skipped — daily_pnl empty (trades missing exit_time or pnl?)")
-        else:
-            from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
-            prop_p = _opt_prop_params if _opt_prop_params is not None else PropFirmParams(num_simulations=_opt_mc_sims)
-            mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, prop_p)
-            if mc_r is None:
-                mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, prop_p)
-            if mc_r is None:
-                if "mc_r_none_cpu" not in _mc_logged_reasons:
-                    _mc_logged_reasons.add("mc_r_none_cpu")
-                    print("[OPTIMIZER MC] CPU: MC failed — run_monte_carlo returned None (Numba unavailable or error)")
-            else:
+        trade_list = result.get("trades", [])
+        prop_p = _opt_prop_params if _opt_prop_params is not None else PropFirmParams(num_simulations=_opt_mc_sims)
+        if _opt_prop_template == "bulenox50k":
+            # Same MC as Funded Stats page: attempt or block bootstrap from trades (preserves correlation)
+            params_dict = asdict(prop_p)
+            params_dict["template_id"] = "bulenox50k"
+            params_bulenox = PropFirmParams(**params_dict)
+            sim_result = _run_prop_sim_from_trades_json(trade_list, trade_list, params_bulenox)
+            if "error" not in sim_result:
                 mc_ran = True
-                q = mc_r.qualification
-                p = mc_r.payouts
-                m = mc_r.master_survival
+                q = sim_result["qualification"]
+                p = sim_result["payouts"]
+                m = sim_result["master_survival"]
                 metrics["mc_pass_rate"]         = float(q.get("pass_rate", 0) or 0)
                 metrics["mc_avg_days_to_pass"]  = float(q.get("avg_days_to_pass", 0) or 0)
                 metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
-                # Debug: one-time log when mc_pass_rate is 0 to inspect raw MC result
                 if _opt_objective == "mc_pass_rate" and (metrics["mc_pass_rate"] == 0 or metrics["mc_pass_rate"] == 0.0):
                     if "mc_pass_rate_debug" not in _mc_logged_reasons:
                         _mc_logged_reasons.add("mc_pass_rate_debug")
@@ -2767,6 +2976,48 @@ def evaluate_combo(combo_dict):
                 metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
                 metrics["mc_roi"]               = p.get("first_payout_roi", 0)
                 metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
+            else:
+                if "prop_sim_error_cpu" not in _mc_logged_reasons:
+                    _mc_logged_reasons.add("prop_sim_error_cpu")
+                    print("[OPTIMIZER MC] Bulenox prop_sim error:", sim_result.get("error", "?"))
+        else:
+            daily_pnl = _aggregate_trades_json_to_daily_pnl(trade_list)
+            if not daily_pnl:
+                if "daily_pnl_empty_cpu" not in _mc_logged_reasons:
+                    _mc_logged_reasons.add("daily_pnl_empty_cpu")
+                    print("[OPTIMIZER MC] CPU: MC skipped — daily_pnl empty (trades missing exit_time or pnl?)")
+            else:
+                from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
+                mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, prop_p)
+                if mc_r is None:
+                    mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, prop_p)
+                if mc_r is None:
+                    if "mc_r_none_cpu" not in _mc_logged_reasons:
+                        _mc_logged_reasons.add("mc_r_none_cpu")
+                        print("[OPTIMIZER MC] CPU: MC failed — run_monte_carlo returned None (Numba unavailable or error)")
+                else:
+                    mc_ran = True
+                    q = mc_r.qualification
+                    p = mc_r.payouts
+                    m = mc_r.master_survival
+                    metrics["mc_pass_rate"]         = float(q.get("pass_rate", 0) or 0)
+                    metrics["mc_avg_days_to_pass"]  = float(q.get("avg_days_to_pass", 0) or 0)
+                    metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
+                    if _opt_objective == "mc_pass_rate" and (metrics["mc_pass_rate"] == 0 or metrics["mc_pass_rate"] == 0.0):
+                        if "mc_pass_rate_debug" not in _mc_logged_reasons:
+                            _mc_logged_reasons.add("mc_pass_rate_debug")
+                            print(f"[OPTIMIZER MC DEBUG] CPU: qualification keys={list(q.keys())!r}, q['pass_rate']={q.get('pass_rate')!r} (type={type(q.get('pass_rate')).__name__})")
+                    metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
+                    metrics["mc_pct_getting_4th_payout"] = p.get("pct_accounts_with_4_payouts", 0)
+                    metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
+                    metrics["mc_avg_days_to_first_payout"] = p.get("avg_days_to_1_payout", 0)
+                    metrics["mc_avg_days_to_4th_payout"] = p.get("avg_days_to_4_payout", 0)
+                    metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
+                    metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
+                    metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
+                    metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
+                    metrics["mc_roi"]               = p.get("first_payout_roi", 0)
+                    metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
     elif _opt_needs_mc and bt_trades == 0:
         if "0_trades_cpu" not in _mc_logged_reasons:
             _mc_logged_reasons.add("0_trades_cpu")
@@ -3133,7 +3384,7 @@ async def api_optimize(request: Request):
     """
     global optimizer_progress, optimizer_cancel_flag
     global _opt_bar_arrays, _opt_bars, _opt_base_params, _opt_direction
-    global _opt_objective, _opt_custom_formula, _opt_mc_sims, _opt_prop_params, _opt_needs_mc
+    global _opt_objective, _opt_custom_formula, _opt_mc_sims, _opt_prop_params, _opt_prop_template, _opt_needs_mc
     global _opt_validation, _opt_wfa_splits, _opt_wfa_anchored
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_min_trades
@@ -3527,10 +3778,13 @@ async def api_optimize(request: Request):
                 _opt_prop_params_dict = dict(OPTIMIZER_PROP_TEMPLATES[prop_firm_template])
                 _opt_prop_params_dict["num_simulations"] = mc_sims
                 _opt_prop_params = PropFirmParams(**_opt_prop_params_dict)
+                _opt_prop_template = prop_firm_template
             else:
                 _opt_prop_params = PropFirmParams(num_simulations=mc_sims)
+                _opt_prop_template = None
         else:
             _opt_prop_params = None
+            _opt_prop_template = None
         _opt_validation = validation
         _opt_wfa_splits = wfa_splits
         _opt_wfa_anchored = wfa_anchored
@@ -3631,6 +3885,7 @@ async def api_optimize(request: Request):
                         "mc_sims": mc_sims,
                         "needs_mc": needs_mc,
                         "prop_params": asdict(_opt_prop_params) if _opt_prop_params is not None else asdict(PropFirmParams(num_simulations=mc_sims)),
+                        "prop_firm_template": prop_firm_template,
                         "validation": validation,
                         "wfa_splits": wfa_splits,
                         "wfa_anchored": wfa_anchored,

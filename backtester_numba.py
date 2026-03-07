@@ -209,7 +209,8 @@ P_ADX_PERIOD = 18
 P_ADX_SMOOTH_PERIOD = 19
 P_RSI_PERIOD = 20
 P_DELAY_AFTER_LOSS_MIN = 21
-N_INT_PARAMS = 22
+P_MAX_TRADES_PER_DAY = 22
+N_INT_PARAMS = 23
 
 # Float params
 F_ATR_MULT_TP1 = 0
@@ -286,6 +287,7 @@ def params_to_arrays(p):
     int_p[P_TRAILING_TP_LEVEL] = p.TrailingSLAtTPLevel
     int_p[P_BE_CUSHION_TICKS] = p.BreakEvenCushionTicks
     int_p[P_MAX_CONSEC_LOSSES] = p.MaxConsecutiveLosses
+    int_p[P_MAX_TRADES_PER_DAY] = getattr(p, 'MaxTradesPerDay', 0)
     int_p[P_SLIPPAGE_TICKS] = p.SlippageTicks
     int_p[P_ADX_PERIOD] = p.ADXPeriod
     int_p[P_ADX_SMOOTH_PERIOD] = p.ADXSmoothPeriod
@@ -400,6 +402,7 @@ def backtest_kernel(
     max_consec_losses = int(int_p[P_MAX_CONSEC_LOSSES])
     slippage_ticks = int(int_p[P_SLIPPAGE_TICKS])
     delay_after_loss_min = int(int_p[P_DELAY_AFTER_LOSS_MIN])
+    max_trades_per_day = int(int_p[P_MAX_TRADES_PER_DAY])
     
     tp_mults = np.empty(5, dtype=np.float64)
     tp_mults[0] = float_p[F_ATR_MULT_TP1]
@@ -464,6 +467,7 @@ def backtest_kernel(
     daily_dd_breached = False
     peak_balance = bulenox_starting if bulenox_mode else 0.0
     bulenox_breached = False
+    bulenox_pnl_offset = 0.0  # fresh 50k next day after breach
     profit_target_reached = False
     prev_macd = 0.0
     macd = 0.0
@@ -472,6 +476,7 @@ def backtest_kernel(
     current_trade_lost = False
     break_even_applied = False
     last_loss_epoch = -1e18   # epoch of last loss (for delay)
+    daily_entry_count = 0
     
     # ORB state
     range_high = -1e18
@@ -741,13 +746,11 @@ def backtest_kernel(
             total_d = realized_d + unrl
             
             if bulenox_mode:
-                total_balance = bulenox_starting + realized_pnl + unrl
-                if total_balance > peak_balance:
-                    peak_balance = total_balance
-                if total_balance <= peak_balance - bulenox_dd and not bulenox_breached:
-                    bulenox_breached = True
-                    target_realized = peak_balance - bulenox_dd - bulenox_starting
-                    target_total_d = target_realized - daily_pnl_start
+                # Also enforce max daily drawdown when Bulenox is on (e.g. if set < 2500)
+                daily_loss = -min(0.0, total_d)
+                if daily_loss >= max_daily_dd and not daily_dd_breached:
+                    daily_dd_breached = True
+                    target_total_d = -max_daily_dd
                     ep = bar_c
                     if total_qty_u > 0 and point_value > 0:
                         if position == 1:
@@ -782,9 +785,51 @@ def backtest_kernel(
                             max_dd = dd
                     position = 0
                     position_qty = 0
-                    # Reset on breach so trailing is multi-day but trading continues from new balance
-                    peak_balance = bulenox_starting + realized_pnl
-                    bulenox_breached = False
+                else:
+                    attempt_pnl = realized_pnl - bulenox_pnl_offset
+                    total_balance = bulenox_starting + attempt_pnl + unrl
+                    if total_balance > peak_balance:
+                        peak_balance = total_balance
+                    if total_balance <= peak_balance - bulenox_dd and not bulenox_breached:
+                        bulenox_breached = True
+                        target_realized = peak_balance - bulenox_dd - bulenox_starting
+                        target_total_d = target_realized + bulenox_pnl_offset - daily_pnl_start
+                        ep = bar_c
+                        if total_qty_u > 0 and point_value > 0:
+                            if position == 1:
+                                breach_price = (target_total_d - realized_d + sum_entry_qty_pv) / (total_qty_u * point_value)
+                            else:
+                                breach_price = (sum_entry_qty_pv + realized_d - target_total_d) / (total_qty_u * point_value)
+                            if bar_l <= breach_price <= bar_h:
+                                ep = breach_price
+                        if position == 1:
+                            ep = ep - slip
+                        else:
+                            ep = ep + slip
+                        for j in range(num_tp):
+                            if tp_filled[j] == 0:
+                                pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
+                                                      position == 1, point_value, commission)
+                                realized_pnl += pnl
+                                tp_filled[j] = 1
+                                if pnl < 0:
+                                    last_loss_epoch = bar_epoch[i]
+                        act_pnl = realized_pnl - trade_entry_realized_pnl
+                        if n_trades < max_trades:
+                            trade_pnls[n_trades] = act_pnl
+                            trade_epochs[n_trades] = bar_epoch[i]
+                            trade_is_long[n_trades] = 1 if position == 1 else 0
+                            n_trades += 1
+                            cum_pnl += act_pnl
+                            if cum_pnl > peak_pnl:
+                                peak_pnl = cum_pnl
+                            dd = peak_pnl - cum_pnl
+                            if dd > max_dd:
+                                max_dd = dd
+                        position = 0
+                        position_qty = 0
+                        # Keep bulenox_breached True for rest of day; session reset next day starts fresh 50k
+                        peak_balance = bulenox_starting + (realized_pnl - bulenox_pnl_offset)
             else:
                 daily_loss = -min(0.0, total_d)
                 if daily_loss >= max_daily_dd and not daily_dd_breached:
@@ -891,9 +936,15 @@ def backtest_kernel(
             if not bulenox_mode:
                 daily_dd_breached = False
             profit_target_reached = False
+            daily_entry_count = 0
             if not bulenox_mode:
                 daily_pnl_high_watermark = 0.0
-        
+            # Bulenox: clear breach and start fresh 50k next day
+            if bulenox_mode:
+                bulenox_breached = False
+                bulenox_pnl_offset = realized_pnl
+                peak_balance = bulenox_starting
+
         # ── If drawdown/profit breached, skip ──
         if bulenox_mode and bulenox_breached:
             if i >= DBG_START and i <= DBG_END:
@@ -1103,16 +1154,14 @@ def backtest_kernel(
         profit_d = max(0.0, total_session)
         
         if bulenox_mode:
-            total_balance_bar = bulenox_starting + realized_pnl + unrl
-            if total_balance_bar > peak_balance:
-                peak_balance = total_balance_bar
-            if total_balance_bar <= peak_balance - bulenox_dd and not bulenox_breached:
-                bulenox_breached = True
+            # Enforce max daily drawdown first when Bulenox is on (e.g. if set < 2500)
+            loss_d = -min(0.0, total_session)
+            if loss_d >= max_daily_dd and not daily_dd_breached:
+                daily_dd_breached = True
                 if i >= DBG_START and i <= DBG_END:
-                    print("  SKIP: bar-level Bulenox DD breached")
+                    print("  SKIP: bar-level DD breached (Bulenox + daily cap), loss_d=", loss_d, "max=", max_daily_dd)
                 if position != 0:
-                    target_realized = peak_balance - bulenox_dd - bulenox_starting
-                    target_total_d = target_realized - daily_pnl_start
+                    target_total_d = -max_daily_dd
                     ep = bar_c
                     if total_qty_u > 0 and point_value > 0:
                         if position == 1:
@@ -1133,9 +1182,40 @@ def backtest_kernel(
                             tp_filled[j] = 1
                             if pnl < 0:
                                 last_loss_epoch = bar_epoch[i]
-                # Reset on breach so trailing is multi-day but trading continues from new balance
-                peak_balance = bulenox_starting + realized_pnl
-                bulenox_breached = False
+                continue
+            attempt_pnl = realized_pnl - bulenox_pnl_offset
+            total_balance_bar = bulenox_starting + attempt_pnl + unrl
+            if total_balance_bar > peak_balance:
+                peak_balance = total_balance_bar
+            if total_balance_bar <= peak_balance - bulenox_dd and not bulenox_breached:
+                bulenox_breached = True
+                if i >= DBG_START and i <= DBG_END:
+                    print("  SKIP: bar-level Bulenox DD breached")
+                if position != 0:
+                    target_realized = peak_balance - bulenox_dd - bulenox_starting
+                    target_total_d = target_realized + bulenox_pnl_offset - daily_pnl_start
+                    ep = bar_c
+                    if total_qty_u > 0 and point_value > 0:
+                        if position == 1:
+                            breach_price = (target_total_d - real_t + sum_entry_qty_pv) / (total_qty_u * point_value)
+                        else:
+                            breach_price = (sum_entry_qty_pv + real_t - target_total_d) / (total_qty_u * point_value)
+                        if bar_l <= breach_price <= bar_h:
+                            ep = breach_price
+                    if position == 1:
+                        ep = ep - slip
+                    else:
+                        ep = ep + slip
+                    for j in range(num_tp):
+                        if tp_filled[j] == 0:
+                            pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
+                                                  position == 1, point_value, commission)
+                            realized_pnl += pnl
+                            tp_filled[j] = 1
+                            if pnl < 0:
+                                last_loss_epoch = bar_epoch[i]
+                # Keep bulenox_breached True for rest of day; session reset next day starts fresh 50k
+                peak_balance = bulenox_starting + (realized_pnl - bulenox_pnl_offset)
                 continue
         else:
             loss_d = -min(0.0, total_session)
@@ -1366,6 +1446,7 @@ def backtest_kernel(
                 adx_ok = (ind_adx_smooth[i] >= adx_minimum) if use_adx_filter else True
                 long_vwap_ok = True if allow_reversal else price_above_vwap
                 short_vwap_ok = True if allow_reversal else price_below_vwap
+                can_enter_by_count = (max_trades_per_day <= 0 or daily_entry_count < max_trades_per_day)
                 
                 rsi_ok = True
                 if use_rsi_filter:
@@ -1376,7 +1457,8 @@ def backtest_kernel(
                 if not require_orb:
                     long_rsi_ok = (not use_rsi_filter) or (not _math.isnan(ind_rsi[i]) and ind_rsi[i] >= long_min_rsi)
                     short_rsi_ok = (not use_rsi_filter) or (not _math.isnan(ind_rsi[i]) and ind_rsi[i] <= short_max_rsi)
-                    if adx_ok and long_vwap_ok and within_vwap_2std and ema_slope_long and bullish_zone and rsi_ok and long_rsi_ok:
+                    if adx_ok and long_vwap_ok and within_vwap_2std and ema_slope_long and bullish_zone and rsi_ok and long_rsi_ok and can_enter_by_count:
+                        daily_entry_count += 1
                         # ENTER LONG
                         signal_price = bar_close[i]
                         if i + 1 < n:
@@ -1392,7 +1474,9 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
@@ -1400,7 +1484,12 @@ def backtest_kernel(
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         # Cap initial stop so one full stop-out does not exceed max daily DD
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (signal_price - stop_price) > max_sl_pts:
@@ -1425,7 +1514,8 @@ def backtest_kernel(
                             is_trailing_active = True
                         continue
                         
-                    elif adx_ok and short_vwap_ok and within_vwap_2std and ema_slope_short and bearish_zone and rsi_ok and short_rsi_ok:
+                    elif adx_ok and short_vwap_ok and within_vwap_2std and ema_slope_short and bearish_zone and rsi_ok and short_rsi_ok and can_enter_by_count:
+                        daily_entry_count += 1
                         # ENTER SHORT
                         signal_price = bar_close[i]
                         if i + 1 < n:
@@ -1441,7 +1531,9 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
@@ -1449,7 +1541,12 @@ def backtest_kernel(
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         # Cap initial stop so one full stop-out does not exceed max daily DD
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (stop_price - signal_price) > max_sl_pts:
@@ -1477,7 +1574,8 @@ def backtest_kernel(
                 elif allow_trade_in_range:
                     long_rsi_ok = (not use_rsi_filter) or (not _math.isnan(ind_rsi[i]) and ind_rsi[i] >= long_min_rsi)
                     short_rsi_ok = (not use_rsi_filter) or (not _math.isnan(ind_rsi[i]) and ind_rsi[i] <= short_max_rsi)
-                    if adx_ok and long_vwap_ok and within_vwap_2std and ema_slope_long and bullish_zone and rsi_ok and long_rsi_ok:
+                    if adx_ok and long_vwap_ok and within_vwap_2std and ema_slope_long and bullish_zone and rsi_ok and long_rsi_ok and can_enter_by_count:
+                        daily_entry_count += 1
                         signal_price = bar_close[i]
                         if i + 1 < n:
                             fill_p = bar_open[i + 1] + slip
@@ -1490,14 +1588,21 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (signal_price - stop_price) > max_sl_pts:
@@ -1519,7 +1624,8 @@ def backtest_kernel(
                         if enable_trailing and trailing_tp_level == 0:
                             is_trailing_active = True
                         continue
-                    elif adx_ok and short_vwap_ok and within_vwap_2std and ema_slope_short and bearish_zone and rsi_ok and short_rsi_ok:
+                    elif adx_ok and short_vwap_ok and within_vwap_2std and ema_slope_short and bearish_zone and rsi_ok and short_rsi_ok and can_enter_by_count:
+                        daily_entry_count += 1
                         signal_price = bar_close[i]
                         if i + 1 < n:
                             fill_p = bar_open[i + 1] - slip
@@ -1532,14 +1638,21 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (stop_price - signal_price) > max_sl_pts:
@@ -1566,7 +1679,8 @@ def backtest_kernel(
                     # ORB required, not allow_trade_in_range
                     long_rsi_ok = (not use_rsi_filter) or (not _math.isnan(ind_rsi[i]) and ind_rsi[i] >= long_min_rsi)
                     short_rsi_ok = (not use_rsi_filter) or (not _math.isnan(ind_rsi[i]) and ind_rsi[i] <= short_max_rsi)
-                    if adx_ok and above and r_above and long_vwap_ok and within_vwap_2std and ema_slope_long and bullish_zone and rsi_ok and long_rsi_ok:
+                    if adx_ok and above and r_above and long_vwap_ok and within_vwap_2std and ema_slope_long and bullish_zone and rsi_ok and long_rsi_ok and can_enter_by_count:
+                        daily_entry_count += 1
                         signal_price = bar_close[i]
                         if i + 1 < n:
                             fill_p = bar_open[i + 1] + slip
@@ -1579,14 +1693,21 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (signal_price - stop_price) > max_sl_pts:
@@ -1608,7 +1729,8 @@ def backtest_kernel(
                         if enable_trailing and trailing_tp_level == 0:
                             is_trailing_active = True
                         continue
-                    elif adx_ok and below and r_below and short_vwap_ok and within_vwap_2std and ema_slope_short and bearish_zone and rsi_ok and short_rsi_ok:
+                    elif adx_ok and below and r_below and short_vwap_ok and within_vwap_2std and ema_slope_short and bearish_zone and rsi_ok and short_rsi_ok and can_enter_by_count:
+                        daily_entry_count += 1
                         signal_price = bar_close[i]
                         if i + 1 < n:
                             fill_p = bar_open[i + 1] - slip
@@ -1621,14 +1743,21 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (stop_price - signal_price) > max_sl_pts:
@@ -1742,10 +1871,11 @@ def backtest_kernel(
                     position = 0
                     position_qty = 0
                     
-                    # Enter opposite direction
+                    # Enter opposite direction (subject to max trades per day)
                     new_is_long = old_pos != 1  # Was long → go short, vice versa
                     signal_price = bar_close[i]
-                    if new_is_long:
+                    if new_is_long and can_enter_by_count:
+                        daily_entry_count += 1
                         if i + 1 < n:
                             fill_p = bar_open[i + 1] + slip
                         else:
@@ -1757,20 +1887,28 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price + tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price - atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price + tp_mults[j] * entry_atr_val, tick_size)
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (signal_price - stop_price) > max_sl_pts:
                                     stop_price = _round_to_tick(signal_price - max_sl_pts, tick_size)
                         position = 1
-                    else:
+                    elif can_enter_by_count:
+                        daily_entry_count += 1
                         if i + 1 < n:
                             fill_p = bar_open[i + 1] - slip
                         else:
@@ -1782,37 +1920,43 @@ def backtest_kernel(
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
                             dollar_tps = np.array([dollar_tp1, dollar_tp2, dollar_tp3, dollar_tp4, dollar_tp5])
                             for j in range(num_tp):
-                                tp_dist = dollar_tps[j] / (point_value * size_each)
+                                # Dollar TPs are net (after commission); gross = net + round-trip commission for this leg
+                                gross_tp = dollar_tps[j] + 2.0 * commission * size_each
+                                tp_dist = gross_tp / (point_value * size_each)
                                 tp_target[j] = _round_to_tick(signal_price - tp_dist, tick_size)
                         else:
                             stop_price = _round_to_tick(signal_price + atr_mult_sl * entry_atr_val, tick_size)
                             for j in range(num_tp):
                                 tp_target[j] = _round_to_tick(signal_price - tp_mults[j] * entry_atr_val, tick_size)
                         if point_value > 0 and contracts > 0:
-                            room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                            if bulenox_mode:
+                                bulenox_room = (peak_balance - bulenox_dd) - (bulenox_starting + (realized_pnl - bulenox_pnl_offset))
+                                daily_room = (realized_pnl - daily_pnl_start) + max_daily_dd
+                                room = min(bulenox_room, daily_room)
+                            else:
+                                room = (realized_pnl - daily_pnl_start) + max_daily_dd
                             if room > 0:
                                 max_sl_pts = room / (point_value * contracts)
                                 if (stop_price - signal_price) > max_sl_pts:
                                     stop_price = _round_to_tick(signal_price + max_sl_pts, tick_size)
                         position = -1
                     
-                    position_qty = size_each * num_tp
-                    current_trade_lost = False
-                    any_reversed = False
-                    trade_entry_realized_pnl = realized_pnl
-                    
-                    for j in range(num_tp):
-                        tp_entry[j] = fill_p
-                        tp_sl[j] = stop_price
-                        tp_qty[j] = size_each
-                        tp_filled[j] = 0
-                        tp_is_initial_sl[j] = 1
-                        tp_hit_as_win[j] = 0
-                    for j in range(num_tp, MAX_TP):
-                        tp_filled[j] = 1
-                    
-                    if enable_trailing and trailing_tp_level == 0:
-                        is_trailing_active = True
+                    if position != 0:
+                        position_qty = size_each * num_tp
+                        current_trade_lost = False
+                        any_reversed = False
+                        trade_entry_realized_pnl = realized_pnl
+                        for j in range(num_tp):
+                            tp_entry[j] = fill_p
+                            tp_sl[j] = stop_price
+                            tp_qty[j] = size_each
+                            tp_filled[j] = 0
+                            tp_is_initial_sl[j] = 1
+                            tp_hit_as_win[j] = 0
+                        for j in range(num_tp, MAX_TP):
+                            tp_filled[j] = 1
+                        if enable_trailing and trailing_tp_level == 0:
+                            is_trailing_active = True
     
     # ═════════════════════════════════════════════
     # END OF LOOP — return results

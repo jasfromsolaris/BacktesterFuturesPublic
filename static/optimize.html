@@ -363,46 +363,19 @@
                     class="w-full bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-emerald-400 focus:border-blue-500 focus:outline-none placeholder-slate-600"
                     placeholder="e.g. mc_pass_rate * 0.5 + profit_factor * 10"></textarea>
                   <div class="mt-1 text-[10px] text-slate-600 leading-relaxed">
-                    <details>
+                    <details id="opt-custom-formula-vars-details">
                       <summary class="cursor-pointer text-slate-500 hover:text-slate-400">Available variables ▸</summary>
-                      <div class="mt-1 pl-2 space-y-1 border-l border-slate-700">
-                        <div class="text-slate-500 font-semibold mt-1">Backtest:</div>
-                        <div><code class="text-blue-400">profit_factor</code> — Profit factor</div>
-                        <div><code class="text-blue-400">total_pnl</code> — Net PnL ($)</div>
-                        <div><code class="text-blue-400">sharpe</code> — Sharpe ratio</div>
-                        <div><code class="text-blue-400">sortino</code> — Sortino ratio</div>
-                        <div><code class="text-blue-400">win_rate</code> — Win rate (%)</div>
-                        <div><code class="text-blue-400">max_drawdown</code> — Max drawdown ($)</div>
-                        <div><code class="text-blue-400">avg_win</code> — Avg win ($)</div>
-                        <div><code class="text-blue-400">avg_loss</code> — Avg loss ($, negative)</div>
-                        <div><code class="text-blue-400">total_trades</code> — Total trade count</div>
-                        <div><code class="text-blue-400">avg_trade</code> — Avg trade PnL ($)</div>
-                        <div class="text-slate-500 font-semibold mt-1">Funded Stats (MC):</div>
-                        <div><code class="text-blue-400">mc_pass_rate</code> — Eval pass rate (%)</div>
-                        <div><code class="text-blue-400">mc_avg_days_to_pass</code> — Avg days to pass</div>
-                        <div><code class="text-blue-400">mc_blow_rate</code> — Eval blow rate (%)</div>
-                        <div><code class="text-blue-400">mc_pct_getting_payout</code> — % getting 1st payout</div>
-                        <div><code class="text-blue-400">mc_pct_getting_4th_payout</code> — % getting 4th payout</div>
-                        <div><code class="text-blue-400">mc_avg_first_payout</code> — Avg 1st payout ($)</div>
-                        <div><code class="text-blue-400">mc_avg_days_to_first_payout</code> — Avg days to 1st payout</div>
-                        <div><code class="text-blue-400">mc_avg_days_to_4th_payout</code> — Avg days to 4th payout</div>
-                        <div><code class="text-blue-400">mc_total_avg_gross</code> — Avg gross payouts ($)</div>
-                        <div><code class="text-blue-400">mc_total_avg_net</code> — Avg net to trader ($)</div>
-                        <div><code class="text-blue-400">mc_survival_rate</code> — 100 - blow rate w/o payout</div>
-                        <div><code class="text-blue-400">mc_drawdown_lock_rate</code> — DD lock rate (%)</div>
+                      <div id="opt-custom-formula-vars-list" class="mt-1 pl-2 space-y-1 border-l border-slate-700">
+                        <div class="text-slate-500">Loading…</div>
+                      </div>
+                      <div class="mt-2 pl-2 space-y-1 border-l border-slate-700">
                         <div class="text-slate-500 font-semibold mt-1">Operators:</div>
                         <div><code class="text-yellow-400">+ - * / ** ( )</code></div>
                         <div class="text-slate-500 font-semibold mt-1">Builtins:</div>
                         <div><code class="text-yellow-400">min(a,b)</code> <code class="text-yellow-400">max(a,b)</code> <code class="text-yellow-400">abs(x)</code></div>
                         <div class="text-slate-500 font-semibold mt-1">Math (use <code>math.</code> prefix):</div>
-                        <div><code class="text-yellow-400">math.exp(x)</code> e^x</div>
-                        <div><code class="text-yellow-400">math.log(x)</code> <code class="text-yellow-400">math.log10(x)</code> <code class="text-yellow-400">math.log2(x)</code></div>
-                        <div><code class="text-yellow-400">math.sqrt(x)</code> <code class="text-yellow-400">math.pow(x,y)</code></div>
-                        <div><code class="text-yellow-400">math.floor(x)</code> <code class="text-yellow-400">math.ceil(x)</code></div>
-                        <div><code class="text-yellow-400">math.sin(x)</code> <code class="text-yellow-400">math.cos(x)</code> <code class="text-yellow-400">math.tan(x)</code></div>
-                        <div><code class="text-yellow-400">math.asin(x)</code> <code class="text-yellow-400">math.acos(x)</code> <code class="text-yellow-400">math.atan(x)</code></div>
-                        <div><code class="text-yellow-400">math.tanh(x)</code> sigmoid-like squash</div>
-                        <div><code class="text-yellow-400">math.degrees(x)</code> <code class="text-yellow-400">math.radians(x)</code></div>
+                        <div><code class="text-yellow-400">math.exp(x)</code> <code class="text-yellow-400">math.log(x)</code> <code class="text-yellow-400">math.sqrt(x)</code> <code class="text-yellow-400">math.pow(x,y)</code></div>
+                        <div><code class="text-yellow-400">math.floor(x)</code> <code class="text-yellow-400">math.ceil(x)</code> <code class="text-yellow-400">math.tanh(x)</code></div>
                         <div><code class="text-yellow-400">math.isnan(x)</code> <code class="text-yellow-400">math.isinf(x)</code></div>
                       </div>
                     </details>
@@ -443,6 +416,7 @@
                     <option value="tradeifyselect50kflex">Tradeify Select 50K Flex</option>
                     <option value="tradeifyselect50kdaily">Tradeify Select 50K Daily</option>
                     <option value="tradeifygrowth50k">Tradeify Growth 50K</option>
+                    <option value="apexeod50k">APEX EOD 50K</option>
                     <option value="custom">Custom (defaults)</option>
                   </select>
                   <p class="text-[10px] text-slate-600 mt-0.5">Rules used for MC (Bulenox: intraday trailing; LucidPro: EOD MLL + DLL).</p>
@@ -583,6 +557,7 @@
                         <th class="text-left py-1.5 px-2 border-b border-slate-700">Score</th>
                         <th class="text-left py-1.5 px-2 border-b border-slate-700">PnL</th>
                         <th class="text-left py-1.5 px-2 border-b border-slate-700">Trades</th>
+                        <th class="text-left py-1.5 px-2 border-b border-slate-700">Days to Pass</th>
                         <th class="text-left py-1.5 px-2 border-b border-slate-700">Parameters</th>
                       </tr>
                     </thead>
@@ -928,6 +903,7 @@
       { name: 'BulenoxMode', label: 'Bulenox mode', group: 'Risk', type: 'bool', default: false, min: 0, max: 1, step: 1 },
       { name: 'StopAfterProfitReached', label: 'Profit Target ($)',     group: 'Risk',             type: 'float', default: 0,    min: 0,    max: 3000, step: 50 },
       { name: 'MaxConsecutiveLosses',  label: 'Max Consec Losses',      group: 'Risk',             type: 'int',   default: 3,    min: 1,    max: 10,   step: 1 },
+      { name: 'MaxTradesPerDay',       label: 'Max Trades/Day (0=no limit)', group: 'Risk',        type: 'int',   default: 0,    min: 0,    max: 50,   step: 1 },
       { name: 'DelayAfterLossMinutes', label: 'Delay After Loss (min)', group: 'Risk',             type: 'int',   default: 0,    min: 0,    max: 60,   step: 5 },
       // ADX
       { name: 'ADXPeriod',             label: 'ADX Period',             group: 'ADX',              type: 'int',   default: 14,   min: 5,    max: 50,   step: 1 },
@@ -1270,6 +1246,7 @@
         { key: 'max_drawdown',          label: 'Max DD',       fmt: v => '$' + Math.round(v).toLocaleString() },
         { key: 'calmar',                label: 'Calmar',       fmt: v => v.toFixed(2) },
         { key: 'mc_pass_rate',          label: 'Pass%',        fmt: v => v.toFixed(1) + '%' },
+        { key: 'mc_avg_days_to_pass',   label: 'Days to Pass',  fmt: v => v.toFixed(1) },
         { key: 'mc_pct_getting_payout', label: 'Payout%',      fmt: v => v.toFixed(1) + '%' },
         { key: 'mc_pct_getting_4th_payout', label: '4th Payout%', fmt: v => v.toFixed(1) + '%' },
         { key: 'mc_avg_first_payout',   label: '1st Payout',   fmt: v => '$' + Math.round(v).toLocaleString() },
@@ -1457,11 +1434,14 @@
         
         const pnlVal = result.pnl ?? result.metrics?.total_pnl ?? 0;
         const pnlStr = typeof pnlVal === 'number' ? pnlVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-';
+        const daysToPass = result.metrics?.mc_avg_days_to_pass;
+        const daysToPassStr = daysToPass != null && daysToPass !== '' ? (typeof daysToPass === 'number' ? daysToPass.toFixed(1) : String(daysToPass)) : '—';
         row.innerHTML = `
           <td class="py-1.5 px-2 border-b border-slate-800/50 font-semibold ${idx === 0 ? 'text-emerald-400' : 'text-slate-300'}">#${idx + 1}</td>
           <td class="py-1.5 px-2 border-b border-slate-800/50 ${idx === 0 ? 'text-emerald-400 font-semibold' : 'text-slate-300'}">${result.score?.toFixed(4) || '—'}</td>
           <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">$${pnlStr}</td>
-          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">${result.metrics?.trades || result.trades || 0}</td>
+          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">${result.metrics?.trades ?? result.trades ?? 0}</td>
+          <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-400">${daysToPassStr}</td>
           <td class="py-1.5 px-2 border-b border-slate-800/50 text-slate-500 text-[10px] max-w-xs truncate" title="${paramsText}">${paramsText}</td>
         `;
         tbody.appendChild(row);
@@ -1605,7 +1585,7 @@
         'EMA & ATR': ['FastEMAPeriod', 'SlowEMAPeriod', 'ATRPeriod', 'ATRSmoothPeriod', 'RangeEMAPeriod', 'EMASlopeThreshold'],
         'TP/SL': ['TPSLMode', 'ATRMultiplierTP1', 'ATRMultiplierTP2', 'ATRMultiplierTP3', 'ATRMultiplierTP4', 'ATRMultiplierTP5', 'ATRMultiplierSL', 'DollarTP1', 'DollarTP2', 'DollarTP3', 'DollarTP4', 'DollarTP5', 'DollarSL', 'NumTPLevels', 'BreakEvenCushionTicks'],
         'Trading Hours': ['StartHour', 'StartMinute', 'EndHour', 'EndMinute', 'LastEntryHour', 'LastEntryMinute', 'RangeMinutes'],
-        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'BulenoxMode', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'DelayAfterLossMinutes'],
+        'Risk Management': ['Contracts', 'MaxDailyDrawdown', 'BulenoxMode', 'StopAfterProfitReached', 'MaxConsecutiveLosses', 'MaxTradesPerDay', 'DelayAfterLossMinutes'],
         'Trailing SL': ['EnableTrailingSL', 'TrailingSLAtTPLevel', 'TrailingSLATRMultiplier'],
         'Filters': ['UseADXFilter', 'ADXPeriod', 'ADXSmoothPeriod', 'ADXMinimum', 'UseRSIFilter', 'RSIPeriod', 'LongMinimumRSI', 'ShortMaximumRSI', 'UseVWAPStdDevFilter', 'EnableVWAPEarlyExit'],
         'Options': ['EnableBreakEvenSL', 'AllowReversalTrades', 'RequireORB', 'AllowTradingInRangeAfterBreak', 'ReverseOnOppositeSignal', 'EnableConsecutiveLossStop'],
@@ -2506,6 +2486,36 @@
           customFormula.classList.toggle('hidden', obj !== 'custom');
         }
       });
+
+      // Load all custom formula variables from API (single source of truth)
+      (async function loadCustomFormulaVars() {
+        const listEl = document.getElementById('opt-custom-formula-vars-list');
+        if (!listEl) return;
+        const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        try {
+          const res = await fetch('/api/custom-formula-vars');
+          const data = await res.json();
+          const variables = data.variables || [];
+          const backtest = variables.filter(v => !v.name.startsWith('mc_'));
+          const mc = variables.filter(v => v.name.startsWith('mc_'));
+          let html = '';
+          if (backtest.length) {
+            html += '<div class="text-slate-500 font-semibold mt-1">Backtest:</div>';
+            backtest.forEach(v => {
+              html += `<div><code class="text-blue-400">${esc(v.name)}</code> — ${esc(v.description)}</div>`;
+            });
+          }
+          if (mc.length) {
+            html += '<div class="text-slate-500 font-semibold mt-1">Funded Stats (MC):</div>';
+            mc.forEach(v => {
+              html += `<div><code class="text-blue-400">${esc(v.name)}</code> — ${esc(v.description)}</div>`;
+            });
+          }
+          listEl.innerHTML = html || '<div class="text-slate-500">No variables</div>';
+        } catch (e) {
+          listEl.innerHTML = '<div class="text-amber-500">Could not load variable list</div>';
+        }
+      })();
       
       document.getElementById('opt-template-save-btn')?.addEventListener('click', saveOptimizerTemplate);
       document.getElementById('opt-template-load-btn')?.addEventListener('click', loadOptimizerTemplate);

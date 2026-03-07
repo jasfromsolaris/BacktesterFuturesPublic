@@ -99,6 +99,9 @@ namespace NinjaTrader.NinjaScript.Strategies
         [NinjaScriptProperty]
         [Display(Name = "Dollar SL ($)", Description = "Stop loss $ for entire position (used when TP/SL Mode = Dollar Amount).", GroupName = "TP / SL", Order = 15)]
         [Range(0, 10000)] public double DollarSL { get; set; } = 100;
+        [NinjaScriptProperty]
+        [Display(Name = "Commission per contract (per side $)", Description = "Used so dollar TPs are net targets: TP price is set so profit after commission equals the dollar amount. Set to your broker's per-side commission (e.g. 0.65).", GroupName = "TP / SL", Order = 16)]
+        [Range(0, 10)] public double CommissionPerContract { get; set; } = 0.65;
 
         [NinjaScriptProperty] public int    BreakEvenCushionTicks { get; set; } = 15;
         [NinjaScriptProperty]
@@ -132,15 +135,16 @@ namespace NinjaTrader.NinjaScript.Strategies
         public NTChartTimezone UserTimeZone { get; set; } = NTChartTimezone.EST;
 
         [NinjaScriptProperty]
-        [Display(Name = "Max daily loss limit", Description = "Maximum allowed daily loss in currency. With trailing mode, this is the max drawdown from intraday high.", GroupName = "Risk", Order = 0)]
+        [Display(Name = "Max daily loss limit", Description = "Maximum allowed daily loss in currency (from session start).", GroupName = "Risk", Order = 0)]
         [Range(100, 10000)]
         public double MaxDailyDrawdown { get; set; } = 500;
 
-        [NinjaScriptProperty]
-        [Display(Name = "Trailing daily loss limit", Description = "When true, limit trails from intraday high (e.g. up $1500 then down $1000 = stop at $500). When false, limit is static from session start.", GroupName = "Risk", Order = 1)]
-        public bool TrailingDailyLossLimit { get; set; } = false;
-
         [NinjaScriptProperty] [Range(0,10000)]   public double StopAfterProfitReached  { get; set; } = 0; // Stop trading after reaching this profit level
+
+        [NinjaScriptProperty]
+        [Display(Name = "Max trades per day", Description = "Maximum number of trades (entry signals) per session. 0 = no limit, 1 = one trade per day, 2 = two, etc. Counts each new position entry, not consecutive losses.", GroupName = "Risk", Order = 2)]
+        [Range(0, 50)]
+        public int MaxTradesPerDay { get; set; } = 0;
 
         [NinjaScriptProperty]
         [Range(0.001, 10.0)]
@@ -311,7 +315,6 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         // Drawdown trackers
         private double         _dailyPnlStart;
-        private double         _dailyPnlHighWatermark; // For trailing DLL: intraday high of (realized + unrealized) PnL
         private DateTimeOffset _dailyDrawdownTime;
         private bool           _dailyDrawdownBreached;
 
@@ -326,6 +329,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         // History
         private List<DailyStat> _dailyStats;
         private int             _dailyTradesStartCount;
+        private int             _dailyEntryCount; // number of entry signals taken this session (for MaxTradesPerDay)
 
         // Embedded VWAP calculation (no separate indicator needed)
         private double _vwapCumulativePriceVolume;
@@ -1065,19 +1069,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                 double unrealizedPnL = Position.GetUnrealizedProfitLoss(PerformanceUnit.Currency, Close[0]);
                 double totalPnL = realizedPnL + unrealizedPnL;
                 
-                // Daily drawdown check (realized + unrealized)
-                double dailyLoss;
-                if (TrailingDailyLossLimit)
-                {
-                    _dailyPnlHighWatermark = Math.Max(_dailyPnlHighWatermark, totalPnL);
-                    dailyLoss = _dailyPnlHighWatermark - totalPnL; // drawdown from intraday high
-                }
-                else
-                    dailyLoss = -Math.Min(0, totalPnL);
+                // Daily drawdown check (realized + unrealized) — static from session start
+                double dailyLoss = -Math.Min(0, totalPnL);
                 if (dailyLoss >= MaxDailyDrawdown && !_dailyDrawdownBreached)
                 {
                     _dailyDrawdownBreached = true;
-                    DebugPrint($"[REALTIME DRAWDOWN] Daily loss limit breached mid-trade! " + (TrailingDailyLossLimit ? $"Drawdown from high: ${dailyLoss:F2}" : $"Loss: -${dailyLoss:F2}") + $" >= Max: ${MaxDailyDrawdown:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
+                    DebugPrint($"[REALTIME DRAWDOWN] Daily loss limit breached mid-trade! Loss: ${dailyLoss:F2} >= Max: ${MaxDailyDrawdown:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
                     ExitPosition("MaxDailyLoss_Realtime");
                     return;
                 }
@@ -1292,8 +1289,8 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 // reset all
                 _dailyPnlStart            = cum;
-                _dailyPnlHighWatermark    = cum; // trailing DLL will trail from this intraday high
                 _dailyTradesStartCount    = totalTrades;
+                _dailyEntryCount          = 0;
                 _dailyDrawdownTime        = Time[0];
                 _dailyDrawdownBreached    = false;
 
@@ -1413,14 +1410,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             double realT = SystemPerformance.AllTrades.TradesPerformance.Currency.CumProfit - _dailyPnlStart;
             double unrl  = Position.GetUnrealizedProfitLoss(PerformanceUnit.Currency, Close[0]);
             double totalPnLBar = realT + unrl;
-            double lossD;
-            if (TrailingDailyLossLimit)
-            {
-                _dailyPnlHighWatermark = Math.Max(_dailyPnlHighWatermark, totalPnLBar);
-                lossD = _dailyPnlHighWatermark - totalPnLBar; // drawdown from intraday high
-            }
-            else
-                lossD = -Math.Min(0, totalPnLBar);
+            double lossD = -Math.Min(0, totalPnLBar); // static from session start
             double profitD = Math.Max(0, totalPnLBar); // Calculate current profit
 
             if (lossD >= MaxDailyDrawdown) { ExitOnDrawdown("MaxLossHit", lossD); return; }
@@ -1550,11 +1540,17 @@ namespace NinjaTrader.NinjaScript.Strategies
 
         private void EnterEntry(bool isLong)
         {
+            if (MaxTradesPerDay > 0 && _dailyEntryCount >= MaxTradesPerDay)
+            {
+                DebugPrint($"[ENTRY SKIP] Max trades per day reached ({_dailyEntryCount}/{MaxTradesPerDay}). No new entries this session.");
+                return;
+            }
             // With 1-min bars, we run when the feed delivers the bar close. If that's 27s into the next minute, entry time will show 6:47:27 (feed delay).
             DebugPrint($"[ENTRY SUBMIT] Bar Time[0]={Time[0]:yyyy-MM-dd HH:mm:ss}, wall clock={DateTime.Now:yyyy-MM-dd HH:mm:ss}, isLong={isLong}");
             DebugPrint($"Checkpoint 9: EnterEntry called, isLong={isLong}");
             if (_orderTags == null) { DebugPrint("Checkpoint 10: _orderTags is null"); return; }
             if (_entryPrices == null) { DebugPrint("Checkpoint 11: _entryPrices is null"); return; }
+            _dailyEntryCount++;
             _orderTags.Clear();
             _orderTag  = (isLong ? "L_" : "S_") + _rangeTag + "_" + CurrentBar;
             _entryPrice= isLong ? GetCurrentAsk() : GetCurrentBid();
@@ -1587,8 +1583,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                 tpPricesArr = new double[5];
                 for (int k = 0; k < 5; k++)
                 {
+                    // Dollar TPs are net (after commission); gross target = net + round-trip commission for this leg
+                    double grossTp = (pointValue > 0 && sizeEach > 0)
+                        ? dollarTps[k] + 2.0 * CommissionPerContract * sizeEach
+                        : 0;
                     double tpDistance = (pointValue > 0 && sizeEach > 0)
-                        ? dollarTps[k] / (pointValue * sizeEach)
+                        ? grossTp / (pointValue * sizeEach)
                         : 0;
                     tpPricesArr[k] = _entryPrice + (isLong ? 1 : -1) * tpDistance;
                     tpPricesArr[k] = TickSize > 0 ? Math.Round(tpPricesArr[k] / TickSize) * TickSize : tpPricesArr[k];

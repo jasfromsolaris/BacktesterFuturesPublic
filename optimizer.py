@@ -23,8 +23,15 @@ from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_compl
 # Top-K Results (memory cap: keep only top 20 at any time)
 # ════════════════════════════════════════════════════════════
 
+def _params_key(r: Dict) -> tuple:
+    """Hashable key for deduplication by parameter combo."""
+    params = r.get("params") or {}
+    return tuple(sorted((k, v) for k, v in params.items()))
+
+
 class TopKResults:
-    """Keeps at most k results sorted by score. Never stores more than k in memory."""
+    """Keeps at most k results sorted by score. Deduplicates by params so convergence
+    re-evaluations of the same point don't fill the list with identical rows."""
     def __init__(self, k=20, maximize=True):
         self.k = k
         self.maximize = maximize
@@ -32,6 +39,15 @@ class TopKResults:
 
     def add(self, r: Dict) -> None:
         score = r.get('score', 0)
+        key = _params_key(r)
+        # If we already have this param combo, update only if score is better
+        for i, existing in enumerate(self.results):
+            if _params_key(existing) == key:
+                existing_score = existing.get('score', 0)
+                if (self.maximize and score > existing_score) or (not self.maximize and score < existing_score):
+                    self.results[i] = r
+                    self.results.sort(key=lambda x: x.get('score', 0), reverse=self.maximize)
+                return
         if len(self.results) < self.k:
             self.results.append(r)
             self.results.sort(key=lambda x: x.get('score', 0), reverse=self.maximize)

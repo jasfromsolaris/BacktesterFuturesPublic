@@ -79,10 +79,10 @@
               <label class="block text-xs text-slate-500 mb-1">Description (optional)</label>
               <input type="text" id="share-description" placeholder="e.g. Best for NQ range" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
             </div>
-            <div class="flex-1 min-w-[200px]">
+            <div class="flex-1 min-w-[200px] relative">
               <label class="block text-xs text-slate-500 mb-1">Tags (comma-separated; add existing or create new)</label>
-              <input type="text" id="share-tags" list="share-tags-datalist" placeholder="e.g. scalping, NQ, trend" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
-              <datalist id="share-tags-datalist"></datalist>
+              <input type="text" id="share-tags" placeholder="e.g. scalping, NQ, trend" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500" autocomplete="off">
+              <div id="share-tags-dropdown" class="hidden absolute left-0 right-0 top-full mt-0.5 z-50 max-h-48 overflow-y-auto bg-slate-800 border border-slate-600 rounded-lg shadow-xl py-1"></div>
             </div>
             <button id="share-btn" class="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium rounded transition-colors shrink-0">
               Share to Community
@@ -105,10 +105,10 @@
               <label class="block text-xs text-slate-500 mb-1">Description (optional)</label>
               <input type="text" id="share-opt-description" placeholder="e.g. TPE + CPCV pass rate" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
             </div>
-            <div class="flex-1 min-w-[200px]">
+            <div class="flex-1 min-w-[200px] relative">
               <label class="block text-xs text-slate-500 mb-1">Tags (comma-separated)</label>
-              <input type="text" id="share-opt-tags" list="share-opt-tags-datalist" placeholder="e.g. TPE, CPCV" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500">
-              <datalist id="share-opt-tags-datalist"></datalist>
+              <input type="text" id="share-opt-tags" placeholder="e.g. TPE, CPCV" class="w-full bg-slate-800 border border-slate-700 px-3 py-2 text-sm text-slate-200 rounded focus:border-purple-500 focus:outline-none placeholder-slate-500" autocomplete="off">
+              <div id="share-opt-tags-dropdown" class="hidden absolute left-0 right-0 top-full mt-0.5 z-50 max-h-48 overflow-y-auto bg-slate-800 border border-slate-600 rounded-lg shadow-xl py-1"></div>
             </div>
             <button id="share-opt-btn" class="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-sm font-medium rounded transition-colors shrink-0">
               Share Template
@@ -131,6 +131,9 @@
 
           <div id="community-status" class="mb-4"></div>
           <div id="community-presets" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
+          <div id="community-preset-contextmenu" class="hidden fixed z-50 min-w-[140px] py-1 bg-slate-800 border border-slate-600 rounded-lg shadow-xl">
+            <button type="button" class="community-preset-rename-btn w-full text-left px-4 py-2 text-sm text-slate-200 hover:bg-slate-700 transition-colors">Rename</button>
+          </div>
         </div>
 
         <!-- Shared optimization templates -->
@@ -406,8 +409,9 @@
         const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
         const desc = (p.description || '').slice(0, 100);
         const showDelete = canDelete(p);
+        const canRename = showDelete;
         return `
-          <div class="bg-slate-800 border border-slate-700 rounded-lg p-4 hover:border-slate-600 transition-colors">
+          <div class="community-preset-card bg-slate-800 border border-slate-700 rounded-lg p-4 hover:border-slate-600 transition-colors" data-preset-id="${escapeHtml(p.id)}" ${canRename ? ' data-can-rename="1"' : ''}>
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
                 <h3 class="font-medium text-slate-100 truncate">${escapeHtml(p.name)}</h3>
@@ -443,6 +447,47 @@
         return;
       }
       await loadAndRenderCommunity();
+    }
+
+    async function renamePreset(id, currentName) {
+      const name = (prompt('Rename preset:', currentName) || '').trim();
+      if (!name) return;
+      const auth = await getAuthHeaders();
+      const res = await fetch(`/api/community/presets/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...auth },
+        body: JSON.stringify({ name }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        await showAlert(err.error || res.statusText || 'Rename failed', 'Rename Error');
+        return;
+      }
+      await loadAndRenderCommunity();
+    }
+
+    function setupPresetContextMenu() {
+      const menu = document.getElementById('community-preset-contextmenu');
+      const renameBtn = menu?.querySelector('.community-preset-rename-btn');
+      if (!menu || !renameBtn) return;
+      document.addEventListener('contextmenu', (e) => {
+        const card = e.target.closest('.community-preset-card');
+        if (!card || !card.dataset.canRename) return;
+        e.preventDefault();
+        menu.dataset.presetId = card.dataset.presetId;
+        menu.dataset.presetName = (card.querySelector('h3')?.textContent || '').trim();
+        menu.style.left = e.clientX + 'px';
+        menu.style.top = e.clientY + 'px';
+        menu.classList.remove('hidden');
+      });
+      document.addEventListener('click', () => menu.classList.add('hidden'));
+      renameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = menu.dataset.presetId;
+        const name = menu.dataset.presetName || '';
+        menu.classList.add('hidden');
+        if (id) renamePreset(id, name);
+      });
     }
 
     let selectedOptFilterTag = '';
@@ -714,16 +759,57 @@
       loadAndRenderCommunity();
     }
 
-    function populateShareTagsDatalist(tags) {
-      const dl = document.getElementById('share-tags-datalist');
-      if (!dl) return;
-      dl.innerHTML = (tags || []).map(t => `<option value="${escapeHtml(t)}">`).join('');
+    function getCurrentTagFragment(input) {
+      if (!input) return '';
+      const v = input.value;
+      const lastComma = v.lastIndexOf(',');
+      return (lastComma === -1 ? v : v.slice(lastComma + 1)).trim();
     }
 
-    function populateShareOptTagsDatalist(tags) {
-      const dl = document.getElementById('share-opt-tags-datalist');
-      if (!dl) return;
-      dl.innerHTML = (tags || []).map(t => `<option value="${escapeHtml(t)}">`).join('');
+    function getTagsBeforeCursor(input) {
+      if (!input) return '';
+      const v = input.value;
+      const lastComma = v.lastIndexOf(',');
+      return lastComma === -1 ? '' : v.slice(0, lastComma).trim();
+    }
+
+    function showTagsDropdown(inputEl, dropdownEl, tagList) {
+      const fragment = getCurrentTagFragment(inputEl).toLowerCase();
+      const alreadyAdded = (inputEl.value || '').split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+      const matches = (tagList || []).filter(t => {
+        const lower = t.toLowerCase();
+        const matchesFragment = !fragment || lower.includes(fragment);
+        return matchesFragment && !alreadyAdded.includes(lower);
+      });
+      if (matches.length === 0) {
+        dropdownEl.classList.add('hidden');
+        dropdownEl.innerHTML = '';
+        return;
+      }
+      dropdownEl.innerHTML = matches.slice(0, 20).map(tag => `<button type="button" class="tags-dropdown-item w-full text-left px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 transition-colors" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join('');
+      dropdownEl.classList.remove('hidden');
+      dropdownEl.querySelectorAll('.tags-dropdown-item').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const before = getTagsBeforeCursor(inputEl);
+          const newVal = before ? before + ', ' + btn.dataset.tag : btn.dataset.tag;
+          inputEl.value = newVal + ', ';
+          inputEl.focus();
+          dropdownEl.classList.add('hidden');
+          dropdownEl.innerHTML = '';
+        });
+      });
+    }
+
+    function setupTagsDropdown(inputId, dropdownId, getTagList) {
+      const input = document.getElementById(inputId);
+      const dropdown = document.getElementById(dropdownId);
+      if (!input || !dropdown) return;
+      input.addEventListener('input', () => showTagsDropdown(input, dropdown, getTagList()));
+      input.addEventListener('focus', () => showTagsDropdown(input, dropdown, getTagList()));
+      input.addEventListener('blur', () => setTimeout(() => dropdown.classList.add('hidden'), 150));
+      document.addEventListener('click', (e) => {
+        if (!dropdown.contains(e.target) && e.target !== input) dropdown.classList.add('hidden');
+      });
     }
 
     async function loadAndRenderCommunityOpt() {
@@ -748,8 +834,8 @@
           getCommunityOptimizerTemplateTags(),
         ]);
         const allTags = tagsData.tags || [];
+        communityOptTagsList = allTags;
         renderOptFilterBar(allTags);
-        populateShareOptTagsDatalist(allTags);
         renderCommunityOptTemplates(data.templates || [], true, userId);
       } catch (e) {
         if (statusEl) {
@@ -781,10 +867,10 @@
             const p = presets.find(x => x.id === justShared.id);
             if (p) p.owner_id = justShared.owner_id;
           }
-          const allTags = tagsData.tags || [];
-          renderFilterBar(allTags);
-          populateShareTagsDatalist(allTags);
-          renderCommunityPresets(presets, true, userId);
+        const allTags = tagsData.tags || [];
+        communityTagsList = allTags;
+        renderFilterBar(allTags);
+        renderCommunityPresets(presets, true, userId);
           await loadAndRenderCommunityOpt();
         } catch (e) {
           renderCommunityStatus(false);
@@ -833,6 +919,9 @@
       document.getElementById('save-backtest-btn')?.addEventListener('click', () => {
         window.location.href = '/';
       });
+      setupPresetContextMenu();
+      setupTagsDropdown('share-tags', 'share-tags-dropdown', () => communityTagsList);
+      setupTagsDropdown('share-opt-tags', 'share-opt-tags-dropdown', () => communityOptTagsList);
     }
 
     if (document.readyState === 'loading') {

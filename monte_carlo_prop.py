@@ -189,14 +189,20 @@ def _is_tradeify_growth(params: PropFirmParams) -> bool:
     return (params.template_id or "").lower() == "tradeifygrowth50k"
 
 
+def _is_apex_eod_50k(params: PropFirmParams) -> bool:
+    return (params.template_id or "").lower() == "apexeod50k"
+
+
 def simulate_qualification(
     daily_pnl: Dict[str, float],
     params: PropFirmParams,
     random_seed: Optional[int] = None
 ) -> QualificationResult:
-    """Dispatch to Bulenox, LucidPro, LucidBlack, LucidFlex, or Tradeify qualification."""
+    """Dispatch to Bulenox, LucidPro, LucidBlack, LucidFlex, Tradeify, or APEX EOD qualification."""
     if _is_lucidpro(params):
         return simulate_qualification_lucidpro(daily_pnl, params, random_seed)
+    if _is_apex_eod_50k(params):
+        return simulate_qualification_apex_eod_50k(daily_pnl, params, random_seed)
     if _is_lucidblack(params):
         return simulate_qualification_lucidblack(daily_pnl, params, random_seed)
     if _is_lucidflex(params):
@@ -386,8 +392,8 @@ def run_monte_carlo_bulenox_attempt_bootstrap(
     funded_attempts: Optional[List[List[float]]] = None,
 ) -> SimulationResults:
     """
-    Bulenox attempt-based MC: sample whole attempts (reset→breach chunks) with replacement.
-    Preserves within-attempt correlation and attempt-length distribution.
+    Bulenox attempt-based MC: sample one attempt per qualification sim (no concatenation).
+    Each attempt = one eval (fresh 50k); concatenating would mix evals into one balance.
     attempts: list of attempts; each attempt = ordered list of daily PnL values.
     """
     if not attempts:
@@ -396,11 +402,8 @@ def run_monte_carlo_bulenox_attempt_bootstrap(
     qual_results = []
     for seed in range(params.num_simulations):
         random.seed(seed)
-        path: List[float] = []
-        while len(path) < max_qual_days:
-            attempt = random.choice(attempts)
-            path.extend(attempt)
-        path = path[:max_qual_days]
+        attempt = random.choice(attempts)
+        path = attempt[:max_qual_days]
         r = _simulate_qualification_bulenox_one_path(path, params)
         qual_results.append(r)
     # Master phase: sample from funded_attempts or attempts
@@ -448,8 +451,7 @@ def _simulate_master_account_bulenox_one_path(
         if trailing_locked:
             trailing_stop = params.locked_trailing_stop
         else:
-            day_high = max(balance_start, balance)
-            trailing_stop = day_high - params.trailing_drawdown
+            trailing_stop = peak_balance - params.trailing_drawdown
         if balance <= trailing_stop:
             if len(result.payouts) == 0:
                 result.blown_without_payout = True
@@ -525,6 +527,63 @@ def simulate_qualification_lucidpro(
             result.peak_drawdown = peak_eod_balance - balance
             return result
         # EOD MLL: floor = peak_eod_balance - mll; peak = max(peak, balance) at EOD
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        floor = peak_eod_balance - mll
+        if balance < floor:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        if balance >= target_balance:
+            result.passed = True
+            result.days_to_pass = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
+        drawdown = peak_eod_balance - balance
+        if drawdown > result.worst_drawdown_survived:
+            result.worst_drawdown_survived = drawdown
+    result.timed_out = True
+    result.final_balance = balance
+    result.peak_drawdown = peak_eod_balance - balance
+    return result
+
+
+def simulate_qualification_apex_eod_50k(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> QualificationResult:
+    """
+    APEX EOD 50k (Tradovate) eval: EOD drawdown $2k, DLL $1k, profit target $3k.
+    Min days to pass = 1. EOD trails indefinitely (no fixed stop at target).
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = QualificationResult()
+    balance = params.starting_balance
+    peak_eod_balance = balance
+    mll = params.max_loss_limit or 2000.0
+    dll = params.daily_loss_limit or 1000.0
+    target_balance = params.starting_balance + params.profit_target
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        result.timed_out = True
+        return result
+    result.balance_history.append(balance)
+    for day in range(1, params.max_qualification_days + 1):
+        balance_start = balance
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl < -dll:
+            result.blown = True
+            result.days_to_blow = day
+            result.final_balance = balance
+            result.peak_drawdown = peak_eod_balance - balance
+            return result
         if balance > peak_eod_balance:
             peak_eod_balance = balance
         floor = peak_eod_balance - mll
@@ -794,9 +853,11 @@ def simulate_master_account(
     params: PropFirmParams,
     random_seed: Optional[int] = None
 ) -> MasterAccountResult:
-    """Dispatch to Bulenox, LucidPro, LucidBlack, LucidFlex, or Tradeify master account simulation."""
+    """Dispatch to Bulenox, LucidPro, APEX EOD, LucidBlack, LucidFlex, or Tradeify master account simulation."""
     if _is_lucidpro(params):
         return simulate_master_account_lucidpro(daily_pnl, params, random_seed)
+    if _is_apex_eod_50k(params):
+        return simulate_master_account_apex_eod_50k(daily_pnl, params, random_seed)
     if _is_lucidblack(params):
         return simulate_master_account_lucidblack(daily_pnl, params, random_seed)
     if _is_lucidflex(params):
@@ -861,13 +922,12 @@ def simulate_master_account_bulenox(
             if not trailing_locked and balance >= params.payout_threshold:
                 trailing_locked = True
 
-        # Intraday trailing (before lock): day high = max(start, end), breach if end <= day_high - dd
+        # Multi-day trailing (before lock): breach if balance <= peak_balance - dd (matches backtester)
         # After lock: fixed floor at locked_trailing_stop
         if trailing_locked:
             trailing_stop = params.locked_trailing_stop
         else:
-            day_high = max(balance_start, balance)
-            trailing_stop = day_high - params.trailing_drawdown
+            trailing_stop = peak_balance - params.trailing_drawdown
 
         if balance <= trailing_stop:
             if len(result.payouts) == 0:
@@ -1022,6 +1082,116 @@ def simulate_master_account_lucidpro(
             return result
         days_since_payout = day - last_payout_day
         if balance <= buffer or days_since_payout < days_to_payout:
+            continue
+        available = balance - buffer
+        if available < min_pay:
+            continue
+        if days_with_min_profit < min_days_profit:
+            continue
+        if total_profit > 0 and consistency_pct < 1.0:
+            max_allowed = total_profit * consistency_pct
+            if best_day_profit > max_allowed:
+                result.consistency_blocks.append({"start_day": day, "end_day": day, "days_blocked": days_to_payout})
+                continue
+        max_for_this = tiers[num_payouts] if num_payouts < len(tiers) else available
+        payout_amount = min(available, max_for_this)
+        if payout_amount < min_pay:
+            continue
+        balance -= payout_amount
+        total_withdrawn = sum(p["amount"] for p in result.payouts) + payout_amount
+        result.payouts.append({
+            "payout_number": num_payouts + 1,
+            "day": day,
+            "amount": payout_amount,
+            "cumulative_withdrawn": total_withdrawn,
+            "balance_after": balance,
+        })
+        last_payout_day = day
+        total_profit = 0.0
+        best_day_profit = 0.0
+        days_with_min_profit = 0
+    result.days_simulated = max_days
+    result.final_balance = balance
+    return result
+
+
+def simulate_master_account_apex_eod_50k(
+    daily_pnl: Dict[str, float],
+    params: PropFirmParams,
+    random_seed: Optional[int] = None
+) -> MasterAccountResult:
+    """
+    APEX EOD 50k PA: EOD MLL $2k, lock at 52100/50100; fixed DLL $1k; 5 days min $250 profit;
+    50% consistency; min payout $500; tiers [1500,1500,2000,2500,2500,3000]; close after 6.
+    """
+    if random_seed is not None:
+        random.seed(random_seed)
+    result = MasterAccountResult()
+    balance = params.starting_balance
+    daily_pnl_list = list(daily_pnl.values())
+    if not daily_pnl_list:
+        return result
+    mll = params.max_loss_limit or 2000.0
+    dll_fixed = params.daily_loss_limit or 1000.0
+    initial_trail = params.initial_trail_balance or 52100.0
+    locked_floor = params.locked_trailing_stop or 50100.0
+    min_days_profit = params.min_profit_days or 5
+    min_profit_per_day = params.min_profit_per_day or 250.0
+    days_to_payout = params.days_to_payout or 5
+    tiers = params.max_payout_tiers or [1500.0, 1500.0, 2000.0, 2500.0, 2500.0, 3000.0]
+    close_after = params.close_after_payout_number or 6
+    buffer = params.payout_threshold or 52600.0
+    safety_net = initial_trail
+    min_pay = params.min_payout or 500.0
+    consistency_pct = params.consistency_rule_pct or 0.50
+    max_days = params.max_simulation_days or params.master_account_sim_length_days
+    peak_eod_balance = balance
+    mll_floor = balance - mll
+    above_trail = False
+    total_profit = 0.0
+    best_day_profit = 0.0
+    last_payout_day = 0
+    days_with_min_profit = 0
+    result.balance_history.append(balance)
+    for day in range(1, max_days + 1):
+        balance_start = balance
+        day_pnl = random.choice(daily_pnl_list)
+        balance += day_pnl
+        total_profit += day_pnl
+        result.balance_history.append(balance)
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if day_pnl >= min_profit_per_day:
+            days_with_min_profit += 1
+        if balance > peak_eod_balance:
+            peak_eod_balance = balance
+        if not above_trail and balance >= initial_trail:
+            above_trail = True
+            result.drawdown_locked = True
+            result.days_to_drawdown_lock = day
+        if day_pnl < -dll_fixed:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        if above_trail:
+            mll_floor = locked_floor
+        else:
+            mll_floor = max(mll_floor, peak_eod_balance - mll)
+        if balance < mll_floor:
+            if len(result.payouts) == 0:
+                result.blown_without_payout = True
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        num_payouts = len(result.payouts)
+        if num_payouts >= close_after:
+            result.days_simulated = day
+            result.final_balance = balance
+            return result
+        days_since_payout = day - last_payout_day
+        if balance < buffer or days_since_payout < days_to_payout:
             continue
         available = balance - buffer
         if available < min_pay:
@@ -1533,7 +1703,7 @@ def run_monte_carlo_from_daily_pnl_fast(
     Fast Numba path for optimizer (metrics only, no curves).
     Returns SimulationResults-like object or None if Numba unavailable or template is LucidPro (use full path).
     """
-    if _is_lucidpro(params) or _is_lucidblack(params) or _is_lucidflex(params) or _is_tradeify_flex(params) or _is_tradeify_daily(params) or _is_tradeify_growth(params):
+    if _is_lucidpro(params) or _is_apex_eod_50k(params) or _is_lucidblack(params) or _is_lucidflex(params) or _is_tradeify_flex(params) or _is_tradeify_daily(params) or _is_tradeify_growth(params):
         return None
     try:
         from monte_carlo_numba import run_monte_carlo_fast
