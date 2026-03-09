@@ -1856,6 +1856,7 @@
         avg_loss: s.avg_loss || 0,
         profit_factor: s.profit_factor || 0,
         max_drawdown: s.max_drawdown || 0,
+        sharpe: s.sharpe != null ? s.sharpe : 0,
         wins: s.wins || 0,
         losses: s.losses || 0,
         best_trade: s.best_trade || 0,
@@ -1875,6 +1876,7 @@
         { label: 'Net PnL', value: '$' + safe.total_pnl.toLocaleString(undefined, {minimumFractionDigits:2}), color: safe.total_pnl >= 0 ? 'text-emerald-400' : 'text-red-400', tooltip: `<strong>Net PnL = Gross Profit - Gross Loss - Costs</strong><br><br>= $${grossProfit.toFixed(2)} - $${grossLoss.toFixed(2)} - $${(safe.total_commission + safe.total_slippage_cost).toFixed(2)}<br>= $${safe.total_pnl.toFixed(2)}` },
         { label: 'Profit Factor', value: safe.profit_factor.toFixed(2), color: safe.profit_factor >= 1.5 ? 'text-emerald-400' : safe.profit_factor >= 1.0 ? 'text-amber-400' : 'text-red-400', tooltip: `<strong>Profit Factor = Gross Profit / Gross Loss</strong><br><br>= $${grossProfit.toFixed(2)} / $${grossLoss.toFixed(2)}<br>= ${safe.profit_factor.toFixed(2)}<br><br>A value > 1.0 means profitable.` },
         { label: 'Max Drawdown', value: '$' + safe.max_drawdown.toLocaleString(undefined, {minimumFractionDigits:2}), color: 'text-red-400', tooltip: 'Largest peak-to-trough decline in account equity during the backtest. Lower is better.' },
+        { label: 'Sharpe', value: safe.sharpe.toFixed(2), color: safe.sharpe >= 1 ? 'text-emerald-400' : safe.sharpe >= 0 ? 'text-amber-400' : 'text-red-400', tooltip: 'Annualized Sharpe ratio (mean return / stdev of returns × √252). Higher is better; >1 is strong, <0 is losing.' },
         { label: 'Avg Win / Loss', value: '$' + safe.avg_win.toFixed(0) + ' / $' + safe.avg_loss.toFixed(0), color: 'text-slate-300', tooltip: `<strong>Avg Win = Total Win PnL / Wins</strong><br>= $${grossProfit.toFixed(2)} / ${safe.wins} = $${safe.avg_win.toFixed(2)}<br><br><strong>Avg Loss = Total Loss PnL / Losses</strong><br>= $${grossLoss.toFixed(2)} / ${safe.losses} = $${Math.abs(safe.avg_loss).toFixed(2)}` },
       ];
 
@@ -2380,7 +2382,7 @@
         Plotly.Plots.resize(el);
       });
       // Also try by ID in case class selector misses them
-      ['equity-chart', 'monthly-chart', 'trade-chart', 'eval-curves-chart'].forEach(id => {
+      ['equity-chart', 'monthly-chart', 'trade-chart', 'eval-curves-chart', 'eval-curves-by-trade-chart'].forEach(id => {
         const el = document.getElementById(id);
         if (el && el.data) {
           Plotly.Plots.resize(el);
@@ -2584,6 +2586,7 @@
         consistency_rule_pct: (parseLocaleNum(document.getElementById('prop-consistency-pct').value, false) || 40) / 100,
         max_simulation_days: maxSimDays ? parseLocaleNum(maxSimDays, true) : null,
       };
+      if (templateId === 'bulenox50k') params.template_id = 'bulenox50k';
       if (templateId === 'lucidpro50k') {
         params.template_id = 'lucidpro50k';
         params.drawdown_type = 'eod';
@@ -2904,6 +2907,7 @@
             max_days: 30,
             max_days_reached: 0,
           },
+          eval_curves_by_trade: { passed: [], blown: [], timed_out: [], profit_target: 3000, starting_balance: 50000, trailing_drawdown: 2500, max_trades_reached: 0 },
           success_stories: [],
           simulation_time_sec: 0,
           num_simulations: 0,
@@ -2912,6 +2916,7 @@
         // Ensure all nested objects exist with defaults
         if (!data.qualification) data.qualification = {};
         if (!data.eval_curves) data.eval_curves = { passed: [], blown: [], timed_out: [], profit_target: 3000, starting_balance: 50000, trailing_drawdown: 2500, max_days: 30, max_days_reached: 0 };
+        if (!data.eval_curves_by_trade) data.eval_curves_by_trade = { passed: [], blown: [], timed_out: [], profit_target: 3000, starting_balance: 50000, trailing_drawdown: 2500, max_trades_reached: 0 };
         if (!data.breakeven_roi) data.breakeven_roi = {};
         if (!data.master_account) data.master_account = {};
         if (!data.master_survival) data.master_survival = {};
@@ -2994,6 +2999,10 @@
             ${statCard('Timeout Rate', `${(data.qualification.timeout_rate || 0).toFixed(1)}%`, 'text-amber-400', `<strong>Timeout Rate = (Timeouts / Total) × 100</strong><br><br>= (${timeoutAccounts.toLocaleString()} / ${numSims.toLocaleString()}) × 100<br>= ${(data.qualification.timeout_rate || 0).toFixed(1)}%<br><br>Failed to reach profit target within max days.`)}
             ${statCard('Avg Days to Pass', `${(data.qualification.avg_days_to_pass || 0).toFixed(1)}`, 'text-slate-300', 'Average number of trading days it takes for successful accounts to pass qualification.')}
             ${statCard('Median Days to Pass', `${data.qualification.median_days_to_pass}`, 'text-slate-300', 'Middle value of days to pass - 50% of accounts pass faster, 50% slower. Less affected by outliers than average.')}
+            ${(data.qualification.avg_trades_to_pass != null && data.qualification.avg_trades_to_pass !== undefined) ? statCard('Avg Trades to Pass', (data.qualification.avg_trades_to_pass || 0).toFixed(1), 'text-slate-300', 'Average number of closed trades until pass (when using trade-level data).') : ''}
+            ${(data.qualification.median_trades_to_pass != null && data.qualification.median_trades_to_pass !== undefined) ? statCard('Median Trades to Pass', String(Math.round(data.qualification.median_trades_to_pass)), 'text-slate-300', 'Median number of closed trades until pass.') : ''}
+            ${(data.qualification.avg_trades_to_blow != null && data.qualification.avg_trades_to_blow !== undefined) ? statCard('Avg Trades to Blow', (data.qualification.avg_trades_to_blow || 0).toFixed(1), 'text-red-400', 'Average number of closed trades until blow (when using trade-level data).') : ''}
+            ${(data.qualification.median_trades_to_blow != null && data.qualification.median_trades_to_blow !== undefined) ? statCard('Median Trades to Blow', String(Math.round(data.qualification.median_trades_to_blow)), 'text-red-400', 'Median number of closed trades until blow.') : ''}
             ${statCard('Avg Peak Drawdown', `$${data.qualification.avg_peak_drawdown_during_eval.toFixed(2)}`, 'text-orange-400', 'Average of the worst (peak) drawdowns experienced during the evaluation phase across all simulations.')}
             ${statCard('Worst DD Survived', `$${data.qualification.worst_drawdown_survived.toFixed(2)}`, 'text-orange-400', 'The largest drawdown that any account managed to recover from and still pass qualification.')}
           </div>
@@ -3009,9 +3018,21 @@
         
         html.push(`
           <div class="bg-slate-900  border border-slate-800 p-4">
-            <h3 class="text-sm font-semibold text-slate-300 mb-3">2. Bulenox 50K Eval — All Qualification Attempts</h3>
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">2. Eval — Equity by Day</h3>
             <div class="text-xs text-slate-500 mb-4">Pass ${data.qualification.pass_rate.toFixed(1)}% • Blown ${data.qualification.blow_rate.toFixed(1)}% • Timeout ${data.qualification.timeout_rate.toFixed(1)}%</div>
             <div id="eval-curves-chart" style="height: 500px;"></div>
+          </div>
+        `);
+      }
+
+      // Section 2b: Eval Equity by Trade (when trade-level data available)
+      const byTrade = data.eval_curves_by_trade || {};
+      if (byTrade.passed?.length || byTrade.blown?.length || byTrade.timed_out?.length) {
+        html.push(`
+          <div class="bg-slate-900  border border-slate-800 p-4">
+            <h3 class="text-sm font-semibold text-slate-300 mb-3">2b. Eval — Equity by Trade</h3>
+            <div class="text-xs text-slate-500 mb-4">Same attempts as above, x-axis = trade number (closed trades).</div>
+            <div id="eval-curves-by-trade-chart" style="height: 500px;"></div>
           </div>
         `);
       }
@@ -3199,6 +3220,9 @@
         if (data.eval_curves && (data.eval_curves.passed || data.eval_curves.blown || data.eval_curves.timed_out)) {
           renderEvalCurves(data.eval_curves);
         }
+        if (data.eval_curves_by_trade && (data.eval_curves_by_trade.passed?.length || data.eval_curves_by_trade.blown?.length || data.eval_curves_by_trade.timed_out?.length)) {
+          renderEvalCurvesByTrade(data.eval_curves_by_trade);
+        }
         
         // Render success stories charts if data exists
         if (data.success_stories && data.success_stories.length > 0) {
@@ -3317,14 +3341,16 @@
       const layout = {
         showlegend: true,
         legend: {
-          x: 0.02,
-          y: 0.98,
+          x: 1,
+          y: 1,
+          xanchor: 'right',
+          yanchor: 'top',
           bgcolor: 'rgba(15, 23, 42, 0.8)',
           bordercolor: '#334155',
           borderwidth: 1,
           font: { color: '#cbd5e1', size: 11 },
         },
-        margin: { l: 60, r: 20, t: 20, b: 50 },
+        margin: { l: 60, r: 100, t: 20, b: 50 },
         paper_bgcolor: 'rgba(0,0,0,0)',
         plot_bgcolor: 'rgba(0,0,0,0)',
         xaxis: {
@@ -3356,6 +3382,42 @@
           }
         }, 100);
       });
+    }
+    
+    function renderEvalCurvesByTrade(curves) {
+      const chartDiv = document.getElementById('eval-curves-by-trade-chart');
+      if (!chartDiv) return;
+      const traces = [];
+      const startingBalance = curves.starting_balance || 50000;
+      const profitTarget = curves.profit_target || 3000;
+      const targetBalance = startingBalance + profitTarget;
+      const trailingDrawdown = curves.trailing_drawdown || 2500;
+      const blowoutLevel = startingBalance - trailingDrawdown;
+      const maxTrades = curves.max_trades_reached || 100;
+      if (curves.passed && curves.passed.length > 0) {
+        curves.passed.forEach((balanceByTrade, idx) => {
+          const trades = Array.from({ length: balanceByTrade.length }, (_, i) => i);
+          traces.push({ x: trades, y: balanceByTrade, type: 'scatter', mode: 'lines', name: idx === 0 ? `Passed (${curves.passed.length})` : undefined, legendgroup: 'passed', showlegend: idx === 0, line: { color: 'rgba(16, 185, 129, 0.3)', width: 1 }, hoverinfo: 'skip' });
+        });
+      }
+      if (curves.blown && curves.blown.length > 0) {
+        curves.blown.forEach((balanceByTrade, idx) => {
+          const trades = Array.from({ length: balanceByTrade.length }, (_, i) => i);
+          traces.push({ x: trades, y: balanceByTrade, type: 'scatter', mode: 'lines', name: idx === 0 ? `Blown (${curves.blown.length})` : undefined, legendgroup: 'blown', showlegend: idx === 0, line: { color: 'rgba(239, 68, 68, 0.3)', width: 1 }, hoverinfo: 'skip' });
+        });
+      }
+      if (curves.timed_out && curves.timed_out.length > 0) {
+        curves.timed_out.forEach((balanceByTrade, idx) => {
+          const trades = Array.from({ length: balanceByTrade.length }, (_, i) => i);
+          traces.push({ x: trades, y: balanceByTrade, type: 'scatter', mode: 'lines', name: idx === 0 ? `Continue (${curves.timed_out.length})` : undefined, legendgroup: 'timed_out', showlegend: idx === 0, line: { color: 'rgba(148, 163, 184, 0.2)', width: 1 }, hoverinfo: 'skip' });
+        });
+      }
+      traces.push({ x: [0, maxTrades], y: [targetBalance, targetBalance], type: 'scatter', mode: 'lines', name: 'Profit Target', line: { color: '#10b981', width: 2, dash: 'dash' }, hovertemplate: '$%{y:,.0f}<extra></extra>' });
+      traces.push({ x: [0, maxTrades], y: [startingBalance, startingBalance], type: 'scatter', mode: 'lines', name: 'Starting Balance', line: { color: '#64748b', width: 1, dash: 'dot' }, hovertemplate: '$%{y:,.0f}<extra></extra>' });
+      traces.push({ x: [0, maxTrades], y: [blowoutLevel, blowoutLevel], type: 'scatter', mode: 'lines', name: 'Trailing Stop', line: { color: '#ef4444', width: 2, dash: 'dash' }, hovertemplate: '$%{y:,.0f}<extra></extra>' });
+      const layout = { showlegend: true, legend: { x: 1, y: 1, xanchor: 'right', yanchor: 'top', bgcolor: 'rgba(15, 23, 42, 0.8)', bordercolor: '#334155', borderwidth: 1, font: { color: '#cbd5e1', size: 11 } }, margin: { l: 60, r: 100, t: 20, b: 50 }, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', xaxis: { title: 'Trade number', gridcolor: '#1e293b', color: '#64748b', tickfont: { size: 11 } }, yaxis: { title: 'Account Equity', gridcolor: '#1e293b', color: '#64748b', tickfont: { size: 11 }, tickformat: '$,.0f' }, hovermode: 'closest' };
+      const config = { displayModeBar: false, responsive: true };
+      Plotly.newPlot(chartDiv, traces, layout, config).then(() => { setTimeout(() => { if (chartDiv && chartDiv.data) Plotly.Plots.resize(chartDiv); }, 100); });
     }
     
     // Store bucket data so we can shuffle without re-running the simulation

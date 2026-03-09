@@ -844,7 +844,7 @@ def _nelder_mead(eval_fn_norm, x0, max_iter=50, tol=1e-6):
         simplex = simplex[order]
         scores = scores[order]
 
-        if abs(scores[0] - scores[-1]) < tol:
+        if not np.isfinite(scores[0]) or not np.isfinite(scores[-1]) or abs(scores[0] - scores[-1]) < tol:
             break
 
         centroid = np.mean(simplex[:-1], axis=0)

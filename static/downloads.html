@@ -93,7 +93,7 @@
         if (container) {
           container.innerHTML = links.map(item => `
             <a href="${item.url}" target="_blank" rel="noopener noreferrer"
-               class="block p-4 bg-slate-800/50 border border-slate-700 rounded-lg hover:bg-slate-800 hover:border-slate-600 transition-colors">
+               class="block p-4 bg-slate-800/50 border border-slate-700 rounded-lg hover:bg-slate-800 hover:border-slate-600 transition-colors download-link">
               <div class="flex items-center justify-between">
                 <div>
                   <h3 class="font-medium text-slate-100">${item.name}</h3>
@@ -103,6 +103,15 @@
               </div>
             </a>
           `).join('');
+          // In desktop app (Qt webview), target="_blank" does nothing on left-click; open in system browser instead
+          container.querySelectorAll('.download-link').forEach(a => {
+            a.addEventListener('click', function(e) {
+              if (window.pywebview && window.pywebview.api) {
+                e.preventDefault();
+                if (a.href) window.location = 'bananaalgo://open_external?url=' + encodeURIComponent(a.href);
+              }
+            });
+          });
         }
       } catch (e) {
         console.error('Error loading download links:', e);

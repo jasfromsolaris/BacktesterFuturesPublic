@@ -211,7 +211,8 @@ def _inject_frameless_ui():
 
 def _handle_bananaalgo_url(main_window, url):
     """Handle bananaalgo:// URLs; return True if handled."""
-    from urllib.parse import parse_qs
+    import webbrowser
+    from urllib.parse import parse_qs, unquote
     s = url.toString() if hasattr(url, "toString") else str(url)
     if not s.startswith("bananaalgo://"):
         return False
@@ -234,6 +235,16 @@ def _handle_bananaalgo_url(main_window, url):
             pass
     elif "start_move" in s:
         main_window.start_system_move()
+    elif "open_external" in s:
+        try:
+            qs = url.query() if hasattr(url, "query") else ""
+            q = parse_qs(str(qs) if qs else "")
+            raw = (q.get("url") or [""])[0]
+            if raw:
+                webbrowser.open(unquote(raw))
+        except Exception:
+            pass
+        return True
     return True
 
 

@@ -30,9 +30,15 @@ MNQ_Continuous*.txt
 # User data
 saved_backtests/
 optimizer_templates/
+webview_data/
 
 # Logs
 *.log
+
+# Build / dist / deps
+node_modules/
+build/
+dist/
 
 # Temporary files
 *.csv

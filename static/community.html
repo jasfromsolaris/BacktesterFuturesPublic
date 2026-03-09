@@ -214,7 +214,8 @@
 
     async function getCommunityPresets(tags) {
       const url = tags && tags.length ? '/api/community/presets?tags=' + encodeURIComponent(tags.join(',')) : '/api/community/presets';
-      const res = await fetch(url);
+      const auth = await getAuthHeaders();
+      const res = await fetch(url, { headers: auth });
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.error || res.statusText);
@@ -404,7 +405,7 @@
       const tagPills = (p) => (p.tags || []).length
         ? (p.tags || []).map(t => `<span class="inline-block px-1.5 py-0.5 text-[10px] rounded bg-slate-700 text-slate-300 mr-1 mb-1">${escapeHtml(t)}</span>`).join('')
         : '';
-      const canDelete = (p) => p.owner_id && currentUserId && String(p.owner_id) === String(currentUserId);
+      const canDelete = (p) => p.is_owner === true || (p.owner_id && currentUserId && String(p.owner_id) === String(currentUserId));
       container.innerHTML = presets.map(p => {
         const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
         const desc = (p.description || '').slice(0, 100);

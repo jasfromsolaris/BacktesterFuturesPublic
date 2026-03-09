@@ -87,8 +87,8 @@ def _normalize_params_for_strategy(params_dict: dict) -> dict:
 # ── Import Monte Carlo simulation ──
 from monte_carlo_prop import (
     PropFirmParams, run_monte_carlo_from_daily_pnl, SimulationResults,
-    ordered_daily_pnl_from_trades_json, run_monte_carlo_bulenox_block_bootstrap,
-    attempts_from_trades_json, run_monte_carlo_bulenox_attempt_bootstrap,
+    build_daily_signatures_from_trades_json,
+    run_monte_carlo_from_daily_signatures,
 )
 
 # ── Import optimizer engine ──
@@ -172,6 +172,7 @@ optimizer_progress = {
 }
 optimizer_cancel_flag = False
 _optimizer_results_buffer = []  # Buffer to maintain top 20 during optimization
+_last_prop_sim_result = None  # Last Funded Stats / run_prop_sim result (API or agent); exposed in get_context
 
 
 def _sanitize_for_json(obj):
@@ -1417,23 +1418,32 @@ async def get_community_tags():
 
 @app.get("/api/community/presets")
 async def get_community_presets(request: Request):
-    """List shared presets from Supabase (newest first). Optional query: tags=tag1,tag2 to filter by tags."""
+    """List shared presets from Supabase (newest first). Optional query: tags=tag1,tag2 to filter by tags.
+    If Authorization Bearer is sent, each preset gets is_owner set so the UI can show Rename/Delete for the current user (works even when client session or owner_id is missing)."""
     client = _get_supabase_client()
     if not client:
         return JSONResponse(
             status_code=503,
             content={"error": "Community sharing not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY."}
         )
-    def _preset_row(row):
-        return {
+    auth_header = request.headers.get("Authorization")
+    current_user_id = _verify_supabase_token(auth_header) if auth_header else None
+
+    def _preset_row(row, user_id=None):
+        oid = row.get("owner_id")
+        out = {
             "id": row.get("id"),
             "name": row.get("name", ""),
             "description": row.get("description") or "",
             "author_name": row.get("author_name") or "Anonymous",
             "created_at": row.get("created_at", ""),
             "tags": row.get("tags") or [],
-            "owner_id": row.get("owner_id"),
+            "owner_id": oid,
         }
+        if user_id and oid is not None:
+            out["is_owner"] = str(oid) == str(user_id)
+        return out
+
     try:
         tags_param = (request.query_params.get("tags") or "").strip()
         tag_list = [t.strip().lower() for t in tags_param.split(",") if t.strip()] if tags_param else []
@@ -1442,7 +1452,7 @@ async def get_community_presets(request: Request):
         if tag_list:
             q = q.overlaps("tags", tag_list)
         r = q.execute()
-        return {"presets": [_preset_row(row) for row in (r.data or [])], "owner_id_supported": True}
+        return {"presets": [_preset_row(row, current_user_id) for row in (r.data or [])], "owner_id_supported": True}
     except Exception as e:
         err_msg = str(e)
         err_code = getattr(e, "code", None) or (e.args[0] if e.args and isinstance(e.args[0], dict) else {}).get("code")
@@ -1452,7 +1462,7 @@ async def get_community_presets(request: Request):
                 if tag_list:
                     q = q.overlaps("tags", tag_list)
                 r = q.execute()
-                return {"presets": [_preset_row(row) for row in (r.data or [])], "owner_id_supported": False}
+                return {"presets": [_preset_row(row, None) for row in (r.data or [])], "owner_id_supported": False}
             except Exception as e2:
                 print(f"[Community] Error fetching presets (fallback): {e2}")
                 return JSONResponse(status_code=500, content={"error": str(e2)})
@@ -1992,6 +2002,9 @@ async def api_prop_sim(request: Request):
             funded_trades,
             params
         )
+        if isinstance(result, dict) and "error" not in result:
+            global _last_prop_sim_result
+            _last_prop_sim_result = result
         return result
     except Exception as e:
         import traceback
@@ -2141,13 +2154,22 @@ def _build_results(bt: BananaBacktester) -> dict:
         else:
             current_streak = 0
 
-    # ── Trade list ──
+    # ── Trade list (include fills + MAE/MFE for Daily Signature / intraday MC) ──
     trade_list = []
     for i, t in enumerate(trades):
         dur_min = 0
         if t.entry_time and t.exit_time:
             dur_min = round((t.exit_time - t.entry_time).total_seconds() / 60, 1)
-        trade_list.append({
+        fills_out = []
+        if getattr(t, "fills", None):
+            for f in t.fills:
+                if getattr(f, "time", None):
+                    fills_out.append({
+                        "time": f.time.strftime("%Y-%m-%d %H:%M") if hasattr(f.time, "strftime") else str(f.time),
+                        "pnl": round(getattr(f, "pnl", 0) or 0, 2),
+                        "reason": getattr(f, "reason", "") or "",
+                    })
+        rec = {
             "id": i + 1,
             "entry_time": t.entry_time.strftime("%Y-%m-%d %H:%M") if t.entry_time else "",
             "exit_time": t.exit_time.strftime("%Y-%m-%d %H:%M") if t.exit_time else "",
@@ -2160,7 +2182,18 @@ def _build_results(bt: BananaBacktester) -> dict:
             "wins": t.wins,
             "losses": t.losses,
             "reason": getattr(t, "exit_reason", "") or "",
-        })
+        }
+        if fills_out:
+            rec["fills"] = fills_out
+        if getattr(t, "mae", None) is not None:
+            rec["mae"] = round(t.mae, 2)
+            if getattr(t, "mae_time", None):
+                rec["mae_time"] = t.mae_time.strftime("%Y-%m-%d %H:%M") if hasattr(t.mae_time, "strftime") else str(t.mae_time)
+        if getattr(t, "mfe", None) is not None:
+            rec["mfe"] = round(t.mfe, 2)
+            if getattr(t, "mfe_time", None):
+                rec["mfe_time"] = t.mfe_time.strftime("%Y-%m-%d %H:%M") if hasattr(t.mfe_time, "strftime") else str(t.mfe_time)
+        trade_list.append(rec)
 
     # ── Avg duration ──
     durations = []
@@ -2191,6 +2224,14 @@ def _build_results(bt: BananaBacktester) -> dict:
     if math.isinf(pf) or math.isnan(pf):
         pf = 999.99
 
+    # Sharpe (annualized): mean daily PnL / stdev * sqrt(252); use per-trade PnL as proxy when no daily series
+    trade_pnls = [t.total_pnl for t in trades]
+    if len(trade_pnls) > 1 and _stat.stdev(trade_pnls) > 0:
+        sharpe = ( _stat.mean(trade_pnls) / _stat.stdev(trade_pnls) ) * (252 ** 0.5)
+        sharpe = round(sharpe, 2)
+    else:
+        sharpe = 0.0
+
     stats = {
         "total_trades": len(trades),
         "wins": len(wins),
@@ -2212,7 +2253,10 @@ def _build_results(bt: BananaBacktester) -> dict:
         "total_contracts": total_contracts,
         "total_commission": round(total_commission, 2),
         "total_slippage_cost": round(total_slippage_cost, 2),
+        "sharpe": sharpe,
     }
+
+    daily_signatures = build_daily_signatures_from_trades_json(trade_list)
 
     return {
         "stats": stats,
@@ -2222,6 +2266,7 @@ def _build_results(bt: BananaBacktester) -> dict:
         "monthly_trades": monthly_trades,
         "yearly_pnl": yearly,
         "trades": trade_list,
+        "daily_signatures": daily_signatures,
         "hourly_pnl": {str(k): round(v, 2) for k, v in sorted(hourly_pnl.items())},
         "hourly_count": {str(k): v for k, v in sorted(hourly_count.items())},
     }
@@ -2307,14 +2352,28 @@ def _build_results_lite(bt: BananaBacktester) -> dict:
         "total_commission": round(total_commission, 2),
     }
 
-    # Minimal trade list — PnL, exit_time, reason (reason used for Bulenox MC attempt segmentation)
+    # Minimal trade list — PnL, exit_time, reason; include fills + MAE/MFE when present (for Daily Signature MC)
     trade_list = []
     for t in trades:
-        trade_list.append({
+        rec = {
             "pnl": round(t.total_pnl, 2),
             "exit_time": t.exit_time.strftime("%Y-%m-%d %H:%M") if t.exit_time else "",
             "reason": getattr(t, "exit_reason", "") or "",
-        })
+        }
+        if getattr(t, "fills", None):
+            rec["fills"] = [
+                {"time": f.time.strftime("%Y-%m-%d %H:%M") if getattr(f, "time", None) and hasattr(f.time, "strftime") else "", "pnl": round(getattr(f, "pnl", 0) or 0, 2), "reason": getattr(f, "reason", "") or ""}
+                for f in t.fills if getattr(f, "time", None)
+            ]
+        if getattr(t, "mae", None) is not None:
+            rec["mae"] = round(t.mae, 2)
+            if getattr(t, "mae_time", None):
+                rec["mae_time"] = t.mae_time.strftime("%Y-%m-%d %H:%M") if hasattr(t.mae_time, "strftime") else str(t.mae_time)
+        if getattr(t, "mfe", None) is not None:
+            rec["mfe"] = round(t.mfe, 2)
+            if getattr(t, "mfe_time", None):
+                rec["mfe_time"] = t.mfe_time.strftime("%Y-%m-%d %H:%M") if hasattr(t.mfe_time, "strftime") else str(t.mfe_time)
+        trade_list.append(rec)
 
     return {"stats": stats, "trades": trade_list}
 
@@ -2352,38 +2411,25 @@ def _run_prop_sim_from_trades_json(
     eval_daily_pnl = _aggregate_trades_json_to_daily_pnl(eval_trades_json)
     if not eval_daily_pnl:
         return {"error": "No valid eval trade data to simulate from."}
-    
-    # Bulenox: attempt-based MC when trades have reason (reset→breach chunks); else block bootstrap
-    template_id = (params.template_id or "").strip().lower()
-    if template_id == "bulenox50k":
-        eval_attempts = attempts_from_trades_json(eval_trades_json)
-        funded_attempts = None
-        if funded_trades_json and len(funded_trades_json) > 0:
-            funded_attempts = attempts_from_trades_json(funded_trades_json)
-            if not funded_attempts:
-                funded_attempts = None
-        if eval_attempts and len(eval_attempts) >= 1:
-            results = run_monte_carlo_bulenox_attempt_bootstrap(
-                eval_attempts, params, funded_attempts=funded_attempts
-            )
-        else:
-            ordered_eval = ordered_daily_pnl_from_trades_json(eval_trades_json)
-            funded_ordered = None
-            if funded_trades_json and len(funded_trades_json) > 0:
-                funded_ordered = ordered_daily_pnl_from_trades_json(funded_trades_json)
-                if not funded_ordered:
-                    funded_ordered = None
-            results = run_monte_carlo_bulenox_block_bootstrap(
-                ordered_eval, params, block_len=5, funded_ordered_daily_pnl=funded_ordered
-            )
-    else:
-        # Build daily PnL for funded phase (if different trades provided)
-        funded_daily_pnl = None
-        if funded_trades_json and len(funded_trades_json) > 0:
-            funded_daily_pnl = _aggregate_trades_json_to_daily_pnl(funded_trades_json)
-            if not funded_daily_pnl:
-                funded_daily_pnl = None  # Fall back to eval trades
-        results = run_monte_carlo_from_daily_pnl(eval_daily_pnl, params, funded_daily_pnl)
+
+    # Require daily signatures (trade-level data) for Monte Carlo; no daily-PnL fallback
+    eval_signatures = build_daily_signatures_from_trades_json(eval_trades_json)
+    if not eval_signatures:
+        return {"error": "Trade-level data required for Monte Carlo. No daily signatures could be built from the provided eval trades (ensure trades have exit_time and valid trade data)."}
+
+    funded_signatures = None
+    funded_daily_pnl = None
+    if funded_trades_json and len(funded_trades_json) > 0:
+        funded_signatures = build_daily_signatures_from_trades_json(funded_trades_json)
+        if funded_signatures:
+            funded_daily_pnl = {}  # metadata: separate funded data used
+
+    results = run_monte_carlo_from_daily_signatures(
+        eval_signatures, params,
+        funded_signatures=funded_signatures,
+        eval_block_len=1,
+        funded_block_len=5,
+    )
     elapsed = time.time() - t0
     
     # Metadata so UI can confirm which data was used for each phase
@@ -2391,6 +2437,7 @@ def _run_prop_sim_from_trades_json(
     output = {
         "qualification": results.qualification,
         "eval_curves": results.eval_curves,
+        "eval_curves_by_trade": getattr(results, "eval_curves_by_trade", {}),
         "breakeven_roi": results.breakeven_roi,
         "master_survival": results.master_survival,
         "payouts": results.payouts,
@@ -4093,7 +4140,7 @@ AGENT_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_context",
-            "description": "Get current app context: saved presets, optimizer state, data info. Call this first to understand the current state.",
+            "description": "Get current app context: saved presets, optimizer state, data info, and last_funded_run (full funded stats from the last Funded Stats simulation or run_prop_sim). Call this first to understand the current state or to retrieve funded statistics from the last MC run.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -4152,7 +4199,7 @@ AGENT_TOOLS = [
         "type": "function",
         "function": {
             "name": "run_prop_sim",
-            "description": "Run Monte Carlo simulation (funded stats). Prefer preset_name for identical results to the Funded Stats tab. Or pass eval_trades from load_saved_settings. Returns pass_rate, qualification stats, payout info.",
+            "description": "Run Monte Carlo simulation (funded stats). Prefer preset_name for identical results to the Funded Stats tab. Or pass eval_trades from load_saved_settings. Returns both evaluation (qualification: pass_rate, avg_days_to_pass) and full funded-phase stats: payouts (pct_accounts_with_1_payouts, avg_amount_1_payout, total_avg_gross_payouts, first_payout_roi, cost_to_first_payout), master_survival (blow_rate_without_payout), breakeven_roi (expected_net_profit_per_attempt). Use these when reporting funded statistics.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -4207,10 +4254,10 @@ AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a fut
 - **You may call multiple tools in sequence** when the user's goal requires it (e.g. run_optimization then save_settings with the best result in the same turn). Do not assume results of tools you have not yet called.
 
 ## What you have access to
-- get_context: Current app state (saved presets with id/name and summary stats, optimizer status, data info, and strategy_param_names — full list of valid param keys). Call this first when the user asks about presets or current state.
+- get_context: Current app state (saved presets with id/name and summary stats, optimizer status, data info, strategy_param_names, and last_funded_run when available). last_funded_run is the full result of the last Funded Stats simulation (from the UI or run_prop_sim) and includes both qualification and funded-phase stats (payouts, master_survival, breakeven_roi). Call this first when the user asks about presets, current state, or funded statistics.
 - load_saved_settings(name): Load a preset by name (partial match). Returns params and backtest data. Use exact or unambiguous names from get_context.
 - run_backtest(params, data_file?): Run a backtest. Use params from load_saved_settings or valid StrategyParams keys (see get_context strategy_param_names).
-- run_prop_sim: Monte Carlo (funded stats). Prefer preset_name so the server loads trades. Optional prop_firm_template: bulenox50k, lucidpro50k, lucidblack50k, lucidflex50k, tradeifyselect50kflex. Returns pass_rate, qualification stats.
+- run_prop_sim: Monte Carlo (funded stats). Prefer preset_name so the server loads trades. Optional prop_firm_template: bulenox50k, lucidpro50k, lucidblack50k, lucidflex50k, tradeifyselect50kflex. Returns both evaluation (qualification: pass_rate, avg_days_to_pass) and full funded-phase statistics: payouts (e.g. pct_accounts_with_1_payouts, avg_amount_1_payout, first_payout_roi, cost_to_first_payout), master_survival, breakeven_roi. When the user asks for funded stats, run this (or use get_context.last_funded_run if they already ran the simulation) and report all of these, not only pass_rate.
 - run_optimization: Parameter optimization. See "How to run optimizations" below. Requires params and baseParams. Optional: method, budget, objective, direction, mcSims, minTrades; propFirmTemplate for mc_pass_rate; validation and validationParams; DataFile, sessionStartHour, sessionEndHour, maxRamGb, customFormula. Before calling, output a short sentence stating what you are doing.
 - save_settings(name, params, data?): Save a new preset. Requires name and params.
 - get_optimizer_progress: Current optimizer status and top results.
@@ -4320,13 +4367,16 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
                     continue
         opt = dict(optimizer_progress) if optimizer_progress else {}
         opt.pop("logs", None)
-        return {
+        out = {
             "data_ready": data_ready,
             "data_info": dict(data_info) if data_info else {},
             "saved_backtests": backtests,
             "optimizer": _sanitize_for_json(opt),
             "strategy_param_names": list(asdict(StrategyParams()).keys()),
         }
+        if _last_prop_sim_result and isinstance(_last_prop_sim_result, dict) and "error" not in _last_prop_sim_result:
+            out["last_funded_run"] = _sanitize_for_json(_last_prop_sim_result)
+        return out
     if name == "load_saved_settings":
         n = (args.get("name") or "").strip()
         found = _agent_find_saved_by_name(n)
@@ -4438,6 +4488,9 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
         params = PropFirmParams(**params_dict)
         try:
             result = _run_prop_sim_from_trades_json(eval_trades, funded_trades, params)
+            if isinstance(result, dict) and "error" not in result:
+                global _last_prop_sim_result
+                _last_prop_sim_result = result
             return _sanitize_for_json(result)
         except Exception as e:
             return {"error": str(e)}

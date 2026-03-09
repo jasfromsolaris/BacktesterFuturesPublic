@@ -637,6 +637,11 @@ class CompletedTrade:
     tp_prices: List[float] = field(default_factory=list)
     orb_high: Optional[float] = None
     orb_low: Optional[float] = None
+    # MAE/MFE for Monte Carlo intraday breach checking (worst/best equity during trade)
+    mae: float = 0.0           # minimum PnL (from trade start) reached during trade
+    mfe: float = 0.0           # maximum PnL (from trade start) reached during trade
+    mae_time: Optional[datetime] = None
+    mfe_time: Optional[datetime] = None
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -735,6 +740,13 @@ class BananaBacktester:
         # Cumulative realized PnL (replaces SystemPerformance.AllTrades)
         self.realized_pnl = 0.0
         self.total_trade_count = 0
+
+        # MAE/MFE tracking for current trade (for Monte Carlo Daily Signature)
+        self.trade_pnl_at_entry: float = 0.0
+        self.trade_mae: Optional[float] = None
+        self.trade_mfe: Optional[float] = None
+        self.trade_mae_time: Optional[datetime] = None
+        self.trade_mfe_time: Optional[datetime] = None
 
         # Session tracking
         self.current_session_date: Optional[datetime] = None
@@ -1160,6 +1172,9 @@ class BananaBacktester:
 
         # Record completed trade (exit_reason from last fill for MC attempt segmentation)
         exit_reason = fills[-1].reason if fills else ""
+        # MAE/MFE for Monte Carlo (fallback to total_pnl if never updated, e.g. same-bar exit)
+        mae_val = self.trade_mae if self.trade_mae is not None else min(0.0, total_pnl)
+        mfe_val = self.trade_mfe if self.trade_mfe is not None else max(0.0, total_pnl)
         ct = CompletedTrade(
             entry_time=self.trade_results[list(self.current_trade_tags)[0]].entry_time if self.current_trade_tags else None,
             exit_time=self.trade_results[list(self.current_trade_tags)[0]].exit_time if self.current_trade_tags else None,
@@ -1177,6 +1192,10 @@ class BananaBacktester:
             tp_prices=list(self.original_tp_list),
             orb_high=self.range_high if self.p.RequireORB and self.range_locked and self.range_high > -1e17 else None,
             orb_low=self.range_low if self.p.RequireORB and self.range_locked and self.range_low < 1e17 else None,
+            mae=mae_val,
+            mfe=mfe_val,
+            mae_time=self.trade_mae_time,
+            mfe_time=self.trade_mfe_time,
         )
         self.completed_trades.append(ct)
 
@@ -1421,6 +1440,13 @@ class BananaBacktester:
 
         if self.p.EnableTrailingSL and self.p.TrailingSLAtTPLevel == 0:
             self.is_trailing_sl_active = True
+
+        # MAE/MFE: track worst/best equity during this trade (for Monte Carlo Daily Signature)
+        self.trade_pnl_at_entry = self.realized_pnl
+        self.trade_mae = None
+        self.trade_mfe = None
+        self.trade_mae_time = None
+        self.trade_mfe_time = None
 
     # ──────────────────────────────────────────────────
     # Exit position (mirrors ExitPosition)
@@ -1684,6 +1710,29 @@ class BananaBacktester:
             # ── NT Engine: evaluate TP/SL fills FIRST (before OnBarUpdate) ──
             if self.position != "flat" and i > 0:
                 self.check_tp_sl_fills(i)
+
+            # ── MAE/MFE: update worst/best equity during current trade (intrabar range) ──
+            if self.position != "flat" and i > 0:
+                bar = self.bars[i]
+                realized_since_entry = self.realized_pnl - self.trade_pnl_at_entry
+                u_low = self.get_unrealized_pnl(bar.low)
+                u_high = self.get_unrealized_pnl(bar.high)
+                trade_pnl_at_low = realized_since_entry + u_low
+                trade_pnl_at_high = realized_since_entry + u_high
+                mae_candidate = min(trade_pnl_at_low, trade_pnl_at_high)
+                mfe_candidate = max(trade_pnl_at_low, trade_pnl_at_high)
+                if self.trade_mae is None:
+                    self.trade_mae = mae_candidate
+                    self.trade_mae_time = bar.dt
+                elif mae_candidate < self.trade_mae:
+                    self.trade_mae = mae_candidate
+                    self.trade_mae_time = bar.dt
+                if self.trade_mfe is None:
+                    self.trade_mfe = mfe_candidate
+                    self.trade_mfe_time = bar.dt
+                elif mfe_candidate > self.trade_mfe:
+                    self.trade_mfe = mfe_candidate
+                    self.trade_mfe_time = bar.dt
 
             # ── Realtime drawdown check (first thing in OnBarUpdate) ──
             if self.position != "flat" and i > 0:

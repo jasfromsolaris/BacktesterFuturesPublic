@@ -623,6 +623,7 @@
         avg_loss: s.avg_loss || 0,
         profit_factor: s.profit_factor || 0,
         max_drawdown: s.max_drawdown || 0,
+        sharpe: s.sharpe != null ? s.sharpe : 0,
         wins: s.wins || 0,
         losses: s.losses || 0,
         best_trade: s.best_trade || 0,
@@ -642,6 +643,7 @@
         { label: 'Net PnL', value: '$' + safe.total_pnl.toLocaleString(undefined, {minimumFractionDigits:2}), color: safe.total_pnl >= 0 ? 'text-emerald-400' : 'text-red-400', tooltip: `<strong>Net PnL = Gross Profit - Gross Loss - Costs</strong><br><br>= $${grossProfit.toFixed(2)} - $${grossLoss.toFixed(2)} - $${(safe.total_commission + safe.total_slippage_cost).toFixed(2)}<br>= $${safe.total_pnl.toFixed(2)}` },
         { label: 'Profit Factor', value: safe.profit_factor.toFixed(2), color: safe.profit_factor >= 1.5 ? 'text-emerald-400' : safe.profit_factor >= 1.0 ? 'text-amber-400' : 'text-red-400', tooltip: `<strong>Profit Factor = Gross Profit / Gross Loss</strong><br><br>= $${grossProfit.toFixed(2)} / $${grossLoss.toFixed(2)}<br>= ${safe.profit_factor.toFixed(2)}<br><br>A value > 1.0 means profitable.` },
         { label: 'Max Drawdown', value: '$' + safe.max_drawdown.toLocaleString(undefined, {minimumFractionDigits:2}), color: 'text-red-400', tooltip: 'Largest peak-to-trough decline in account equity during the backtest. Lower is better.' },
+        { label: 'Sharpe', value: safe.sharpe.toFixed(2), color: safe.sharpe >= 1 ? 'text-emerald-400' : safe.sharpe >= 0 ? 'text-amber-400' : 'text-red-400', tooltip: 'Annualized Sharpe ratio (mean return / stdev of returns × √252). Higher is better; >1 is strong, <0 is losing.' },
         { label: 'Avg Win / Loss', value: '$' + safe.avg_win.toFixed(0) + ' / $' + safe.avg_loss.toFixed(0), color: 'text-slate-300', tooltip: `<strong>Avg Win = Total Win PnL / Wins</strong><br>= $${grossProfit.toFixed(2)} / ${safe.wins} = $${safe.avg_win.toFixed(2)}<br><br><strong>Avg Loss = Total Loss PnL / Losses</strong><br>= $${grossLoss.toFixed(2)} / ${safe.losses} = $${Math.abs(safe.avg_loss).toFixed(2)}` },
       ];
 

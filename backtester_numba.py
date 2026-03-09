@@ -342,6 +342,11 @@ def params_to_arrays(p):
 # ═══════════════════════════════════════════════════════════════
 
 MAX_TP = 5  # Maximum TP levels
+MAX_FILLS_PER_TRADE = 10  # For MAE/MFE + fills (Daily Signature MC)
+
+# Reason codes for fill_reason_arr (for run_fast_backtest trade list)
+FILL_TP1, FILL_TP2, FILL_TP3, FILL_TP4, FILL_TP5 = 0, 1, 2, 3, 4
+FILL_SL, FILL_BULENOX_DD, FILL_DAILY_DD, FILL_SESSION, FILL_PROFIT = 5, 6, 7, 8, 9
 
 @njit(cache=True)
 def _round_to_tick(price, tick_size):
@@ -519,6 +524,23 @@ def backtest_kernel(
     trade_is_long = np.empty(max_trades, dtype=np.int8)
     n_trades = 0
     
+    # MAE/MFE and fills for Daily Signature MC (match Funded Stats)
+    trade_mae_arr = np.full(max_trades, 1e30, dtype=np.float64)   # 1e30 = not set
+    trade_mfe_arr = np.full(max_trades, -1e30, dtype=np.float64)
+    trade_mae_epoch_arr = np.full(max_trades, -1.0, dtype=np.float64)
+    trade_mfe_epoch_arr = np.full(max_trades, -1.0, dtype=np.float64)
+    n_fills_arr = np.zeros(max_trades, dtype=np.int64)
+    fill_epoch_arr = np.zeros((max_trades, MAX_FILLS_PER_TRADE), dtype=np.float64)
+    fill_pnl_arr = np.zeros((max_trades, MAX_FILLS_PER_TRADE), dtype=np.float64)
+    fill_reason_arr = np.zeros((max_trades, MAX_FILLS_PER_TRADE), dtype=np.int8)
+    
+    # Running state for current trade
+    current_trade_mae = 1e30
+    current_trade_mfe = -1e30
+    current_trade_mae_epoch = -1.0
+    current_trade_mfe_epoch = -1.0
+    current_trade_fill_count = 0
+    
     # For max drawdown
     cum_pnl = 0.0
     peak_pnl = 0.0
@@ -542,8 +564,92 @@ def backtest_kernel(
         is_new_session = (sid != prev_session)
         prev_session = sid
         
+        # ── Phase 1 session reset (at start of bar so Bulenox breach clear is never skipped by a later continue) ──
+        if is_new_session:
+            # Safety close any open position
+            if position != 0:
+                bar_c = bar_close[i]
+                for j in range(num_tp):
+                    if tp_filled[j] == 0:
+                        if position == 1:
+                            ep = bar_c - slip
+                        else:
+                            ep = bar_c + slip
+                        pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
+                                              position == 1, point_value, commission)
+                        realized_pnl += pnl
+                        tp_filled[j] = 1
+                        if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                            fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                            fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                            fill_reason_arr[n_trades, current_trade_fill_count] = 8  # Session
+                            current_trade_fill_count += 1
+                        if pnl < 0:
+                            last_loss_epoch = bar_epoch[i]
+                act_pnl = realized_pnl - trade_entry_realized_pnl
+                if n_trades < max_trades:
+                    trade_mae_arr[n_trades] = current_trade_mae
+                    trade_mfe_arr[n_trades] = current_trade_mfe
+                    trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                    trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                    n_fills_arr[n_trades] = current_trade_fill_count
+                    trade_pnls[n_trades] = act_pnl
+                    trade_epochs[n_trades] = bar_epoch[i]
+                    trade_is_long[n_trades] = 1 if position == 1 else 0
+                    n_trades += 1
+                    cum_pnl += act_pnl
+                    if cum_pnl > peak_pnl:
+                        peak_pnl = cum_pnl
+                    dd = peak_pnl - cum_pnl
+                    if dd > max_dd:
+                        max_dd = dd
+                current_trade_mae = 1e30
+                current_trade_mfe = -1e30
+                current_trade_mae_epoch = -1.0
+                current_trade_mfe_epoch = -1.0
+                current_trade_fill_count = 0
+                position = 0
+                position_qty = 0
+            
+            # Always clear per-session flags on new session (match Python session_flag_reset)
+            daily_dd_breached = False
+            profit_target_reached = False
+            daily_entry_count = 0
+            if not bulenox_mode:
+                daily_pnl_high_watermark = 0.0
+            # Bulenox: clear breach and start fresh 50k next day
+            if bulenox_mode:
+                bulenox_breached = False
+                bulenox_pnl_offset = realized_pnl
+                peak_balance = bulenox_starting
+        
         if i >= DBG_START and i <= DBG_END:
             print("== BAR", i, "h:m=", h, m, "pos=", position, "dd=", daily_dd_breached, "new_sess=", is_new_session)
+        
+        # ── MAE/MFE update (intrabar low/high) for Daily Signature MC ──
+        if position != 0 and i > 0:
+            bar_h = bar_high[i]
+            bar_l = bar_low[i]
+            real_since_entry = realized_pnl - trade_entry_realized_pnl
+            unrl_low = 0.0
+            unrl_high = 0.0
+            for j in range(num_tp):
+                if tp_filled[j] == 0:
+                    q = tp_qty[j]
+                    if position == 1:
+                        unrl_low += (bar_l - tp_entry[j]) * q * point_value
+                        unrl_high += (bar_h - tp_entry[j]) * q * point_value
+                    else:
+                        unrl_low += (tp_entry[j] - bar_h) * q * point_value
+                        unrl_high += (tp_entry[j] - bar_l) * q * point_value
+            pnl_at_low = real_since_entry + unrl_low
+            pnl_at_high = real_since_entry + unrl_high
+            if pnl_at_low < current_trade_mae:
+                current_trade_mae = pnl_at_low
+                current_trade_mae_epoch = bar_epoch[i]
+            if pnl_at_high > current_trade_mfe:
+                current_trade_mfe = pnl_at_high
+                current_trade_mfe_epoch = bar_epoch[i]
         
         # ── Check TP/SL fills BEFORE OnBarUpdate (matches NT) ──
         if position != 0 and i > 0:
@@ -613,6 +719,11 @@ def backtest_kernel(
                     realized_pnl += pnl
                     tp_filled[j] = 1
                     position_qty -= tp_qty[j]
+                    if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                        fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                        fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                        fill_reason_arr[n_trades, current_trade_fill_count] = 5  # SL
+                        current_trade_fill_count += 1
                     
                     if pnl < 0:
                         last_loss_epoch = bar_epoch[i]
@@ -631,6 +742,11 @@ def backtest_kernel(
                     tp_filled[j] = 1
                     tp_hit_as_win[j] = 1
                     position_qty -= tp_qty[j]
+                    if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                        fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                        fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                        fill_reason_arr[n_trades, current_trade_fill_count] = j  # TP1..TP5
+                        current_trade_fill_count += 1
                     
                     tp_level = j + 1  # 1-based
                     
@@ -693,20 +809,28 @@ def backtest_kernel(
                         if sub_pnl < 0 and tp_is_initial_sl[j] != 0:
                             any_initial_sl_loss = True
                 
-                # Record trade
+                # Record trade (MAE/MFE/fills for Daily Signature MC)
                 if n_trades < max_trades:
+                    trade_mae_arr[n_trades] = current_trade_mae
+                    trade_mfe_arr[n_trades] = current_trade_mfe
+                    trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                    trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                    n_fills_arr[n_trades] = current_trade_fill_count
                     trade_pnls[n_trades] = act_pnl
                     trade_epochs[n_trades] = bar_epoch[i]
                     trade_is_long[n_trades] = 1 if position == 1 else 0
                     n_trades += 1
-                    
-                    # Update equity tracking
                     cum_pnl += act_pnl
                     if cum_pnl > peak_pnl:
                         peak_pnl = cum_pnl
                     dd = peak_pnl - cum_pnl
                     if dd > max_dd:
                         max_dd = dd
+                current_trade_mae = 1e30
+                current_trade_mfe = -1e30
+                current_trade_mae_epoch = -1.0
+                current_trade_mfe_epoch = -1.0
+                current_trade_fill_count = 0
                 
                 # Consecutive loss tracking
                 if act_pnl > 0:
@@ -769,10 +893,20 @@ def backtest_kernel(
                                                   position == 1, point_value, commission)
                             realized_pnl += pnl
                             tp_filled[j] = 1
+                            if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                                fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                                fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                                fill_reason_arr[n_trades, current_trade_fill_count] = 7  # Daily DD
+                                current_trade_fill_count += 1
                             if pnl < 0:
                                 last_loss_epoch = bar_epoch[i]
                     act_pnl = realized_pnl - trade_entry_realized_pnl
                     if n_trades < max_trades:
+                        trade_mae_arr[n_trades] = current_trade_mae
+                        trade_mfe_arr[n_trades] = current_trade_mfe
+                        trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                        trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                        n_fills_arr[n_trades] = current_trade_fill_count
                         trade_pnls[n_trades] = act_pnl
                         trade_epochs[n_trades] = bar_epoch[i]
                         trade_is_long[n_trades] = 1 if position == 1 else 0
@@ -783,6 +917,11 @@ def backtest_kernel(
                         dd = peak_pnl - cum_pnl
                         if dd > max_dd:
                             max_dd = dd
+                    current_trade_mae = 1e30
+                    current_trade_mfe = -1e30
+                    current_trade_mae_epoch = -1.0
+                    current_trade_mfe_epoch = -1.0
+                    current_trade_fill_count = 0
                     position = 0
                     position_qty = 0
                 else:
@@ -812,10 +951,20 @@ def backtest_kernel(
                                                       position == 1, point_value, commission)
                                 realized_pnl += pnl
                                 tp_filled[j] = 1
+                                if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                                    fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                                    fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                                    fill_reason_arr[n_trades, current_trade_fill_count] = 6  # Bulenox DD
+                                    current_trade_fill_count += 1
                                 if pnl < 0:
                                     last_loss_epoch = bar_epoch[i]
                         act_pnl = realized_pnl - trade_entry_realized_pnl
                         if n_trades < max_trades:
+                            trade_mae_arr[n_trades] = current_trade_mae
+                            trade_mfe_arr[n_trades] = current_trade_mfe
+                            trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                            trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                            n_fills_arr[n_trades] = current_trade_fill_count
                             trade_pnls[n_trades] = act_pnl
                             trade_epochs[n_trades] = bar_epoch[i]
                             trade_is_long[n_trades] = 1 if position == 1 else 0
@@ -826,6 +975,11 @@ def backtest_kernel(
                             dd = peak_pnl - cum_pnl
                             if dd > max_dd:
                                 max_dd = dd
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         position = 0
                         position_qty = 0
                         # Keep bulenox_breached True for rest of day; session reset next day starts fresh 50k
@@ -853,10 +1007,20 @@ def backtest_kernel(
                                                   position == 1, point_value, commission)
                             realized_pnl += pnl
                             tp_filled[j] = 1
+                            if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                                fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                                fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                                fill_reason_arr[n_trades, current_trade_fill_count] = 7  # Daily DD
+                                current_trade_fill_count += 1
                             if pnl < 0:
                                 last_loss_epoch = bar_epoch[i]
                     act_pnl = realized_pnl - trade_entry_realized_pnl
                     if n_trades < max_trades:
+                        trade_mae_arr[n_trades] = current_trade_mae
+                        trade_mfe_arr[n_trades] = current_trade_mfe
+                        trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                        trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                        n_fills_arr[n_trades] = current_trade_fill_count
                         trade_pnls[n_trades] = act_pnl
                         trade_epochs[n_trades] = bar_epoch[i]
                         trade_is_long[n_trades] = 1 if position == 1 else 0
@@ -867,6 +1031,11 @@ def backtest_kernel(
                         dd = peak_pnl - cum_pnl
                         if dd > max_dd:
                             max_dd = dd
+                    current_trade_mae = 1e30
+                    current_trade_mfe = -1e30
+                    current_trade_mae_epoch = -1.0
+                    current_trade_mfe_epoch = -1.0
+                    current_trade_fill_count = 0
                     position = 0
                     position_qty = 0
             
@@ -886,8 +1055,18 @@ def backtest_kernel(
                                                   position == 1, point_value, commission)
                             realized_pnl += pnl
                             tp_filled[j] = 1
+                            if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                                fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                                fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                                fill_reason_arr[n_trades, current_trade_fill_count] = 9  # Profit
+                                current_trade_fill_count += 1
                     act_pnl = realized_pnl - trade_entry_realized_pnl
                     if n_trades < max_trades:
+                        trade_mae_arr[n_trades] = current_trade_mae
+                        trade_mfe_arr[n_trades] = current_trade_mfe
+                        trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                        trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                        n_fills_arr[n_trades] = current_trade_fill_count
                         trade_pnls[n_trades] = act_pnl
                         trade_epochs[n_trades] = bar_epoch[i]
                         trade_is_long[n_trades] = 1 if position == 1 else 0
@@ -898,53 +1077,14 @@ def backtest_kernel(
                         dd = peak_pnl - cum_pnl
                         if dd > max_dd:
                             max_dd = dd
+                    current_trade_mae = 1e30
+                    current_trade_mfe = -1e30
+                    current_trade_mae_epoch = -1.0
+                    current_trade_mfe_epoch = -1.0
+                    current_trade_fill_count = 0
                     position = 0
                     position_qty = 0
         
-        # ── Phase 1 session reset ──
-        if is_new_session:
-            # Safety close any open position
-            if position != 0:
-                bar_c = bar_close[i]
-                for j in range(num_tp):
-                    if tp_filled[j] == 0:
-                        if position == 1:
-                            ep = bar_c - slip
-                        else:
-                            ep = bar_c + slip
-                        pnl = _calc_trade_pnl(tp_entry[j], ep, tp_qty[j],
-                                              position == 1, point_value, commission)
-                        realized_pnl += pnl
-                        tp_filled[j] = 1
-                        if pnl < 0:
-                            last_loss_epoch = bar_epoch[i]
-                act_pnl = realized_pnl - trade_entry_realized_pnl
-                if n_trades < max_trades:
-                    trade_pnls[n_trades] = act_pnl
-                    trade_epochs[n_trades] = bar_epoch[i]
-                    trade_is_long[n_trades] = 1 if position == 1 else 0
-                    n_trades += 1
-                    cum_pnl += act_pnl
-                    if cum_pnl > peak_pnl:
-                        peak_pnl = cum_pnl
-                    dd = peak_pnl - cum_pnl
-                    if dd > max_dd:
-                        max_dd = dd
-                position = 0
-                position_qty = 0
-            
-            if not bulenox_mode:
-                daily_dd_breached = False
-            profit_target_reached = False
-            daily_entry_count = 0
-            if not bulenox_mode:
-                daily_pnl_high_watermark = 0.0
-            # Bulenox: clear breach and start fresh 50k next day
-            if bulenox_mode:
-                bulenox_breached = False
-                bulenox_pnl_offset = realized_pnl
-                peak_balance = bulenox_starting
-
         # ── If drawdown/profit breached, skip ──
         if bulenox_mode and bulenox_breached:
             if i >= DBG_START and i <= DBG_END:
@@ -1180,8 +1320,37 @@ def backtest_kernel(
                                                   position == 1, point_value, commission)
                             realized_pnl += pnl
                             tp_filled[j] = 1
+                            if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                                fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                                fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                                fill_reason_arr[n_trades, current_trade_fill_count] = 7  # Daily DD
+                                current_trade_fill_count += 1
                             if pnl < 0:
                                 last_loss_epoch = bar_epoch[i]
+                    act_pnl = realized_pnl - trade_entry_realized_pnl
+                    if n_trades < max_trades:
+                        trade_mae_arr[n_trades] = current_trade_mae
+                        trade_mfe_arr[n_trades] = current_trade_mfe
+                        trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                        trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                        n_fills_arr[n_trades] = current_trade_fill_count
+                        trade_pnls[n_trades] = act_pnl
+                        trade_epochs[n_trades] = bar_epoch[i]
+                        trade_is_long[n_trades] = 1 if position == 1 else 0
+                        n_trades += 1
+                        cum_pnl += act_pnl
+                        if cum_pnl > peak_pnl:
+                            peak_pnl = cum_pnl
+                        dd = peak_pnl - cum_pnl
+                        if dd > max_dd:
+                            max_dd = dd
+                    current_trade_mae = 1e30
+                    current_trade_mfe = -1e30
+                    current_trade_mae_epoch = -1.0
+                    current_trade_mfe_epoch = -1.0
+                    current_trade_fill_count = 0
+                    position = 0
+                    position_qty = 0
                 continue
             attempt_pnl = realized_pnl - bulenox_pnl_offset
             total_balance_bar = bulenox_starting + attempt_pnl + unrl
@@ -1245,10 +1414,20 @@ def backtest_kernel(
                                                   position == 1, point_value, commission)
                             realized_pnl += pnl
                             tp_filled[j] = 1
+                            if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                                fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                                fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                                fill_reason_arr[n_trades, current_trade_fill_count] = 7  # Daily DD
+                                current_trade_fill_count += 1
                             if pnl < 0:
                                 last_loss_epoch = bar_epoch[i]
                     act_pnl = realized_pnl - trade_entry_realized_pnl
                     if n_trades < max_trades:
+                        trade_mae_arr[n_trades] = current_trade_mae
+                        trade_mfe_arr[n_trades] = current_trade_mfe
+                        trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                        trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                        n_fills_arr[n_trades] = current_trade_fill_count
                         trade_pnls[n_trades] = act_pnl
                         trade_epochs[n_trades] = bar_epoch[i]
                         trade_is_long[n_trades] = 1 if position == 1 else 0
@@ -1259,6 +1438,11 @@ def backtest_kernel(
                         dd = peak_pnl - cum_pnl
                         if dd > max_dd:
                             max_dd = dd
+                    current_trade_mae = 1e30
+                    current_trade_mfe = -1e30
+                    current_trade_mae_epoch = -1.0
+                    current_trade_mfe_epoch = -1.0
+                    current_trade_fill_count = 0
                     position = 0
                     position_qty = 0
                 continue
@@ -1276,8 +1460,18 @@ def backtest_kernel(
                                               position == 1, point_value, commission)
                         realized_pnl += pnl
                         tp_filled[j] = 1
+                        if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                            fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                            fill_pnl_arr[n_trades, current_trade_fill_count] = pnl
+                            fill_reason_arr[n_trades, current_trade_fill_count] = 9  # Profit
+                            current_trade_fill_count += 1
                 act_pnl = realized_pnl - trade_entry_realized_pnl
                 if n_trades < max_trades:
+                    trade_mae_arr[n_trades] = current_trade_mae
+                    trade_mfe_arr[n_trades] = current_trade_mfe
+                    trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                    trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                    n_fills_arr[n_trades] = current_trade_fill_count
                     trade_pnls[n_trades] = act_pnl
                     trade_epochs[n_trades] = bar_epoch[i]
                     trade_is_long[n_trades] = 1 if position == 1 else 0
@@ -1288,6 +1482,11 @@ def backtest_kernel(
                     dd = peak_pnl - cum_pnl
                     if dd > max_dd:
                         max_dd = dd
+                current_trade_mae = 1e30
+                current_trade_mfe = -1e30
+                current_trade_mae_epoch = -1.0
+                current_trade_mfe_epoch = -1.0
+                current_trade_fill_count = 0
                 position = 0
                 position_qty = 0
             continue
@@ -1498,6 +1697,11 @@ def backtest_kernel(
                         position = 1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         current_trade_lost = False
                         any_reversed = False
                         for j in range(num_tp):
@@ -1555,6 +1759,11 @@ def backtest_kernel(
                         position = -1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         current_trade_lost = False
                         any_reversed = False
                         for j in range(num_tp):
@@ -1610,6 +1819,11 @@ def backtest_kernel(
                         position = 1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         current_trade_lost = False
                         any_reversed = False
                         for j in range(num_tp):
@@ -1660,6 +1874,11 @@ def backtest_kernel(
                         position = -1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         current_trade_lost = False
                         any_reversed = False
                         for j in range(num_tp):
@@ -1715,6 +1934,11 @@ def backtest_kernel(
                         position = 1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         current_trade_lost = False
                         any_reversed = False
                         for j in range(num_tp):
@@ -1765,6 +1989,11 @@ def backtest_kernel(
                         position = -1
                         position_qty = size_each * num_tp
                         trade_entry_realized_pnl = realized_pnl
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         current_trade_lost = False
                         any_reversed = False
                         for j in range(num_tp):
@@ -1854,10 +2083,20 @@ def backtest_kernel(
                                                     position == 1, point_value, commission)
                             realized_pnl += pnl_r
                             tp_filled[j] = 1
+                            if n_trades < max_trades and current_trade_fill_count < MAX_FILLS_PER_TRADE:
+                                fill_epoch_arr[n_trades, current_trade_fill_count] = bar_epoch[i]
+                                fill_pnl_arr[n_trades, current_trade_fill_count] = pnl_r
+                                fill_reason_arr[n_trades, current_trade_fill_count] = 10  # Reversal
+                                current_trade_fill_count += 1
                             if pnl_r < 0:
                                 last_loss_epoch = bar_epoch[i]
                     act_pnl = realized_pnl - trade_entry_realized_pnl
                     if n_trades < max_trades:
+                        trade_mae_arr[n_trades] = current_trade_mae
+                        trade_mfe_arr[n_trades] = current_trade_mfe
+                        trade_mae_epoch_arr[n_trades] = current_trade_mae_epoch
+                        trade_mfe_epoch_arr[n_trades] = current_trade_mfe_epoch
+                        n_fills_arr[n_trades] = current_trade_fill_count
                         trade_pnls[n_trades] = act_pnl
                         trade_epochs[n_trades] = bar_epoch[i]
                         trade_is_long[n_trades] = 1 if old_pos == 1 else 0
@@ -1868,6 +2107,11 @@ def backtest_kernel(
                         dd = peak_pnl - cum_pnl
                         if dd > max_dd:
                             max_dd = dd
+                    current_trade_mae = 1e30
+                    current_trade_mfe = -1e30
+                    current_trade_mae_epoch = -1.0
+                    current_trade_mfe_epoch = -1.0
+                    current_trade_fill_count = 0
                     position = 0
                     position_qty = 0
                     
@@ -1946,6 +2190,11 @@ def backtest_kernel(
                         current_trade_lost = False
                         any_reversed = False
                         trade_entry_realized_pnl = realized_pnl
+                        current_trade_mae = 1e30
+                        current_trade_mfe = -1e30
+                        current_trade_mae_epoch = -1.0
+                        current_trade_mfe_epoch = -1.0
+                        current_trade_fill_count = 0
                         for j in range(num_tp):
                             tp_entry[j] = fill_p
                             tp_sl[j] = stop_price
@@ -1961,8 +2210,11 @@ def backtest_kernel(
     # ═════════════════════════════════════════════
     # END OF LOOP — return results
     # ═════════════════════════════════════════════
-    return (trade_pnls[:n_trades], trade_epochs[:n_trades], 
-            trade_is_long[:n_trades], n_trades, realized_pnl, max_dd)
+    return (trade_pnls[:n_trades], trade_epochs[:n_trades],
+            trade_is_long[:n_trades], n_trades, realized_pnl, max_dd,
+            trade_mae_arr[:n_trades], trade_mfe_arr[:n_trades],
+            trade_mae_epoch_arr[:n_trades], trade_mfe_epoch_arr[:n_trades],
+            n_fills_arr[:n_trades], fill_epoch_arr[:n_trades, :], fill_pnl_arr[:n_trades, :], fill_reason_arr[:n_trades, :])
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1986,7 +2238,7 @@ def run_fast_backtest(bar_arrays, ind_arrays, int_p, float_p, bool_p, min_bars):
     Returns:
         dict with 'stats' and 'trades' matching _build_results_lite() format
     """
-    trade_pnls, trade_epochs, trade_is_long, n_trades, realized_pnl, max_dd = backtest_kernel(
+    out = backtest_kernel(
         bar_arrays['open'], bar_arrays['high'], bar_arrays['low'],
         bar_arrays['close'], bar_arrays['volume'],
         bar_arrays['hour'], bar_arrays['minute'], bar_arrays['second'],
@@ -1997,6 +2249,9 @@ def run_fast_backtest(bar_arrays, ind_arrays, int_p, float_p, bool_p, min_bars):
         int_p, float_p, bool_p,
         min_bars,
     )
+    (trade_pnls, trade_epochs, trade_is_long, n_trades, realized_pnl, max_dd,
+     trade_mae_arr, trade_mfe_arr, trade_mae_epoch_arr, trade_mfe_epoch_arr,
+     n_fills_arr, fill_epoch_arr, fill_pnl_arr, fill_reason_arr) = out
     
     if n_trades == 0:
         return {"stats": {}, "trades": []}
@@ -2059,20 +2314,50 @@ def run_fast_backtest(bar_arrays, ind_arrays, int_p, float_p, bool_p, min_bars):
         "total_commission": round(total_commission, 2),
     }
     
-    # Minimal trade list for scoring/validation splits
+    # Reason code → string for fills (Daily Signature MC)
+    _reason_str = ("TP1", "TP2", "TP3", "TP4", "TP5", "SL", "BulenoxTrailingDD",
+                   "DailyLossLimit", "SessionClose", "ProfitTarget", "Reversal")
+    
+    # Trade list with fills, MAE, MFE for Daily Signature MC (match Funded Stats)
     trade_list = []
     for i in range(n_trades):
-        # Convert epoch to datetime string for exit_time
         epoch = trade_epochs[i]
         try:
             dt = datetime.fromtimestamp(epoch)
             exit_str = dt.strftime("%Y-%m-%d %H:%M")
         except (OSError, ValueError, OverflowError):
             exit_str = ""
-        trade_list.append({
+        rec = {
             "pnl": round(float(trade_pnls[i]), 2),
             "exit_time": exit_str,
-        })
+        }
+        if trade_mae_arr[i] < 1e29:
+            rec["mae"] = round(float(trade_mae_arr[i]), 2)
+            try:
+                rec["mae_time"] = datetime.fromtimestamp(trade_mae_epoch_arr[i]).strftime("%Y-%m-%d %H:%M")
+            except (OSError, ValueError, OverflowError):
+                rec["mae_time"] = ""
+        if trade_mfe_arr[i] > -1e29:
+            rec["mfe"] = round(float(trade_mfe_arr[i]), 2)
+            try:
+                rec["mfe_time"] = datetime.fromtimestamp(trade_mfe_epoch_arr[i]).strftime("%Y-%m-%d %H:%M")
+            except (OSError, ValueError, OverflowError):
+                rec["mfe_time"] = ""
+        n_f = int(n_fills_arr[i])
+        if n_f > 0:
+            fills = []
+            cum = 0.0
+            for k in range(n_f):
+                cum += float(fill_pnl_arr[i, k])
+                try:
+                    t_str = datetime.fromtimestamp(fill_epoch_arr[i, k]).strftime("%Y-%m-%d %H:%M")
+                except (OSError, ValueError, OverflowError):
+                    t_str = ""
+                rcode = int(fill_reason_arr[i, k])
+                reason = _reason_str[rcode] if 0 <= rcode < len(_reason_str) else "FILL"
+                fills.append({"time": t_str, "pnl": round(float(fill_pnl_arr[i, k]), 2), "reason": reason})
+            rec["fills"] = fills
+        trade_list.append(rec)
     
     return {"stats": stats, "trades": trade_list}
 
