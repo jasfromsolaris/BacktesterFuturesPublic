@@ -465,7 +465,7 @@ def apply_bundled_update(download_url: str):
                 f'if not exist "%TARGET_DIR%\\webview_data" mkdir "%TARGET_DIR%\\webview_data"\n'
                 f'if not exist "%TARGET_DIR%\\saved_backtests" mkdir "%TARGET_DIR%\\saved_backtests"\n'
                 f'if not exist "%TARGET_DIR%\\optimizer_templates" mkdir "%TARGET_DIR%\\optimizer_templates"\n'
-                f'start "" "%TARGET_DIR%\\{exe_name}"\n'
+                f'start "" /D "%TARGET_DIR%" "%TARGET_DIR%\\{exe_name}"\n'
                 f"timeout /t 2 /nobreak >NUL\n"
                 f'rmdir /s /q "%TMPDIR%"\n',
                 encoding="utf-8",

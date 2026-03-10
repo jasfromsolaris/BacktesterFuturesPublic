@@ -26,12 +26,25 @@ def _webview_storage_path():
     return Path(__file__).resolve().parent / "webview_data"
 
 
-# Fix path for PyInstaller bundles
+# Fix path for PyInstaller bundles and for any launch from a different cwd
+_script_dir = Path(__file__).resolve().parent
 if hasattr(sys, "_MEIPASS"):
     sys.path.insert(0, sys._MEIPASS)
     if hasattr(sys, "frozen"):
-        exe_dir = Path(sys.executable).parent
+        exe_dir = Path(sys.executable).resolve().parent
         sys.path.insert(0, str(exe_dir))
+        # Always use exe directory as cwd so the app works regardless of launch folder (e.g. after update)
+        try:
+            os.chdir(exe_dir)
+        except OSError:
+            pass
+else:
+    # Non-frozen: ensure app can be imported even when cwd is not the project root
+    if str(_script_dir) not in sys.path:
+        sys.path.insert(0, str(_script_dir))
+
+# Import app at module level so the frozen exe always has it (PyInstaller traces and bundles it)
+import app
 
 PORT = int(os.environ.get("PORT", "8000"))
 HOST = "127.0.0.1"
@@ -43,14 +56,10 @@ def _run_server():
     os.environ["ENVIRONMENT"] = "production"
     os.environ["SUPABASE_URL"] = "https://gvxjvbxrblhmheewweqk.supabase.co"
     os.environ["SUPABASE_ANON_KEY"] = "sb_publishable_MGAChMAH7l_2zC-XsYHnuA_2lUXgBhO"
-    try:
-        import app
-        app_instance = app.app
-        config = uvicorn.Config(app_instance, host=HOST, port=PORT, log_level="error", reload=False)
-        server = uvicorn.Server(config)
-        server.run()
-    except ImportError:
-        uvicorn.run("app:app", host=HOST, port=PORT, log_level="error", reload=False)
+    app_instance = app.app
+    config = uvicorn.Config(app_instance, host=HOST, port=PORT, log_level="error", reload=False)
+    server = uvicorn.Server(config)
+    server.run()
 
 
 def _wait_for_server(timeout=60):

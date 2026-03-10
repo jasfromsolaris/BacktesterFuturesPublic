@@ -86,7 +86,7 @@ def _normalize_params_for_strategy(params_dict: dict) -> dict:
 
 # ── Import Monte Carlo simulation ──
 from monte_carlo_prop import (
-    PropFirmParams, run_monte_carlo_from_daily_pnl, SimulationResults,
+    PropFirmParams, SimulationResults,
     build_daily_signatures_from_trades_json,
     run_monte_carlo_from_daily_signatures,
 )
@@ -277,17 +277,24 @@ def _load_data_background():
             warmup_kernel()
             print(f"  Numba kernel ready in {time.time()-t2:.1f}s")
             
-            # Warmup Monte Carlo Numba (JIT compile for MC objectives)
+            # Warmup Monte Carlo Numba (JIT compile for MC / Funded Stats)
             try:
-                from monte_carlo_numba import run_monte_carlo_fast
-                _ = run_monte_carlo_fast(
-                    {"2024-01-01": 100.0}, 100, 30, 365, 50000, 2500, 3000,
-                    52600, 50100, 1000, 1500, 0.4, 40, 150
+                from monte_carlo_numba import run_monte_carlo_signatures_fast
+                import numpy as np
+                # Minimal signature-style arrays to trigger JIT
+                _ = run_monte_carlo_signatures_fast(
+                    np.array([[0, 1]], dtype=np.int32),
+                    np.array([100.0, -50.0], dtype=np.float64),
+                    np.array([0, 1, 2], dtype=np.int32),
+                    np.array([50.0, 100.0, -50.0], dtype=np.float64),
+                    np.array([0, 1, 1], dtype=np.int8),
+                    {"starting_balance": 50000.0, "profit_target": 3000.0, "trailing_drawdown": 2500.0},
+                    "bulenox50k",
                 )
                 print("  Monte Carlo Numba warmup done")
             except Exception:
                 pass
-        
+
         print(f"  Range: {data_info.get('start_date')} -> {data_info.get('end_date')}")
         print("  Ready.")
         data_ready = True
@@ -1930,6 +1937,7 @@ async def api_prop_sim(request: Request):
       funded_trades: JSON trade list for funded/master phase (optional, defaults to eval_trades)
       ... plus all PropFirmParams fields
     """
+    global _last_prop_sim_result
     body = await request.json()
     
     # Get eval trades (for qualification phase)
@@ -2003,7 +2011,6 @@ async def api_prop_sim(request: Request):
             params
         )
         if isinstance(result, dict) and "error" not in result:
-            global _last_prop_sim_result
             _last_prop_sim_result = result
         return result
     except Exception as e:
@@ -2378,23 +2385,6 @@ def _build_results_lite(bt: BananaBacktester) -> dict:
     return {"stats": stats, "trades": trade_list}
 
 
-def _aggregate_trades_json_to_daily_pnl(trades_json: list) -> dict:
-    """Convert JSON trade list to daily PnL dict.
-    
-    Each trade has: { exit_time: "YYYY-MM-DD HH:MM", pnl: float, ... }
-    Returns: Dict[str, float] mapping date (YYYY-MM-DD) to total PnL
-    """
-    from collections import defaultdict
-    daily_pnl = defaultdict(float)
-    for trade in trades_json:
-        exit_time = trade.get("exit_time", "")
-        pnl = trade.get("pnl", 0.0)
-        if exit_time and pnl is not None:
-            date_str = exit_time[:10]  # "YYYY-MM-DD HH:MM" → "YYYY-MM-DD"
-            daily_pnl[date_str] += pnl
-    return dict(daily_pnl)
-
-
 def _run_prop_sim_from_trades_json(
     eval_trades_json: list,
     funded_trades_json: list,
@@ -2406,23 +2396,14 @@ def _run_prop_sim_from_trades_json(
     phases. If funded_trades_json is None or empty, eval trades are used for both.
     """
     t0 = time.time()
-    
-    # Build daily PnL for eval phase
-    eval_daily_pnl = _aggregate_trades_json_to_daily_pnl(eval_trades_json)
-    if not eval_daily_pnl:
-        return {"error": "No valid eval trade data to simulate from."}
 
-    # Require daily signatures (trade-level data) for Monte Carlo; no daily-PnL fallback
     eval_signatures = build_daily_signatures_from_trades_json(eval_trades_json)
     if not eval_signatures:
-        return {"error": "Trade-level data required for Monte Carlo. No daily signatures could be built from the provided eval trades (ensure trades have exit_time and valid trade data)."}
+        return {"error": "No valid eval trade data for Monte Carlo. Build daily signatures from trades with exit_time and pnl (or total_pnl)."}
 
     funded_signatures = None
-    funded_daily_pnl = None
     if funded_trades_json and len(funded_trades_json) > 0:
         funded_signatures = build_daily_signatures_from_trades_json(funded_trades_json)
-        if funded_signatures:
-            funded_daily_pnl = {}  # metadata: separate funded data used
 
     results = run_monte_carlo_from_daily_signatures(
         eval_signatures, params,
@@ -2431,9 +2412,8 @@ def _run_prop_sim_from_trades_json(
         funded_block_len=5,
     )
     elapsed = time.time() - t0
-    
-    # Metadata so UI can confirm which data was used for each phase
-    funded_same_as_eval = funded_daily_pnl is None
+
+    funded_same_as_eval = funded_signatures is None
     output = {
         "qualification": results.qualification,
         "eval_curves": results.eval_curves,
@@ -2503,6 +2483,18 @@ _opt_mc_only_objectives = frozenset({
 # Caches (reset per optimization run)
 _opt_indicator_cache = {}    # ind_key → (Indicators, ind_arrays)
 _opt_result_cache = {}       # combo_key → result dict
+
+# MaxDailyDrawdown cap per prop firm (strategy must not exceed firm's limit). Used by agent and docs.
+PROP_FIRM_MAX_DAILY_DRAWDOWN_CAP = {
+    "bulenox50k": 2500,
+    "lucidpro50k": 1200,
+    "lucidblack50k": 2000,
+    "lucidflex50k": 2000,
+    "tradeifyselect50kflex": 2000,
+    "tradeifyselect50kdaily": 1000,
+    "tradeifygrowth50k": 1250,
+    "apexeod50k": 1000,
+}
 
 # Prop firm template presets for optimizer MC (same as Funded Stats templates)
 OPTIMIZER_PROP_TEMPLATES = {
@@ -2894,6 +2886,7 @@ def evaluate_combo(combo_dict):
     for ProcessPoolExecutor.
     """
     global _opt_result_cache, _opt_indicator_cache, _opt_indicator_cache_lock, _opt_indicator_compute_semaphore
+    global _mc_logged_reasons
 
     # Fast path: exact duplicate detection
     # Return a copy so the optimizer can set r['params'] = combo per trial without
@@ -2988,83 +2981,43 @@ def evaluate_combo(combo_dict):
     else:
         metrics["sharpe"] = metrics["sortino"] = metrics["calmar"] = 0
 
-    # MC simulation (if needed). Bulenox: use same path as Funded Stats (attempt/block bootstrap) so results match.
+    # MC simulation (if needed). Use same path as Funded Stats for all templates (signatures + block bootstrap) so optimizer and Funded Stats match.
     mc_ran = False
-    global _mc_logged_reasons
     if _opt_needs_mc and bt_trades > 0:
         trade_list = result.get("trades", [])
         prop_p = _opt_prop_params if _opt_prop_params is not None else PropFirmParams(num_simulations=_opt_mc_sims)
-        if _opt_prop_template == "bulenox50k":
-            # Same MC as Funded Stats page: attempt or block bootstrap from trades (preserves correlation)
+        if _opt_prop_template:
             params_dict = asdict(prop_p)
-            params_dict["template_id"] = "bulenox50k"
-            params_bulenox = PropFirmParams(**params_dict)
-            sim_result = _run_prop_sim_from_trades_json(trade_list, trade_list, params_bulenox)
-            if "error" not in sim_result:
-                mc_ran = True
-                q = sim_result["qualification"]
-                p = sim_result["payouts"]
-                m = sim_result["master_survival"]
-                metrics["mc_pass_rate"]         = float(q.get("pass_rate", 0) or 0)
-                metrics["mc_avg_days_to_pass"]  = float(q.get("avg_days_to_pass", 0) or 0)
-                metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
-                if _opt_objective == "mc_pass_rate" and (metrics["mc_pass_rate"] == 0 or metrics["mc_pass_rate"] == 0.0):
-                    if "mc_pass_rate_debug" not in _mc_logged_reasons:
-                        _mc_logged_reasons.add("mc_pass_rate_debug")
-                        print(f"[OPTIMIZER MC DEBUG] CPU: qualification keys={list(q.keys())!r}, q['pass_rate']={q.get('pass_rate')!r} (type={type(q.get('pass_rate')).__name__})")
-                metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
-                metrics["mc_pct_getting_4th_payout"] = p.get("pct_accounts_with_4_payouts", 0)
-                metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
-                metrics["mc_avg_days_to_first_payout"] = p.get("avg_days_to_1_payout", 0)
-                metrics["mc_avg_days_to_4th_payout"] = p.get("avg_days_to_4_payout", 0)
-                metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
-                metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
-                metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
-                metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
-                metrics["mc_roi"]               = p.get("first_payout_roi", 0)
-                metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
-            else:
-                if "prop_sim_error_cpu" not in _mc_logged_reasons:
-                    _mc_logged_reasons.add("prop_sim_error_cpu")
-                    print("[OPTIMIZER MC] Bulenox prop_sim error:", sim_result.get("error", "?"))
+            params_dict["template_id"] = _opt_prop_template
+            prop_p = PropFirmParams(**params_dict)
+        sim_result = _run_prop_sim_from_trades_json(trade_list, trade_list, prop_p)
+        if "error" not in sim_result:
+            mc_ran = True
+            q = sim_result["qualification"]
+            p = sim_result["payouts"]
+            m = sim_result["master_survival"]
+            metrics["mc_pass_rate"]         = float(q.get("pass_rate", 0) or 0)
+            metrics["mc_avg_days_to_pass"]  = float(q.get("avg_days_to_pass", 0) or 0)
+            metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
+            if _opt_objective == "mc_pass_rate" and (metrics["mc_pass_rate"] == 0 or metrics["mc_pass_rate"] == 0.0):
+                if "mc_pass_rate_debug" not in _mc_logged_reasons:
+                    _mc_logged_reasons.add("mc_pass_rate_debug")
+                    print(f"[OPTIMIZER MC DEBUG] CPU: qualification keys={list(q.keys())!r}, q['pass_rate']={q.get('pass_rate')!r} (type={type(q.get('pass_rate')).__name__})")
+            metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
+            metrics["mc_pct_getting_4th_payout"] = p.get("pct_accounts_with_4_payouts", 0)
+            metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
+            metrics["mc_avg_days_to_first_payout"] = p.get("avg_days_to_1_payout", 0)
+            metrics["mc_avg_days_to_4th_payout"] = p.get("avg_days_to_4_payout", 0)
+            metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
+            metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
+            metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
+            metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
+            metrics["mc_roi"]               = p.get("first_payout_roi", 0)
+            metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
         else:
-            daily_pnl = _aggregate_trades_json_to_daily_pnl(trade_list)
-            if not daily_pnl:
-                if "daily_pnl_empty_cpu" not in _mc_logged_reasons:
-                    _mc_logged_reasons.add("daily_pnl_empty_cpu")
-                    print("[OPTIMIZER MC] CPU: MC skipped — daily_pnl empty (trades missing exit_time or pnl?)")
-            else:
-                from monte_carlo_prop import run_monte_carlo_from_daily_pnl_fast
-                mc_r = run_monte_carlo_from_daily_pnl_fast(daily_pnl, prop_p)
-                if mc_r is None:
-                    mc_r = run_monte_carlo_from_daily_pnl(daily_pnl, prop_p)
-                if mc_r is None:
-                    if "mc_r_none_cpu" not in _mc_logged_reasons:
-                        _mc_logged_reasons.add("mc_r_none_cpu")
-                        print("[OPTIMIZER MC] CPU: MC failed — run_monte_carlo returned None (Numba unavailable or error)")
-                else:
-                    mc_ran = True
-                    q = mc_r.qualification
-                    p = mc_r.payouts
-                    m = mc_r.master_survival
-                    metrics["mc_pass_rate"]         = float(q.get("pass_rate", 0) or 0)
-                    metrics["mc_avg_days_to_pass"]  = float(q.get("avg_days_to_pass", 0) or 0)
-                    metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
-                    if _opt_objective == "mc_pass_rate" and (metrics["mc_pass_rate"] == 0 or metrics["mc_pass_rate"] == 0.0):
-                        if "mc_pass_rate_debug" not in _mc_logged_reasons:
-                            _mc_logged_reasons.add("mc_pass_rate_debug")
-                            print(f"[OPTIMIZER MC DEBUG] CPU: qualification keys={list(q.keys())!r}, q['pass_rate']={q.get('pass_rate')!r} (type={type(q.get('pass_rate')).__name__})")
-                    metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
-                    metrics["mc_pct_getting_4th_payout"] = p.get("pct_accounts_with_4_payouts", 0)
-                    metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
-                    metrics["mc_avg_days_to_first_payout"] = p.get("avg_days_to_1_payout", 0)
-                    metrics["mc_avg_days_to_4th_payout"] = p.get("avg_days_to_4_payout", 0)
-                    metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
-                    metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
-                    metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
-                    metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
-                    metrics["mc_roi"]               = p.get("first_payout_roi", 0)
-                    metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
+            if "prop_sim_error_cpu" not in _mc_logged_reasons:
+                _mc_logged_reasons.add("prop_sim_error_cpu")
+                print("[OPTIMIZER MC] prop_sim error:", sim_result.get("error", "?"))
     elif _opt_needs_mc and bt_trades == 0:
         if "0_trades_cpu" not in _mc_logged_reasons:
             _mc_logged_reasons.add("0_trades_cpu")
@@ -3436,6 +3389,7 @@ async def api_optimize(request: Request):
     global _opt_cpcv_groups, _opt_cpcv_test, _opt_cpcv_purge, _opt_cpcv_embargo
     global _opt_min_trades
     global _opt_indicator_cache, _opt_vwap_cache, _opt_result_cache
+    global _opt_run_max_result_cache, _opt_run_max_indicator_cache, _mc_logged_reasons
 
     # ── Progress callback setup (early so we can log initialization) ──
     t0 = time.time()
@@ -3546,7 +3500,6 @@ async def api_optimize(request: Request):
             return JSONResponse(status_code=400, content={"error": "No parameters to optimize."})
 
         # Apply memory limit: from Settings, or auto-cap to ~40% of available RAM
-        global _opt_run_max_result_cache, _opt_run_max_indicator_cache
         _opt_run_max_result_cache = None
         _opt_run_max_indicator_cache = None
         try:
@@ -3746,7 +3699,6 @@ async def api_optimize(request: Request):
                 add_log(f"Prop firm template: {prop_firm_template}", "info")
             if objective == "custom":
                 add_log("Custom formula may use MC metrics (mc_pass_rate, mc_avg_days_to_pass, etc.)", "info")
-            global _mc_logged_reasons
             _mc_logged_reasons = set()
 
         # ── Load data file if specified, otherwise use global bars ──
@@ -4250,11 +4202,25 @@ AGENT_SYSTEM_PROMPT = """You are an optimization assistant for BananaAlgo, a fut
 ## Rules (follow strictly)
 - **Never hallucinate.** Only state facts that come from tool results or from get_context. Do not invent preset names, IDs, numbers, file names, or metrics. If you do not have information, say "I don't have that information" or "Call get_context / load_saved_settings first so I can see the current presets and data."
 - **Verify before acting.** Before loading, saving, or optimizing, use get_context or load_saved_settings to confirm preset names and IDs. If the user's preset name is ambiguous, list the matching options from get_context and ask which one they mean, or use the exact name from the context.
+- **Prop firm caps:** When the user says "create a strategy for [X] prop firm" or "optimize for Bulenox / LucidPro / Tradeify / APEX / etc.", cap strategy params to that firm's limits. **MaxDailyDrawdown (and any dollar SL) must be ≤ the firm's daily loss or drawdown limit**—never higher, or the firm will close the account first. Use the table below.
 - **Quote tool output.** When reporting numbers (pass rate, PnL, trades, etc.), base them only on the last tool response. Do not infer or extrapolate values that were not returned.
 - **You may call multiple tools in sequence** when the user's goal requires it (e.g. run_optimization then save_settings with the best result in the same turn). Do not assume results of tools you have not yet called.
 
+## Prop firm rules (MaxDailyDrawdown cap per firm)
+When suggesting or optimizing params for a specific prop firm, set MaxDailyDrawdown ≤ the cap below. Full reference: docs/prop_firm_rules.md.
+| template_id | MaxDailyDrawdown cap | Notes |
+|-------------|----------------------|--------|
+| bulenox50k | 2500 | No daily loss limit; intraday trailing 2500 |
+| lucidpro50k | 1200 | Daily loss limit 1200 |
+| lucidblack50k | 2000 | EOD MLL 2000, no DLL |
+| lucidflex50k | 2000 | EOD MLL 2000 |
+| tradeifyselect50kflex | 2000 | EOD MLL 2000 |
+| tradeifyselect50kdaily | 1000 | Daily loss limit 1000 |
+| tradeifygrowth50k | 1250 | Daily loss limit 1250 |
+| apexeod50k | 1000 | Daily loss limit 1000 |
+
 ## What you have access to
-- get_context: Current app state (saved presets with id/name and summary stats, optimizer status, data info, strategy_param_names, and last_funded_run when available). last_funded_run is the full result of the last Funded Stats simulation (from the UI or run_prop_sim) and includes both qualification and funded-phase stats (payouts, master_survival, breakeven_roi). Call this first when the user asks about presets, current state, or funded statistics.
+- get_context: Current app state (saved presets with id/name and summary stats, optimizer status, data info, strategy_param_names, prop_firm_caps, and last_funded_run when available). prop_firm_caps is a dict of template_id → max MaxDailyDrawdown (e.g. bulenox50k→2500, lucidpro50k→1200, tradeifyselect50kdaily→1000); use it to cap params when the user targets a prop firm. last_funded_run is the full result of the last Funded Stats simulation (from the UI or run_prop_sim) and includes both qualification and funded-phase stats (payouts, master_survival, breakeven_roi). Call this first when the user asks about presets, current state, or funded statistics.
 - load_saved_settings(name): Load a preset by name (partial match). Returns params and backtest data. Use exact or unambiguous names from get_context.
 - run_backtest(params, data_file?): Run a backtest. Use params from load_saved_settings or valid StrategyParams keys (see get_context strategy_param_names).
 - run_prop_sim: Monte Carlo (funded stats). Prefer preset_name so the server loads trades. Optional prop_firm_template: bulenox50k, lucidpro50k, lucidblack50k, lucidflex50k, tradeifyselect50kflex. Returns both evaluation (qualification: pass_rate, avg_days_to_pass) and full funded-phase statistics: payouts (e.g. pct_accounts_with_1_payouts, avg_amount_1_payout, first_payout_roi, cost_to_first_payout), master_survival, breakeven_roi. When the user asks for funded stats, run this (or use get_context.last_funded_run if they already ran the simulation) and report all of these, not only pass_rate.
@@ -4339,11 +4305,13 @@ async def get_agent_context():
         "saved_backtests": backtests,
         "optimizer": _sanitize_for_json(opt),
         "strategy_param_names": list(asdict(StrategyParams()).keys()),
+        "prop_firm_caps": PROP_FIRM_MAX_DAILY_DRAWDOWN_CAP,
     }
 
 
 def _agent_execute_tool(name: str, args: dict) -> dict:
     """Execute an agent tool and return result dict."""
+    global _last_prop_sim_result
     if name == "get_context":
         saved_dir = _agent_saved_dir()
         backtests = []
@@ -4373,6 +4341,7 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
             "saved_backtests": backtests,
             "optimizer": _sanitize_for_json(opt),
             "strategy_param_names": list(asdict(StrategyParams()).keys()),
+            "prop_firm_caps": PROP_FIRM_MAX_DAILY_DRAWDOWN_CAP,
         }
         if _last_prop_sim_result and isinstance(_last_prop_sim_result, dict) and "error" not in _last_prop_sim_result:
             out["last_funded_run"] = _sanitize_for_json(_last_prop_sim_result)
@@ -4489,7 +4458,6 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
         try:
             result = _run_prop_sim_from_trades_json(eval_trades, funded_trades, params)
             if isinstance(result, dict) and "error" not in result:
-                global _last_prop_sim_result
                 _last_prop_sim_result = result
             return _sanitize_for_json(result)
         except Exception as e:

@@ -1,102 +1,214 @@
 """
 Numba JIT-compiled Monte Carlo simulation for prop firm evaluation.
 
-Provides 10-50x speedup over Python implementation when used for optimizer
-objectives. Uses parallel execution (prange) for additional speedup.
+Signature-based path (block bootstrap + intraday replay); same logic as
+run_monte_carlo_from_daily_signatures. Uses parallel execution (prange).
 """
 import numpy as np
 from numba import njit, prange
-from typing import Dict, Optional, Tuple
+from typing import Optional, Tuple
 
-# Type-compatible constants
-_INT32 = np.int32
-_FLOAT64 = np.float64
+
+# ─── Signature-based MC (block bootstrap + intraday replay); same logic as run_monte_carlo_from_daily_signatures ───
+
+@njit(cache=True, fastmath=True)
+def _replay_qual_bulenox_one(
+    path_row: np.ndarray,
+    max_days: int,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
+    event_is_close: np.ndarray,
+    starting_balance: float,
+    profit_target: float,
+    trailing_drawdown: float,
+) -> Tuple[int, int, int, int, int, int, int, float, float, float]:
+    """
+    Replay one qualification (Bulenox intraday). path_row = path_indices[i, :].
+    Returns: (passed, blown, timed_out, days_to_pass, days_to_blow, trades_to_pass, trades_to_blow, peak_dd, worst_dd_survived, final_balance)
+    """
+    balance = starting_balance
+    peak = balance
+    target = starting_balance + profit_target
+    dd = trailing_drawdown
+    trade_count = 0
+    worst_dd_survived = 0.0
+    for t in range(max_days):
+        d = path_row[t]
+        day_start = balance
+        start_idx = day_event_offset[d]
+        end_idx = day_event_offset[d + 1]
+        for e in range(start_idx, end_idx):
+            val = event_vals[e]
+            balance_at = day_start + val
+            if event_is_close[e]:
+                trade_count += 1
+            if balance_at > peak:
+                peak = balance_at
+            drawdown = peak - balance_at
+            if drawdown > worst_dd_survived:
+                worst_dd_survived = drawdown
+            if balance_at <= peak - dd:
+                return (0, 1, 0, 0, t + 1, 0, trade_count, peak - balance_at, worst_dd_survived, balance_at)
+            if balance_at >= target:
+                return (1, 0, 0, t + 1, 0, trade_count, 0, peak - balance_at, worst_dd_survived, balance_at)
+        balance = day_start + day_net[d]
+        drawdown = peak - balance
+        if drawdown > worst_dd_survived:
+            worst_dd_survived = drawdown
+    return (0, 0, 1, 0, 0, 0, 0, peak - balance, worst_dd_survived, balance)
 
 
 @njit(cache=True, fastmath=True)
-def _simulate_qualification_one(
-    daily_pnl_arr: np.ndarray,
-    n_days: int,
+def _replay_qual_eod_one(
+    path_row: np.ndarray,
+    max_days: int,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
+    event_is_close: np.ndarray,
     starting_balance: float,
-    trailing_drawdown: float,
     profit_target: float,
-    seed: int,
-) -> Tuple[int, int, int, int, float, float, float]:
+    max_loss_limit: float,
+    dll_cap: float,
+) -> Tuple[int, int, int, int, int, int, int, float, float, float]:
     """
-    Simulate one qualification attempt (Bulenox-style).
-    Uses all-time-peak trailing stop so blown = balance <= (peak - trailing_drawdown).
-    Returns: (passed, blown, timed_out, days_to_pass_or_blow, peak_dd, worst_dd_survived, final_balance)
+    EOD qual: peak updates only at EOD. breach = balance < peak - MLL. dll_cap >= 0 caps daily loss (no blow); use -1 for no cap.
+    Returns same as _replay_qual_bulenox_one.
     """
-    if len(daily_pnl_arr) == 0:
-        return (0, 0, 1, 0, 0.0, 0.0, starting_balance)
-
-    np.random.seed(seed)
     balance = starting_balance
-    peak_balance = balance
-    target_balance = starting_balance + profit_target
+    peak = balance
+    target = starting_balance + profit_target
+    mll = max_loss_limit
+    trade_count = 0
     worst_dd_survived = 0.0
-
-    for day in range(1, n_days + 1):
-        idx = np.random.randint(0, len(daily_pnl_arr))
-        day_pnl = daily_pnl_arr[idx]
-        balance += day_pnl
-
-        if balance > peak_balance:
-            peak_balance = balance
-
-        # Trailing drawdown from all-time peak (same as Python Bulenox sim)
-        trailing_stop = peak_balance - trailing_drawdown
-        if balance <= trailing_stop:
-            return (0, 1, 0, day, peak_balance - balance, worst_dd_survived, balance)
-
-        if balance >= target_balance:
-            return (1, 0, 0, day, peak_balance - balance, worst_dd_survived, balance)
-
-        dd = peak_balance - balance
-        if dd > worst_dd_survived:
-            worst_dd_survived = dd
-
-    return (0, 0, 1, n_days, peak_balance - balance, worst_dd_survived, balance)
+    for t in range(max_days):
+        d = path_row[t]
+        day_start = balance
+        start_idx = day_event_offset[d]
+        end_idx = day_event_offset[d + 1]
+        day_balance = day_start
+        for e in range(start_idx, end_idx):
+            val = event_vals[e]
+            balance_at = day_start + val
+            if event_is_close[e]:
+                trade_count += 1
+            drawdown = peak - balance_at
+            if drawdown > worst_dd_survived:
+                worst_dd_survived = drawdown
+            if dll_cap >= 0.0 and (day_start - balance_at) >= dll_cap:
+                balance_at = day_start - dll_cap
+                day_balance = balance_at
+                break
+            if balance_at < peak - mll:
+                return (0, 1, 0, 0, t + 1, 0, trade_count, peak - balance_at, worst_dd_survived, balance_at)
+            if balance_at >= target:
+                return (1, 0, 0, t + 1, 0, trade_count, 0, peak - balance_at, worst_dd_survived, balance_at)
+            day_balance = balance_at
+        balance = day_start + day_net[d]
+        drawdown_eod = peak - balance
+        if drawdown_eod > worst_dd_survived:
+            worst_dd_survived = drawdown_eod
+        if balance > peak:
+            peak = balance
+    return (0, 0, 1, 0, 0, 0, 0, peak - balance, worst_dd_survived, balance)
 
 
 @njit(cache=True, fastmath=True, parallel=True)
-def _run_qualification_parallel(
-    daily_pnl_arr: np.ndarray,
-    n_sims: int,
-    max_qual_days: int,
+def _run_qual_signatures_bulenox(
+    path_indices: np.ndarray,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
+    event_is_close: np.ndarray,
     starting_balance: float,
-    trailing_drawdown: float,
     profit_target: float,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Run qualification simulations in parallel.
-    Returns: (passed_arr, blown_arr, days_arr, peak_dd_arr, final_balance_arr)
-    """
-    passed = np.zeros(n_sims, dtype=np.int8)
-    blown = np.zeros(n_sims, dtype=np.int8)
-    days_result = np.zeros(n_sims, dtype=np.int32)
-    peak_dd = np.zeros(n_sims, dtype=np.float64)
-    final_balance = np.zeros(n_sims, dtype=np.float64)
-
-    for i in prange(n_sims):
-        p, b, _, d, pd, _, fb = _simulate_qualification_one(
-            daily_pnl_arr, max_qual_days,
-            starting_balance, trailing_drawdown, profit_target,
-            i,
+    trailing_drawdown: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Run qualification Bulenox for all sims. path_indices (num_sims, max_days)."""
+    num_sims = path_indices.shape[0]
+    max_days = path_indices.shape[1]
+    passed = np.zeros(num_sims, dtype=np.int8)
+    blown = np.zeros(num_sims, dtype=np.int8)
+    timed_out = np.zeros(num_sims, dtype=np.int8)
+    days_to_pass = np.zeros(num_sims, dtype=np.int32)
+    days_to_blow = np.zeros(num_sims, dtype=np.int32)
+    trades_to_pass = np.zeros(num_sims, dtype=np.int32)
+    trades_to_blow = np.zeros(num_sims, dtype=np.int32)
+    peak_dd = np.zeros(num_sims, dtype=np.float64)
+    worst_dd = np.zeros(num_sims, dtype=np.float64)
+    final_balance = np.zeros(num_sims, dtype=np.float64)
+    for i in prange(num_sims):
+        p, b, to, dpass, dblow, tpass, tblow, pd, wd, fb = _replay_qual_bulenox_one(
+            path_indices[i], max_days, day_net, day_event_offset, event_vals, event_is_close,
+            starting_balance, profit_target, trailing_drawdown,
         )
         passed[i] = p
         blown[i] = b
-        days_result[i] = d
+        timed_out[i] = to
+        days_to_pass[i] = dpass
+        days_to_blow[i] = dblow
+        trades_to_pass[i] = tpass
+        trades_to_blow[i] = tblow
         peak_dd[i] = pd
+        worst_dd[i] = wd
         final_balance[i] = fb
+    return passed, blown, timed_out, days_to_pass, days_to_blow, trades_to_pass, trades_to_blow, peak_dd, worst_dd, final_balance
 
-    return passed, blown, days_result, peak_dd, final_balance
+
+@njit(cache=True, fastmath=True, parallel=True)
+def _run_qual_signatures_eod(
+    path_indices: np.ndarray,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
+    event_is_close: np.ndarray,
+    starting_balance: float,
+    profit_target: float,
+    max_loss_limit: float,
+    dll_cap: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Run qualification EOD for all sims."""
+    num_sims = path_indices.shape[0]
+    max_days = path_indices.shape[1]
+    passed = np.zeros(num_sims, dtype=np.int8)
+    blown = np.zeros(num_sims, dtype=np.int8)
+    timed_out = np.zeros(num_sims, dtype=np.int8)
+    days_to_pass = np.zeros(num_sims, dtype=np.int32)
+    days_to_blow = np.zeros(num_sims, dtype=np.int32)
+    trades_to_pass = np.zeros(num_sims, dtype=np.int32)
+    trades_to_blow = np.zeros(num_sims, dtype=np.int32)
+    peak_dd = np.zeros(num_sims, dtype=np.float64)
+    worst_dd = np.zeros(num_sims, dtype=np.float64)
+    final_balance = np.zeros(num_sims, dtype=np.float64)
+    for i in prange(num_sims):
+        p, b, to, dpass, dblow, tpass, tblow, pd, wd, fb = _replay_qual_eod_one(
+            path_indices[i], max_days, day_net, day_event_offset, event_vals, event_is_close,
+            starting_balance, profit_target, max_loss_limit, dll_cap,
+        )
+        passed[i] = p
+        blown[i] = b
+        timed_out[i] = to
+        days_to_pass[i] = dpass
+        days_to_blow[i] = dblow
+        trades_to_pass[i] = tpass
+        trades_to_blow[i] = tblow
+        peak_dd[i] = pd
+        worst_dd[i] = wd
+        final_balance[i] = fb
+    return passed, blown, timed_out, days_to_pass, days_to_blow, trades_to_pass, trades_to_blow, peak_dd, worst_dd, final_balance
+
+
+_MAX_PAYOUTS = 10
 
 
 @njit(cache=True, fastmath=True)
-def _simulate_master_one(
-    daily_pnl_arr: np.ndarray,
+def _replay_master_bulenox_one(
+    path_row: np.ndarray,
     max_days: int,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
     starting_balance: float,
     trailing_drawdown: float,
     payout_threshold: float,
@@ -104,102 +216,180 @@ def _simulate_master_one(
     min_payout: float,
     max_payout_first_3: float,
     consistency_rule_pct: float,
-    pass_fee: float,
-    seed: int,
-) -> Tuple[int, int, float, int, int, float, int, int]:
+    payout_days_out: np.ndarray,
+    payout_amts_out: np.ndarray,
+) -> Tuple[int, int, float, float, int, int]:
     """
-    Simulate one master account (simplified for optimizer metrics).
-    Returns: (blown_without_payout, n_payouts, first_payout_amt, first_payout_day, fourth_payout_day, total_withdrawn, days_simulated, drawdown_locked)
+    Replay one master Bulenox. Fills payout_days_out[:], payout_amts_out[:] (length _MAX_PAYOUTS).
+    Returns: (blown_wo, n_payouts, total_withdrawn, final_balance, days_simulated, drawdown_locked).
     """
-    if len(daily_pnl_arr) == 0:
-        return (0, 0, 0.0, 0, 0.0, 0, 0)
-
-    np.random.seed(seed)
+    for k in range(_MAX_PAYOUTS):
+        payout_days_out[k] = 0
+        payout_amts_out[k] = 0.0
     balance = starting_balance
-    peak_balance = balance
+    peak = balance
     trailing_locked = False
     total_profit = 0.0
     best_day_profit = 0.0
     last_payout_day = 0
-    first_payout_day = 0
-    fourth_payout_day = 0
     n_payouts = 0
-    first_payout_amt = 0.0
     total_withdrawn = 0.0
     drawdown_locked = 0
-
-    for day in range(1, max_days + 1):
-        balance_start = balance
-        idx = np.random.randint(0, len(daily_pnl_arr))
-        day_pnl = daily_pnl_arr[idx]
-        balance += day_pnl
+    for t in range(max_days):
+        d = path_row[t]
+        day_start = balance
+        day_pnl = day_net[d]
+        start_idx = day_event_offset[d]
+        end_idx = day_event_offset[d + 1]
+        for e in range(start_idx, end_idx):
+            val = event_vals[e]
+            balance_at = day_start + val
+            if balance_at > peak:
+                peak = balance_at
+                if not trailing_locked and balance_at >= payout_threshold:
+                    trailing_locked = True
+                    drawdown_locked = 1
+            trailing_stop = locked_trailing_stop if trailing_locked else (peak - trailing_drawdown)
+            if balance_at <= trailing_stop:
+                blown_wo = 1 if n_payouts == 0 else 0
+                return (blown_wo, n_payouts, total_withdrawn, balance_at, t + 1, drawdown_locked)
+        balance = day_start + day_pnl
         total_profit += day_pnl
-
         if day_pnl > best_day_profit:
             best_day_profit = day_pnl
-
-        if balance > peak_balance:
-            peak_balance = balance
-            if not trailing_locked and balance >= payout_threshold:
-                trailing_locked = True
-                drawdown_locked = 1
-
-        # Intraday trailing before lock; fixed floor after lock
-        if trailing_locked:
-            trailing_stop = locked_trailing_stop
-        else:
-            day_high = max(balance_start, balance)
-            trailing_stop = day_high - trailing_drawdown
-
-        if balance <= trailing_stop:
-            blown_wo = 1 if n_payouts == 0 else 0
-            return (blown_wo, n_payouts, first_payout_amt, first_payout_day, fourth_payout_day, total_withdrawn, day, drawdown_locked)
-
-        # Consistency check (skip when 100% = no restriction)
-        max_allowed = total_profit * consistency_rule_pct
-        consistency_block = total_profit > 0 and consistency_rule_pct < 1.0 and best_day_profit > max_allowed
-
-        days_since_payout = day - last_payout_day
-        if days_since_payout >= 10 and balance > payout_threshold and not consistency_block:
+        days_since_payout = (t + 1) - last_payout_day
+        if days_since_payout >= 10 and balance > payout_threshold:
             available = balance - payout_threshold
             if available >= min_payout:
-                if n_payouts < 3:
-                    payout_amt = min(available, max_payout_first_3)
-                    if payout_amt < min_payout:
-                        pass  # skip this payout
+                consistency_ok = consistency_rule_pct >= 1.0 or total_profit <= 0 or best_day_profit <= total_profit * consistency_rule_pct
+                if consistency_ok:
+                    if n_payouts < 3:
+                        payout_amt = min(available, max_payout_first_3)
+                        if payout_amt >= min_payout:
+                            total_withdrawn += payout_amt
+                            balance -= payout_amt
+                            payout_days_out[n_payouts] = t + 1
+                            payout_amts_out[n_payouts] = payout_amt
+                            n_payouts += 1
+                            last_payout_day = t + 1
+                            best_day_profit = 0.0
+                            total_profit = 0.0
                     else:
+                        payout_amt = available
                         total_withdrawn += payout_amt
                         balance -= payout_amt
+                        payout_days_out[n_payouts] = t + 1
+                        payout_amts_out[n_payouts] = payout_amt
                         n_payouts += 1
-                        if n_payouts == 1:
-                            first_payout_amt = payout_amt
-                            first_payout_day = day
-                        if n_payouts == 4:
-                            fourth_payout_day = day
-                        last_payout_day = day
+                        last_payout_day = t + 1
                         best_day_profit = 0.0
                         total_profit = 0.0
-                else:
-                    payout_amt = available
-                    total_withdrawn += payout_amt
-                    balance -= payout_amt
-                    n_payouts += 1
-                    if n_payouts == 1:
-                        first_payout_day = day
-                    if n_payouts == 4:
-                        fourth_payout_day = day
-                    last_payout_day = day
-                    best_day_profit = 0.0
-                    total_profit = 0.0
+    return (0, n_payouts, total_withdrawn, balance, max_days, drawdown_locked)
 
-    return (0, n_payouts, first_payout_amt, first_payout_day, fourth_payout_day, total_withdrawn, max_days, drawdown_locked)
+
+@njit(cache=True, fastmath=True)
+def _replay_master_eod_one(
+    path_row: np.ndarray,
+    max_days: int,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
+    starting_balance: float,
+    max_loss_limit: float,
+    initial_trail_balance: float,
+    locked_floor: float,
+    min_profit_days: int,
+    min_profit_per_day: float,
+    days_to_payout: int,
+    tiers: np.ndarray,
+    close_after: int,
+    buffer: float,
+    min_pay: float,
+    consistency_pct: float,
+    dll_cap: float,
+    payout_days_out: np.ndarray,
+    payout_amts_out: np.ndarray,
+) -> Tuple[int, int, float, float, int, int, int]:
+    """
+    EOD master. Fills payout_days_out, payout_amts_out. Returns: (blown_wo, n_payouts, total_withdrawn, final_balance, days_simulated, drawdown_locked, days_to_drawdown_lock).
+    """
+    for k in range(_MAX_PAYOUTS):
+        payout_days_out[k] = 0
+        payout_amts_out[k] = 0.0
+    balance = starting_balance
+    peak = balance
+    mll = max_loss_limit
+    mll_floor = balance - mll
+    above_trail = False
+    total_profit = 0.0
+    best_day_profit = 0.0
+    last_payout_day = 0
+    days_with_min_profit = 0
+    n_payouts = 0
+    total_withdrawn = 0.0
+    drawdown_locked = 0
+    days_to_dd_lock = 0
+    n_tiers = tiers.shape[0]
+    for t in range(max_days):
+        d = path_row[t]
+        day_start = balance
+        start_idx = day_event_offset[d]
+        end_idx = day_event_offset[d + 1]
+        for e in range(start_idx, end_idx):
+            val = event_vals[e]
+            balance_at = day_start + val
+            if dll_cap >= 0.0 and (day_start - balance_at) >= dll_cap:
+                balance_at = day_start - dll_cap
+                break
+            if balance_at < mll_floor:
+                blown_wo = 1 if n_payouts == 0 else 0
+                return (blown_wo, n_payouts, total_withdrawn, balance_at, t + 1, drawdown_locked, days_to_dd_lock)
+        balance = day_start + day_net[d]
+        day_pnl = day_net[d]
+        total_profit += day_pnl
+        if day_pnl > best_day_profit:
+            best_day_profit = day_pnl
+        if day_pnl >= min_profit_per_day:
+            days_with_min_profit += 1
+        if balance > peak:
+            peak = balance
+        if not above_trail and balance >= initial_trail_balance:
+            above_trail = True
+            drawdown_locked = 1
+            days_to_dd_lock = t + 1
+        mll_floor = locked_floor if above_trail else max(mll_floor, peak - mll)
+        num_payouts = n_payouts
+        if num_payouts >= close_after:
+            return (0, n_payouts, total_withdrawn, balance, t + 1, drawdown_locked, days_to_dd_lock)
+        days_since_payout = (t + 1) - last_payout_day
+        if balance < buffer or days_since_payout < days_to_payout:
+            pass
+        else:
+            available = balance - buffer
+            if available >= min_pay and days_with_min_profit >= min_profit_days:
+                consistency_ok = total_profit <= 0 or consistency_pct >= 1.0 or best_day_profit <= total_profit * consistency_pct
+                if consistency_ok:
+                    max_for_this = tiers[num_payouts] if num_payouts < n_tiers else available
+                    payout_amt = min(available, max_for_this)
+                    if payout_amt >= min_pay:
+                        total_withdrawn += payout_amt
+                        balance -= payout_amt
+                        payout_days_out[n_payouts] = t + 1
+                        payout_amts_out[n_payouts] = payout_amt
+                        n_payouts += 1
+                        last_payout_day = t + 1
+                        total_profit = 0.0
+                        best_day_profit = 0.0
+                        days_with_min_profit = 0
+    return (0, n_payouts, total_withdrawn, balance, max_days, drawdown_locked, days_to_dd_lock)
 
 
 @njit(cache=True, fastmath=True, parallel=True)
-def _run_master_parallel(
-    daily_pnl_arr: np.ndarray,
-    n_accounts: int,
-    max_days: int,
+def _run_master_signatures_bulenox(
+    path_indices: np.ndarray,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
     starting_balance: float,
     trailing_drawdown: float,
     payout_threshold: float,
@@ -207,142 +397,303 @@ def _run_master_parallel(
     min_payout: float,
     max_payout_first_3: float,
     consistency_rule_pct: float,
-    pass_fee: float,
-    seed_offset: int,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Run master account simulations in parallel."""
-    blown_wo = np.zeros(n_accounts, dtype=np.int8)
-    n_payouts_arr = np.zeros(n_accounts, dtype=np.int32)
-    first_payout = np.zeros(n_accounts, dtype=np.float64)
-    first_payout_day = np.zeros(n_accounts, dtype=np.int32)
-    fourth_payout_day = np.zeros(n_accounts, dtype=np.int32)
-    total_withdrawn = np.zeros(n_accounts, dtype=np.float64)
-    days_sim = np.zeros(n_accounts, dtype=np.int32)
-    dd_locked = np.zeros(n_accounts, dtype=np.int8)
-
-    for i in prange(n_accounts):
-        b, n, f, fpd, f4pd, t, d, dd = _simulate_master_one(
-            daily_pnl_arr, max_days, starting_balance, trailing_drawdown,
-            payout_threshold, locked_trailing_stop, min_payout, max_payout_first_3,
-            consistency_rule_pct, pass_fee, seed_offset + i,
+    num_sims = path_indices.shape[0]
+    blown_wo = np.zeros(num_sims, dtype=np.int8)
+    n_payouts = np.zeros(num_sims, dtype=np.int32)
+    payout_days = np.zeros((num_sims, _MAX_PAYOUTS), dtype=np.int32)
+    payout_amts = np.zeros((num_sims, _MAX_PAYOUTS), dtype=np.float64)
+    total_withdrawn = np.zeros(num_sims, dtype=np.float64)
+    final_balance = np.zeros(num_sims, dtype=np.float64)
+    days_sim = np.zeros(num_sims, dtype=np.int32)
+    dd_locked = np.zeros(num_sims, dtype=np.int8)
+    for i in prange(num_sims):
+        po_d = np.zeros(_MAX_PAYOUTS, dtype=np.int32)
+        po_a = np.zeros(_MAX_PAYOUTS, dtype=np.float64)
+        b, n, tw, fb, ds, dd = _replay_master_bulenox_one(
+            path_indices[i], path_indices.shape[1], day_net, day_event_offset, event_vals,
+            starting_balance, trailing_drawdown, payout_threshold, locked_trailing_stop,
+            min_payout, max_payout_first_3, consistency_rule_pct, po_d, po_a,
         )
         blown_wo[i] = b
-        n_payouts_arr[i] = n
-        first_payout[i] = f
-        first_payout_day[i] = fpd
-        fourth_payout_day[i] = f4pd
-        total_withdrawn[i] = t
-        days_sim[i] = d
+        n_payouts[i] = n
+        total_withdrawn[i] = tw
+        final_balance[i] = fb
+        days_sim[i] = ds
         dd_locked[i] = dd
+        for k in range(_MAX_PAYOUTS):
+            payout_days[i, k] = po_d[k]
+            payout_amts[i, k] = po_a[k]
+    return blown_wo, n_payouts, payout_days, payout_amts, total_withdrawn, final_balance, days_sim, dd_locked
 
-    return blown_wo, n_payouts_arr, first_payout, first_payout_day, fourth_payout_day, total_withdrawn, days_sim, dd_locked
 
-
-def run_monte_carlo_fast(
-    daily_pnl: Dict[str, float],
-    num_simulations: int,
-    max_qualification_days: int,
-    master_account_sim_length_days: int,
+@njit(cache=True, fastmath=True, parallel=True)
+def _run_master_signatures_eod(
+    path_indices: np.ndarray,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
     starting_balance: float,
-    trailing_drawdown: float,
-    profit_target: float,
-    payout_threshold: float,
-    locked_trailing_stop: float,
-    min_payout: float,
-    max_payout_first_3: float,
-    consistency_rule_pct: float,
-    eval_cost: float,
-    pass_fee: float,
-    funded_daily_pnl: Optional[Dict[str, float]] = None,
-) -> Dict:
+    max_loss_limit: float,
+    initial_trail_balance: float,
+    locked_floor: float,
+    min_profit_days: int,
+    min_profit_per_day: float,
+    days_to_payout: int,
+    tiers: np.ndarray,
+    close_after: int,
+    buffer: float,
+    min_pay: float,
+    consistency_pct: float,
+    dll_cap: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    num_sims = path_indices.shape[0]
+    blown_wo = np.zeros(num_sims, dtype=np.int8)
+    n_payouts = np.zeros(num_sims, dtype=np.int32)
+    payout_days = np.zeros((num_sims, _MAX_PAYOUTS), dtype=np.int32)
+    payout_amts = np.zeros((num_sims, _MAX_PAYOUTS), dtype=np.float64)
+    total_withdrawn = np.zeros(num_sims, dtype=np.float64)
+    final_balance = np.zeros(num_sims, dtype=np.float64)
+    days_sim = np.zeros(num_sims, dtype=np.int32)
+    dd_locked = np.zeros(num_sims, dtype=np.int8)
+    days_to_dd_lock = np.zeros(num_sims, dtype=np.int32)
+    for i in prange(num_sims):
+        po_d = np.zeros(_MAX_PAYOUTS, dtype=np.int32)
+        po_a = np.zeros(_MAX_PAYOUTS, dtype=np.float64)
+        b, n, tw, fb, ds, dd, ddl = _replay_master_eod_one(
+            path_indices[i], path_indices.shape[1], day_net, day_event_offset, event_vals,
+            starting_balance, max_loss_limit, initial_trail_balance, locked_floor,
+            min_profit_days, min_profit_per_day, days_to_payout, tiers, close_after,
+            buffer, min_pay, consistency_pct, dll_cap, po_d, po_a,
+        )
+        blown_wo[i] = b
+        n_payouts[i] = n
+        total_withdrawn[i] = tw
+        final_balance[i] = fb
+        days_sim[i] = ds
+        dd_locked[i] = dd
+        days_to_dd_lock[i] = ddl
+        for k in range(_MAX_PAYOUTS):
+            payout_days[i, k] = po_d[k]
+            payout_amts[i, k] = po_a[k]
+    return blown_wo, n_payouts, payout_days, payout_amts, total_withdrawn, final_balance, days_sim, dd_locked, days_to_dd_lock
+
+
+def run_monte_carlo_signatures_fast(
+    qual_path_indices: np.ndarray,
+    day_net: np.ndarray,
+    day_event_offset: np.ndarray,
+    event_vals: np.ndarray,
+    event_is_close: np.ndarray,
+    params_dict: dict,
+    template_id: str,
+    master_path_indices: Optional[np.ndarray] = None,
+    master_day_net: Optional[np.ndarray] = None,
+    master_day_event_offset: Optional[np.ndarray] = None,
+    master_event_vals: Optional[np.ndarray] = None,
+) -> Tuple[list, Optional[list]]:
     """
-    Fast Numba-based Monte Carlo. Returns dict with optimizer metrics only.
-    Use this for optimizer scoring; use full run_monte_carlo_from_daily_pnl for UI.
+    Run signature-based MC using Numba (qual + optional master).
+    If master_* are provided, runs master for passed accounts and returns (qual_results, master_results).
+    Otherwise returns (qual_results, None). Results are lists of dicts for building QualificationResult / MasterAccountResult.
     """
-    if not daily_pnl:
-        return {}
-
-    pnl_arr = np.array(list(daily_pnl.values()), dtype=np.float64)
-    if funded_daily_pnl:
-        funded_arr = np.array(list(funded_daily_pnl.values()), dtype=np.float64)
-    else:
-        funded_arr = pnl_arr
-
-    # Qualification phase
-    passed, blown, days_pass, peak_dd, final_bal = _run_qualification_parallel(
-        pnl_arr, num_simulations, max_qualification_days,
-        starting_balance, trailing_drawdown, profit_target,
-    )
-
-    n_passed = int(np.sum(passed))
-    n_blown = int(np.sum(blown))
-
-    # Master phase (only for those who passed)
-    if n_passed > 0:
-        blown_wo, n_payouts, first_payout, first_payout_day, fourth_payout_day, total_wd, days_sim, dd_locked = _run_master_parallel(
-            funded_arr, n_passed, master_account_sim_length_days,
-            starting_balance, trailing_drawdown, payout_threshold, locked_trailing_stop,
-            min_payout, max_payout_first_3, consistency_rule_pct, pass_fee,
-            num_simulations,  # seed offset
+    num_sims = qual_path_indices.shape[0]
+    if template_id == "bulenox50k":
+        passed, blown, timed_out, days_to_pass, days_to_blow, trades_to_pass, trades_to_blow, peak_dd, worst_dd, final_bal = _run_qual_signatures_bulenox(
+            qual_path_indices, day_net, day_event_offset, event_vals, event_is_close,
+            params_dict["starting_balance"], params_dict["profit_target"], params_dict["trailing_drawdown"],
         )
     else:
-        blown_wo = np.zeros(0)
-        n_payouts = np.zeros(0)
-        first_payout = np.zeros(0)
-        first_payout_day = np.zeros(0)
-        fourth_payout_day = np.zeros(0)
-        total_wd = np.zeros(0)
-        dd_locked = np.zeros(0)
+        dll = params_dict.get("dll_cap", -1.0)
+        if dll is None:
+            dll = -1.0
+        passed, blown, timed_out, days_to_pass, days_to_blow, trades_to_pass, trades_to_blow, peak_dd, worst_dd, final_bal = _run_qual_signatures_eod(
+            qual_path_indices, day_net, day_event_offset, event_vals, event_is_close,
+            params_dict["starting_balance"], params_dict["profit_target"],
+            params_dict.get("max_loss_limit", 2000.0), float(dll),
+        )
+    qual_results = []
+    for i in range(num_sims):
+        qual_results.append({
+            "passed": bool(passed[i]),
+            "blown": bool(blown[i]),
+            "timed_out": bool(timed_out[i]),
+            "days_to_pass": int(days_to_pass[i]) if passed[i] else None,
+            "days_to_blow": int(days_to_blow[i]) if blown[i] else None,
+            "trades_to_pass": int(trades_to_pass[i]) if passed[i] else None,
+            "trades_to_blow": int(trades_to_blow[i]) if blown[i] else None,
+            "peak_drawdown": float(peak_dd[i]),
+            "worst_drawdown_survived": float(worst_dd[i]),
+            "final_balance": float(final_bal[i]),
+            "balance_history": [],
+            "balance_by_trade": [],
+        })
+    n_passed = int(np.sum(passed))
+    if n_passed == 0 or master_path_indices is None or master_day_net is None:
+        return qual_results, None
 
-    # Aggregate
-    pass_rate = n_passed / num_simulations * 100
-    blow_rate = n_blown / num_simulations * 100
+    # Run master (same template, master arrays)
+    if template_id == "bulenox50k":
+        blown_wo, n_payouts, payout_days, payout_amts, total_withdrawn, final_bal, days_sim, dd_locked = _run_master_signatures_bulenox(
+            master_path_indices, master_day_net, master_day_event_offset, master_event_vals,
+            params_dict["starting_balance"], params_dict["trailing_drawdown"], params_dict["payout_threshold"],
+            params_dict["locked_trailing_stop"], params_dict["min_payout"], params_dict["max_payout_first_3"],
+            params_dict["consistency_rule_pct"],
+        )
+        master_results = []
+        for i in range(n_passed):
+            n = int(n_payouts[i])
+            payouts = []
+            cum = 0.0
+            bal = params_dict["starting_balance"]
+            for j in range(n):
+                cum += payout_amts[i, j]
+                bal -= payout_amts[i, j]
+                payouts.append({
+                    "payout_number": j + 1,
+                    "day": int(payout_days[i, j]),
+                    "amount": float(payout_amts[i, j]),
+                    "cumulative_withdrawn": cum,
+                    "balance_after": bal,
+                })
+            master_results.append({
+                "blown_without_payout": bool(blown_wo[i]),
+                "drawdown_locked": bool(dd_locked[i]),
+                "days_to_drawdown_lock": None,
+                "days_simulated": int(days_sim[i]),
+                "payouts": payouts,
+                "consistency_blocks": [],
+                "final_balance": float(final_bal[i]),
+                "balance_history": [],
+            })
+    else:
+        dll = params_dict.get("dll_cap", -1.0)
+        if dll is None:
+            dll = -1.0
+        tiers = np.array(params_dict.get("max_payout_tiers") or [1500.0, 1500.0, 2000.0, 2500.0, 2500.0, 3000.0], dtype=np.float64)
+        blown_wo, n_payouts, payout_days, payout_amts, total_withdrawn, final_bal, days_sim, dd_locked, days_to_dd_lock = _run_master_signatures_eod(
+            master_path_indices, master_day_net, master_day_event_offset, master_event_vals,
+            params_dict["starting_balance"], params_dict.get("max_loss_limit", 2000.0),
+            params_dict.get("initial_trail_balance", 52100.0), params_dict.get("locked_trailing_stop", 50100.0),
+            params_dict.get("min_profit_days", 5), params_dict.get("min_profit_per_day", 250.0),
+            params_dict.get("days_to_payout", 5), tiers, params_dict.get("close_after_payout_number", 6),
+            params_dict.get("payout_threshold", 52600.0), params_dict.get("min_payout", 500.0),
+            params_dict.get("consistency_rule_pct", 0.50), float(dll),
+        )
+        master_results = []
+        for i in range(n_passed):
+            n = int(n_payouts[i])
+            payouts = []
+            cum = 0.0
+            bal = params_dict["starting_balance"]
+            for j in range(n):
+                cum += payout_amts[i, j]
+                bal -= payout_amts[i, j]
+                payouts.append({
+                    "payout_number": j + 1,
+                    "day": int(payout_days[i, j]),
+                    "amount": float(payout_amts[i, j]),
+                    "cumulative_withdrawn": cum,
+                    "balance_after": bal,
+                })
+            master_results.append({
+                "blown_without_payout": bool(blown_wo[i]),
+                "drawdown_locked": bool(dd_locked[i]),
+                "days_to_drawdown_lock": int(days_to_dd_lock[i]) if dd_locked[i] else None,
+                "days_simulated": int(days_sim[i]),
+                "payouts": payouts,
+                "consistency_blocks": [],
+                "final_balance": float(final_bal[i]),
+                "balance_history": [],
+            })
+    return qual_results, master_results
 
-    passed_mask = passed.astype(bool)
-    avg_days = float(np.mean(days_pass[passed_mask])) if n_passed > 0 else 0
 
-    # Master stats (per passed account)
-    pct_with_payout = (np.sum(n_payouts > 0) / n_passed * 100) if n_passed > 0 else 0
-    pct_with_4_payouts = (np.sum(n_payouts >= 4) / n_passed * 100) if n_passed > 0 else 0
-    avg_first = float(np.mean(first_payout[n_payouts > 0])) if np.any(n_payouts > 0) else 0
-    avg_days_to_1_payout = float(np.mean(first_payout_day[n_payouts > 0])) if np.any(n_payouts > 0) else 0
-    avg_days_to_4_payout = float(np.mean(fourth_payout_day[n_payouts >= 4])) if np.any(n_payouts >= 4) else 0
-    avg_gross = float(np.mean(total_wd)) if n_passed > 0 else 0
-    avg_net = float(np.mean(total_wd - pass_fee)) if n_passed > 0 else 0
-    survival_rate = 100 - (np.sum(blown_wo) / n_passed * 100) if n_passed > 0 else 0
-    dd_lock_rate = float(np.mean(dd_locked) * 100) if n_passed > 0 else 0
-
-    cost_to_fund = eval_cost / (pass_rate / 100) if pass_rate > 0 else float('inf')
-    ctf = eval_cost / (pass_rate / 100) if pass_rate > 0 else eval_cost + pass_fee
-    cost_to_fund_with_fee = ctf + pass_fee
-    cost_per_payout = cost_to_fund_with_fee / (pct_with_payout / 100) if pct_with_payout > 0 else 9999
-    # First payout ROI = avg first payout amount - cost to first payout
-    first_roi = avg_first - cost_per_payout if (avg_first > 0 and cost_per_payout != 9999) else 0
-    cost_efficiency = cost_per_payout / (pct_with_payout / 100) if pct_with_payout > 0 else 9999
-    blow_wo = np.sum(blown_wo) / n_passed * 100 if n_passed > 0 else 0
-
-    # Return structure compatible with SimulationResults (qualification, payouts, master_survival)
-    return {
-        "qualification": {
-            "pass_rate": pass_rate,
-            "blow_rate": blow_rate,
-            "avg_days_to_pass": avg_days,
-        },
-        "payouts": {
-            "pct_accounts_with_1_payouts": pct_with_payout,
-            "pct_accounts_with_4_payouts": pct_with_4_payouts,
-            "avg_amount_1_payout": avg_first,
-            "avg_days_to_1_payout": avg_days_to_1_payout,
-            "avg_days_to_4_payout": avg_days_to_4_payout,
-            "total_avg_gross_payouts": avg_gross,
-            "total_avg_net_to_trader": avg_net,
-            "first_payout_roi": first_roi,
-            "cost_to_first_payout": cost_per_payout,
-        },
-        "master_survival": {
-            "survival_rate": survival_rate,
-            "drawdown_lock_rate": dd_lock_rate,
-            "blow_rate_without_payout": blow_wo,
-        },
-        "cost_efficiency": cost_efficiency,
-    }
+def run_master_signatures_fast(
+    master_path_indices: np.ndarray,
+    master_day_net: np.ndarray,
+    master_day_event_offset: np.ndarray,
+    master_event_vals: np.ndarray,
+    params_dict: dict,
+    template_id: str,
+) -> list:
+    """
+    Run only the master-account phase (Numba). Returns list of master result dicts.
+    """
+    n_passed = master_path_indices.shape[0]
+    if n_passed == 0:
+        return []
+    if template_id == "bulenox50k":
+        blown_wo, n_payouts, payout_days, payout_amts, total_withdrawn, final_bal, days_sim, dd_locked = _run_master_signatures_bulenox(
+            master_path_indices, master_day_net, master_day_event_offset, master_event_vals,
+            params_dict["starting_balance"], params_dict["trailing_drawdown"], params_dict["payout_threshold"],
+            params_dict["locked_trailing_stop"], params_dict["min_payout"], params_dict["max_payout_first_3"],
+            params_dict["consistency_rule_pct"],
+        )
+        master_results = []
+        for i in range(n_passed):
+            n = int(n_payouts[i])
+            payouts = []
+            cum = 0.0
+            bal = params_dict["starting_balance"]
+            for j in range(n):
+                cum += payout_amts[i, j]
+                bal -= payout_amts[i, j]
+                payouts.append({
+                    "payout_number": j + 1,
+                    "day": int(payout_days[i, j]),
+                    "amount": float(payout_amts[i, j]),
+                    "cumulative_withdrawn": cum,
+                    "balance_after": bal,
+                })
+            master_results.append({
+                "blown_without_payout": bool(blown_wo[i]),
+                "drawdown_locked": bool(dd_locked[i]),
+                "days_to_drawdown_lock": None,
+                "days_simulated": int(days_sim[i]),
+                "payouts": payouts,
+                "consistency_blocks": [],
+                "final_balance": float(final_bal[i]),
+                "balance_history": [],
+            })
+        return master_results
+    dll = params_dict.get("dll_cap", -1.0)
+    if dll is None:
+        dll = -1.0
+    tiers = np.array(params_dict.get("max_payout_tiers") or [1500.0, 1500.0, 2000.0, 2500.0, 2500.0, 3000.0], dtype=np.float64)
+    blown_wo, n_payouts, payout_days, payout_amts, total_withdrawn, final_bal, days_sim, dd_locked, days_to_dd_lock = _run_master_signatures_eod(
+        master_path_indices, master_day_net, master_day_event_offset, master_event_vals,
+        params_dict["starting_balance"], params_dict.get("max_loss_limit", 2000.0),
+        params_dict.get("initial_trail_balance", 52100.0), params_dict.get("locked_trailing_stop", 50100.0),
+        params_dict.get("min_profit_days", 5), params_dict.get("min_profit_per_day", 250.0),
+        params_dict.get("days_to_payout", 5), tiers, params_dict.get("close_after_payout_number", 6),
+        params_dict.get("payout_threshold", 52600.0), params_dict.get("min_payout", 500.0),
+        params_dict.get("consistency_rule_pct", 0.50), float(dll),
+    )
+    master_results = []
+    for i in range(n_passed):
+        n = int(n_payouts[i])
+        payouts = []
+        cum = 0.0
+        bal = params_dict["starting_balance"]
+        for j in range(n):
+            cum += payout_amts[i, j]
+            bal -= payout_amts[i, j]
+            payouts.append({
+                "payout_number": j + 1,
+                "day": int(payout_days[i, j]),
+                "amount": float(payout_amts[i, j]),
+                "cumulative_withdrawn": cum,
+                "balance_after": bal,
+            })
+        master_results.append({
+            "blown_without_payout": bool(blown_wo[i]),
+            "drawdown_locked": bool(dd_locked[i]),
+            "days_to_drawdown_lock": int(days_to_dd_lock[i]) if dd_locked[i] else None,
+            "days_simulated": int(days_sim[i]),
+            "payouts": payouts,
+            "consistency_blocks": [],
+            "final_balance": float(final_bal[i]),
+            "balance_history": [],
+        })
+    return master_results

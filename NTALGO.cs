@@ -558,10 +558,14 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (marketDataUpdate.MarketDataType != MarketDataType.Last)
                 return;
 
-            // In real-time only: run trailing stops on every tick for live precision.
-            // During backtests OnBarUpdate already handles it once per bar.
+            // In real-time only: intrabar drawdown/profit target check (every tick) and trailing stops.
+            // This ensures MaxDailyDrawdown and StopAfterProfitReached react as soon as the level is hit, not at bar close.
             if (State == State.Realtime)
+            {
+                if (CheckAndExitOnDailyLimits(marketDataUpdate.Price))
+                    return;
                 UpdateTrailingStops();
+            }
         }
 
         /// <summary>
@@ -601,9 +605,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                         
                         if (shouldUpdate)
                         {
-                            DebugPrint($"[VWAP SL] Long: Updating SL for {tag} from {currentSL:F2} to VWAP {vwap:F2} (market: {Close[0]:F2}){(hasBreakEven ? $" [Overriding break-even at {breakEvenPrice:F2}]" : "")}");
-                            SetStopLoss(tag, CalculationMode.Price, vwap, false);
-                            _tradeSLPrices[tag] = vwap;
+                            double effectiveSL = GetEffectiveStopPrice(vwap, Close[0]);
+                            DebugPrint($"[VWAP SL] Long: Updating SL for {tag} from {currentSL:F2} to VWAP {vwap:F2} (effective: {effectiveSL:F2}) (market: {Close[0]:F2}){(hasBreakEven ? $" [Overriding break-even at {breakEvenPrice:F2}]" : "")}");
+                            SetStopLoss(tag, CalculationMode.Price, effectiveSL, false);
+                            _tradeSLPrices[tag] = effectiveSL;
                             if (_orderStopLossType.ContainsKey(tag))
                                 _orderStopLossType[tag] = false;
                         }
@@ -624,9 +629,10 @@ namespace NinjaTrader.NinjaScript.Strategies
                         
                         if (shouldUpdate)
                         {
-                            DebugPrint($"[VWAP SL] Short: Updating SL for {tag} from {currentSL:F2} to VWAP {vwap:F2} (market: {Close[0]:F2}){(hasBreakEven ? $" [Overriding break-even at {breakEvenPrice:F2}]" : "")}");
-                            SetStopLoss(tag, CalculationMode.Price, vwap, false);
-                            _tradeSLPrices[tag] = vwap;
+                            double effectiveSL = GetEffectiveStopPrice(vwap, Close[0]);
+                            DebugPrint($"[VWAP SL] Short: Updating SL for {tag} from {currentSL:F2} to VWAP {vwap:F2} (effective: {effectiveSL:F2}) (market: {Close[0]:F2}){(hasBreakEven ? $" [Overriding break-even at {breakEvenPrice:F2}]" : "")}");
+                            SetStopLoss(tag, CalculationMode.Price, effectiveSL, false);
+                            _tradeSLPrices[tag] = effectiveSL;
                             if (_orderStopLossType.ContainsKey(tag))
                                 _orderStopLossType[tag] = false;
                         }
@@ -684,8 +690,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                         {
                             if (!_tradeResults.ContainsKey(t) || !_tradeResults[t].IsComplete)
                             {
-                                SetStopLoss(t, CalculationMode.Price, _stopPrice, false);
-                                _tradeSLPrices[t] = _stopPrice;
+                                double effectiveSL = GetEffectiveStopPrice(_stopPrice, Close[0]);
+                                SetStopLoss(t, CalculationMode.Price, effectiveSL, false);
+                                _tradeSLPrices[t] = effectiveSL;
                                 if (_orderStopLossType.ContainsKey(t))
                                     _orderStopLossType[t] = false;
                             }
@@ -1055,43 +1062,110 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
         }
 
+        /// <summary>
+        /// Checks daily loss and profit target against limits; exits position and sets flags if breached.
+        /// Called from OnBarUpdate (bar close) and from OnMarketData (every tick in Realtime) for intrabar reaction.
+        /// </summary>
+        /// <param name="markToMarketPrice">Price used for unrealized PnL (e.g. Close[0] in OnBarUpdate, tick price in OnMarketData).</param>
+        /// <returns>True if we breached and called ExitPosition (caller should return).</returns>
+        private bool CheckAndExitOnDailyLimits(double markToMarketPrice)
+        {
+            if (Position.MarketPosition == MarketPosition.Flat || CurrentBar <= 0)
+                return false;
+            double realizedPnL = SystemPerformance.AllTrades.TradesPerformance.Currency.CumProfit - _dailyPnlStart;
+            double unrealizedPnL = Position.GetUnrealizedProfitLoss(PerformanceUnit.Currency, markToMarketPrice);
+            double totalPnL = realizedPnL + unrealizedPnL;
+            double dailyLoss = -Math.Min(0, totalPnL);
+            if (dailyLoss >= MaxDailyDrawdown && !_dailyDrawdownBreached)
+            {
+                _dailyDrawdownBreached = true;
+                DebugPrint($"[REALTIME DRAWDOWN] Daily loss limit breached mid-trade! Loss: ${dailyLoss:F2} >= Max: ${MaxDailyDrawdown:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
+                ExitPosition("MaxDailyLoss_Realtime");
+                return true;
+            }
+            if (StopAfterProfitReached > 0 && !_profitTargetReached)
+            {
+                double totalProfit = Math.Max(0, totalPnL);
+                if (totalProfit >= StopAfterProfitReached)
+                {
+                    _profitTargetReached = true;
+                    DebugPrint($"[REALTIME PROFIT TARGET] Daily profit target reached mid-trade! Profit: ${totalProfit:F2} >= Target: ${StopAfterProfitReached:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
+                    ExitPosition("ProfitTarget_Realtime");
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Price at which session PnL would equal -MaxDailyDrawdown (realized + unrealized).
+        /// Used to combine with strategy stop so only the tighter stop is applied (no double-SL in a dump).
+        /// </summary>
+        private double GetDailyLossStopPrice()
+        {
+            if (Position.MarketPosition == MarketPosition.Flat || Position.Quantity <= 0)
+                return double.NaN;
+            double pointValue = Instrument.MasterInstrument.PointValue;
+            if (pointValue <= 0)
+                return double.NaN;
+            double realizedPnL = SystemPerformance.AllTrades.TradesPerformance.Currency.CumProfit - _dailyPnlStart;
+            double unrealizedNeeded = -MaxDailyDrawdown - realizedPnL;
+            double avgPrice = Position.AveragePrice;
+            int qty = Position.Quantity;
+            double price;
+            if (Position.MarketPosition == MarketPosition.Long)
+                price = avgPrice + unrealizedNeeded / (pointValue * qty);
+            else
+                price = avgPrice - unrealizedNeeded / (pointValue * qty);
+            if (TickSize > 0)
+                price = Math.Round(price / TickSize) * TickSize;
+            if (price <= 0)
+                return double.NaN;
+            return price;
+        }
+
+        /// <summary>
+        /// Returns the tighter of strategy stop and daily-loss stop (one combined stop, no double fill).
+        /// Long: higher stop = tighter; Short: lower stop = tighter.
+        /// </summary>
+        /// <param name="strategyStopPrice">Current strategy stop (initial, trailing, VWAP, or BE).</param>
+        /// <param name="currentPrice">Market price used to validate daily-loss stop is still in front of price.</param>
+        private double GetEffectiveStopPrice(double strategyStopPrice, double currentPrice)
+        {
+            if (Position.MarketPosition == MarketPosition.Flat || Position.Quantity <= 0 || _dailyDrawdownBreached)
+                return strategyStopPrice;
+            double dailyLossPrice = GetDailyLossStopPrice();
+            if (double.IsNaN(dailyLossPrice))
+                return strategyStopPrice;
+            double effective;
+            if (Position.MarketPosition == MarketPosition.Long)
+            {
+                if (dailyLossPrice >= currentPrice)
+                    effective = strategyStopPrice;
+                else
+                    effective = Math.Max(strategyStopPrice, dailyLossPrice);
+            }
+            else
+            {
+                if (dailyLossPrice <= currentPrice)
+                    effective = strategyStopPrice;
+                else
+                    effective = Math.Min(strategyStopPrice, dailyLossPrice);
+            }
+            if (effective <= 0)
+                return strategyStopPrice;
+            return effective;
+        }
+
         protected override void OnBarUpdate()
         {
             // Only process strategy logic on primary series (skip 60-min RSI series)
             if (BarsInProgress != 0)
                 return;
             
-            // --- REAL-TIME Drawdown & Profit Target Check (runs on EVERY tick, even mid-trade) ---
-            // This must be checked before anything else to immediately exit positions when limits are breached
-            if (Position.MarketPosition != MarketPosition.Flat && CurrentBar > 0)
-            {
-                double realizedPnL = SystemPerformance.AllTrades.TradesPerformance.Currency.CumProfit - _dailyPnlStart;
-                double unrealizedPnL = Position.GetUnrealizedProfitLoss(PerformanceUnit.Currency, Close[0]);
-                double totalPnL = realizedPnL + unrealizedPnL;
-                
-                // Daily drawdown check (realized + unrealized) — static from session start
-                double dailyLoss = -Math.Min(0, totalPnL);
-                if (dailyLoss >= MaxDailyDrawdown && !_dailyDrawdownBreached)
-                {
-                    _dailyDrawdownBreached = true;
-                    DebugPrint($"[REALTIME DRAWDOWN] Daily loss limit breached mid-trade! Loss: ${dailyLoss:F2} >= Max: ${MaxDailyDrawdown:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
-                    ExitPosition("MaxDailyLoss_Realtime");
-                    return;
-                }
-                
-                // Profit target check (realized + unrealized)
-                if (StopAfterProfitReached > 0 && !_profitTargetReached)
-                {
-                    double totalProfit = Math.Max(0, totalPnL);
-                    if (totalProfit >= StopAfterProfitReached)
-                    {
-                        _profitTargetReached = true;
-                        DebugPrint($"[REALTIME PROFIT TARGET] Daily profit target reached mid-trade! Profit: ${totalProfit:F2} >= Target: ${StopAfterProfitReached:F2} (Realized: ${realizedPnL:F2}, Unrealized: ${unrealizedPnL:F2})");
-                        ExitPosition("ProfitTarget_Realtime");
-                        return;
-                    }
-                }
-            }
+            // --- Drawdown & Profit Target Check (OnBarUpdate = bar close; in Realtime also run on every tick via OnMarketData) ---
+            if (CheckAndExitOnDailyLimits(Close[0]))
+                return;
             
             // Reset drawdown/profit flags on new session so the next day can trade
             if (Bars.IsFirstBarOfSession)
@@ -1614,7 +1688,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 if (isLong)  EnterLong(sizeEach, tag);
                 else         EnterShort(sizeEach, tag);
 
-                SetStopLoss(tag, CalculationMode.Price, _stopPrice, false);
+                double effectiveSL = GetEffectiveStopPrice(_stopPrice, Close[0]);
+                SetStopLoss(tag, CalculationMode.Price, effectiveSL, false);
                 double tpPrice = tpPricesArr[i];
                 SetProfitTarget(tag, CalculationMode.Price, tpPrice);
 
@@ -1625,13 +1700,13 @@ namespace NinjaTrader.NinjaScript.Strategies
                 // Store entry bar and prices for this trade
                 _tradeEntryBars[tag] = CurrentBar;
                 _tradeTPPrices[tag] = tpPrice;
-                _tradeSLPrices[tag] = _stopPrice;
+                _tradeSLPrices[tag] = effectiveSL;
 
-                // Draw initial TP/SL lines from entry to current bar
+                // Draw initial TP/SL lines from entry to current bar (use effectiveSL so chart matches order)
                 if (ChartControl != null)
                 {
                     Draw.Line(this, $"TPLine_{tag}", CurrentBar - _tradeEntryBars[tag], tpPrice, 0, tpPrice, Brushes.Gold);
-                    Draw.Line(this, $"SLLine_{tag}", CurrentBar - _tradeEntryBars[tag], _stopPrice, 0, _stopPrice, Brushes.Red);
+                    Draw.Line(this, $"SLLine_{tag}", CurrentBar - _tradeEntryBars[tag], effectiveSL, 0, effectiveSL, Brushes.Red);
                 }
                 
                 // Initialize trade result tracking
@@ -1994,13 +2069,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                                     }
                                 }
                                 
-                                // Set the new break-even stop loss
-                                SetStopLoss(t, CalculationMode.Price, bePrice, false);
+                                // Set the new break-even stop loss (combined with daily-loss so one effective stop)
+                                double effectiveSL = GetEffectiveStopPrice(bePrice, Close[0]);
+                                SetStopLoss(t, CalculationMode.Price, effectiveSL, false);
                                 // Update the stop loss price in tracking dictionary
-                                _tradeSLPrices[t] = bePrice;
+                                _tradeSLPrices[t] = effectiveSL;
                                 // Mark this as break-even stop (not initial)
                                 _orderStopLossType[t] = false;
-                                DebugPrint($"[BREAKEVEN] Applied break-even stop at {bePrice:F2} for {t} (entry: {entryPrice:F2}, cushion: {cushion:F2}, previous SL: {currentSL:F2}, market: {Close[0]:F2}){(cancelledOldStop ? " [Previous SL cancelled]" : "")}");
+                                DebugPrint($"[BREAKEVEN] Applied break-even stop at {bePrice:F2} (effective: {effectiveSL:F2}) for {t} (entry: {entryPrice:F2}, cushion: {cushion:F2}, previous SL: {currentSL:F2}, market: {Close[0]:F2}){(cancelledOldStop ? " [Previous SL cancelled]" : "")}");
                                 appliedBreakEven = true;
                             }
                             else if (!isValidBE)

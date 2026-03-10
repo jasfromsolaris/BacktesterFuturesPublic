@@ -17,7 +17,9 @@ base_dir = Path(os.getcwd()).absolute()
 # Collect all data files
 # Note: optimizer_templates and saved_backtests are NOT included
 # These folders will be created empty at runtime by the app
+# app.py is bundled as data so the frozen exe can import it (sys.path includes _MEIPASS)
 _datasets = [
+    (str(base_dir / 'app.py'), '.'),
     (str(base_dir / 'static'), 'static'),
     (str(base_dir / 'data'), 'data'),
     (str(base_dir / 'set-cartoon-banana-drawings-single-600nw-1205236333-removebg-preview.png'), 'static'),
@@ -28,7 +30,9 @@ if (base_dir / 'app_icon.ico').exists():
 datas = _datasets
 
 # Hidden imports (modules that PyInstaller might miss)
+# 'app' is required: run_desktop_app imports it inside _run_server(), so it must be forced in
 hiddenimports = [
+    'app',
     'uvicorn.lifespan.on',
     'uvicorn.lifespan.off',
     'uvicorn.protocols.http.auto',

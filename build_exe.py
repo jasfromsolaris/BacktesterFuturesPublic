@@ -10,20 +10,24 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).parent
 BUILD_DIR = BASE_DIR / "build"
+BUILD_RELEASE_DIR = BASE_DIR / "build_release"  # alternate workpath to avoid locked build/
 DIST_DIR = BASE_DIR / "dist"
 SPEC_FILE = BASE_DIR / "backtester.spec"
 
 def clean_build():
     """Clean previous build artifacts."""
     print("Cleaning previous build...")
-    for dir_path in [BUILD_DIR, DIST_DIR]:
+    for dir_path in [BUILD_DIR, BUILD_RELEASE_DIR, DIST_DIR]:
         if dir_path.exists():
             try:
                 shutil.rmtree(dir_path)
                 print(f"  Removed {dir_path}")
             except PermissionError as e:
                 print(f"  Warning: could not remove {dir_path} (in use): {e}")
-                print("  Build will continue; PyInstaller may overwrite files.")
+                if dir_path == BUILD_DIR:
+                    print("  Will use build_release/ for this run.")
+                else:
+                    print("  Build will continue; PyInstaller may overwrite files.")
     
     if SPEC_FILE.exists():
         # Keep spec file, just clean build artifacts
@@ -98,11 +102,14 @@ def build_executable(version_override=None):
     print("Writing version file...")
     write_version_file(version_override)
     
-    # Run PyInstaller
+    # Run PyInstaller (use build_release if build/ still exists, i.e. was locked)
+    workpath = BUILD_RELEASE_DIR if BUILD_DIR.exists() else BUILD_DIR
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--clean",
         "--noconfirm",
+        "--workpath", str(workpath),
+        "--distpath", str(DIST_DIR),
         str(SPEC_FILE)
     ]
     
@@ -126,9 +133,30 @@ def verify_build():
     
     print(f"\n[OK] Executable created: {exe_path}")
     print(f"  Size: {exe_path.stat().st_size / (1024*1024):.1f} MB")
-    print(f"\nNote: optimizer_templates and saved_backtests folders are NOT included")
-    print(f"      These will be created empty at runtime by the app.")
     return True
+
+
+def populate_dist():
+    """Copy data/, VERSION.txt, and create empty folders in dist/ so the exe can run from dist for testing."""
+    print("\nPopulating dist with data and folders...")
+    exclude_txt = {"readme.txt", "requirements.txt"}
+    data_src = BASE_DIR / "data"
+    data_dst = DIST_DIR / "data"
+    if data_src.exists():
+        data_dst.mkdir(parents=True, exist_ok=True)
+        for f in data_src.glob("*.txt"):
+            if f.name.lower() not in exclude_txt:
+                shutil.copy2(f, data_dst / f.name)
+                print(f"  Copied data/{f.name}")
+    version_src = BASE_DIR / "VERSION.txt"
+    if version_src.exists():
+        shutil.copy2(version_src, DIST_DIR / "VERSION.txt")
+        print("  Copied VERSION.txt")
+    for folder in ("optimizer_templates", "saved_backtests"):
+        path = DIST_DIR / folder
+        path.mkdir(parents=True, exist_ok=True)
+        print(f"  Created {folder}/")
+    print("  dist/ is ready to run (exe + data + VERSION + folders).")
 
 def main():
     import argparse
@@ -159,8 +187,11 @@ def main():
     if not verify_build():
         sys.exit(1)
     
+    # Populate dist with data, VERSION.txt, and empty folders so exe can run from dist for testing
+    populate_dist()
+    
     print("\n" + "=" * 60)
-    print("Build complete! Executable is in the 'dist' folder.")
+    print("Build complete! Run dist\\BananaAlgo.exe from the dist folder.")
     print("=" * 60)
 
 if __name__ == "__main__":
