@@ -1349,7 +1349,9 @@ class BananaBacktester:
 
         self.entry_atr = self.ind.atr[i]
         tick = self.p.TickSize
-        size_each = self.p.Contracts // self.p.NumTPLevels
+        size_each = self.p.Contracts // max(1, self.p.NumTPLevels)
+        if size_each <= 0:
+            return
         pv = self.p.PointValue
 
         # ── TP/SL prices: ATR mode or Dollar amount mode (matches NT) ──
@@ -1370,6 +1372,9 @@ class BananaBacktester:
             while len(tp_prices_list) < self.p.NumTPLevels:
                 tp_prices_list.append(tp_prices_list[-1])
         else:
+            # ATR mode: skip opening when ATR is invalid/zero (avoids degenerate TP/SL)
+            if self.entry_atr is None or not math.isfinite(self.entry_atr) or self.entry_atr <= 0:
+                return
             if is_long:
                 self.stop_price = self._round_to_tick(signal_price - self.p.ATRMultiplierSL * self.entry_atr, tick)
             else:

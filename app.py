@@ -4,6 +4,7 @@ FastAPI backend serving backtest API + static dashboard.
 """
 import os
 import sys
+import logging
 
 # ── Load environment variables from .env file if it exists ──
 try:
@@ -136,6 +137,77 @@ app = FastAPI(title="BananaAlgo")
 
 # Thread pool for CPU-bound backtest work
 executor = ThreadPoolExecutor(max_workers=2)
+
+
+# ═══════════════════════════════════════════════════════════
+# Centralized logging (file + console) for crash diagnosis
+# ═══════════════════════════════════════════════════════════
+def _setup_app_logging():
+    """Configure logging to app.log (next to exe or project root) and console."""
+    log_dir = _EXE_DIR if _EXE_DIR else BASE_DIR
+    log_file = log_dir / "app.log"
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        log_file = Path("app.log")  # fallback cwd
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG)
+    formatter = logging.Formatter("[%(asctime)s] %(levelname)s [%(name)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    fh = logging.FileHandler(str(log_file), encoding="utf-8")
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(formatter)
+    ch = logging.StreamHandler(sys.stdout)
+    ch.setLevel(logging.INFO)
+    ch.setFormatter(formatter)
+    if not root.handlers:
+        root.addHandler(fh)
+        root.addHandler(ch)
+    return log_file
+
+
+# Will be set after BASE_DIR/_EXE_DIR exist
+_app_log_file = None
+
+
+def app_log(level: str, msg: str, *args, exc_info=False, extra_section: str = None):
+    """Log to app logger (file gets DEBUG, console INFO). Section can be 'backtest', 'prop_sim', 'optimizer', 'agent'."""
+    section = extra_section or "app"
+    logger = logging.getLogger(section)
+    getattr(logger, level.lower())(msg, *args, exc_info=exc_info)
+
+
+def _app_log_file_path():
+    global _app_log_file
+    if _app_log_file is None:
+        try:
+            _app_log_file = _setup_app_logging()
+        except Exception:
+            _app_log_file = Path("app.log")
+    return _app_log_file
+
+
+# Initialize logging at import (BASE_DIR / _EXE_DIR already set above)
+try:
+    _app_log_file = _setup_app_logging()
+    _log_path = str(_app_log_file.resolve() if hasattr(_app_log_file, "resolve") else _app_log_file)
+    logging.getLogger("app").info("App logging initialized; log file: %s", _log_path)
+except Exception as e:
+    _app_log_file = None
+    print(f"[WARN] Logging init failed: {e}", flush=True)
+
+
+def _excepthook(typ, value, tb):
+    """Log uncaught exceptions to app log file before re-raising."""
+    try:
+        import traceback
+        msg = "".join(traceback.format_exception(typ, value, tb))
+        app_log("error", "UNCAUGHT EXCEPTION: %s\n%s", value, msg, extra_section="app")
+    except Exception:
+        pass
+    sys.__excepthook__(typ, value, tb)
+
+
+sys.excepthook = _excepthook
 
 # Global bar data (loaded once at startup)
 bars = None
@@ -511,7 +583,7 @@ async def downloads_page():
 
 # Download links — change these URLs in the backend to point to your algo/data-loader files
 DOWNLOAD_LINKS = [
-    {"name": "BananaAlgo Algorithm", "description": "The complete NinjaTrader trading algorithm (BananaAlgoV1.1.7.0). Import this into NinjaTrader to run the strategy live or for additional backtesting.", "url": "https://www.dropbox.com/scl/fi/ci3xi97dxevwkjfcb56t4/BananaAlgoV1.1.7.0.zip?rlkey=8dw4ag5exhbz2v6lahwn8csvk&st=jlndmo0g&dl=1"},
+    {"name": "BananaAlgo Algorithm", "description": "The complete NinjaTrader trading algorithm (BananaAlgoV1.1.7.0). Import this into NinjaTrader to run the strategy live or for additional backtesting.", "url": "https://www.dropbox.com/scl/fi/96cphefywjxolle8isj06/BananaAlgoV1.1.9.0.zip?rlkey=fb9ee4otcu6wswi8hd84c2x4z&st=ipyg1sux&dl=1"},
     {"name": "ExportBars.cs", "description": "NinjaScript strategy to export bar data from NinjaTrader in the exact format BananaAlgo expects. See the Data Loading Guide for instructions.", "url": "https://www.dropbox.com/scl/fi/bche6vdlz6w0xd4ekocyq/ExportBars.zip?rlkey=mk9ucatz4ric76sp3pwdz9wc5&st=rb1yugj1&dl=1"},
 ]
 
@@ -570,20 +642,28 @@ async def get_defaults():
 
 @app.post("/api/backtest")
 async def api_backtest(request: Request):
+    app_log("info", "BACKTEST: request received (data_ready=%s, bars=%s)", data_ready, bars is not None, extra_section="backtest")
     # Wait for data to be ready if still loading
     if data_loading and not data_ready:
+        app_log("debug", "BACKTEST: waiting for data load...", extra_section="backtest")
         # Wait up to 60 seconds for data to load
         for _ in range(600):
             await asyncio.sleep(0.1)
             if data_ready or not data_loading:
                 break
         if not data_ready:
+            app_log("warning", "BACKTEST: data still loading, returning 503", extra_section="backtest")
             return JSONResponse(status_code=503, content={"error": "Data is still loading. Please wait..."})
     
     if bars is None:
+        app_log("warning", "BACKTEST: bars is None, returning 503", extra_section="backtest")
         return JSONResponse(status_code=503, content={"error": "Data not loaded yet. Please wait..."})
     """Run a backtest with the given parameters."""
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception as e:
+        app_log("error", "BACKTEST: request.json() failed: %s", e, exc_info=True, extra_section="backtest")
+        return JSONResponse(status_code=400, content={"error": str(e)})
 
     # Extract data file (if provided)
     data_file = body.get("DataFile", None)
@@ -594,12 +674,16 @@ async def api_backtest(request: Request):
     for k, v in body.items():
         if k in valid_keys:
             params_dict[k] = v
+    app_log("info", "BACKTEST: params_dict keys=%s, data_file=%s", list(params_dict.keys()), data_file, extra_section="backtest")
 
     loop = asyncio.get_event_loop()
     try:
+        app_log("debug", "BACKTEST: submitting _run_backtest_sync to executor", extra_section="backtest")
         result = await loop.run_in_executor(executor, _run_backtest_sync, params_dict, data_file)
+        app_log("info", "BACKTEST: completed successfully, trades=%s", len(result.get("trades", [])) if isinstance(result, dict) else "?", extra_section="backtest")
         return result
     except Exception as e:
+        app_log("error", "BACKTEST: exception: %s", e, exc_info=True, extra_section="backtest")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
@@ -1788,7 +1872,18 @@ async def post_community_optimizer_template(request: Request):
             r = client.table("community_optimizer_templates").insert(row).execute()
         except Exception as insert_err:
             err_msg = str(insert_err)
-            if "42703" in err_msg or ("owner_id" in err_msg.lower() and "does not exist" in err_msg.lower()):
+            if "PGRST205" in err_msg or "community_optimizer_templates" in err_msg and "schema cache" in err_msg.lower():
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "error": "The community_optimizer_templates table is not set up. In Supabase Dashboard → SQL Editor, run the migration: supabase/migrations/002_community_optimizer_templates.sql (see docs/COMMUNITY_SETUP.md)."
+                    },
+                )
+            if (
+                "42703" in err_msg
+                or ("owner_id" in err_msg.lower() and "does not exist" in err_msg.lower())
+                or ("PGRST204" in err_msg and "owner_id" in err_msg.lower())
+            ):
                 row_fallback = {k: v for k, v in row.items() if k != "owner_id"}
                 r = client.table("community_optimizer_templates").insert(row_fallback).execute()
             else:
@@ -1798,6 +1893,21 @@ async def post_community_optimizer_template(request: Request):
             return JSONResponse(status_code=500, content={"error": "Failed to insert template"})
         return {"success": True, "id": rows[0].get("id")}
     except Exception as e:
+        err_str = str(e)
+        if "PGRST205" in err_str or "community_optimizer_templates" in err_str and "schema cache" in err_str.lower():
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "The community_optimizer_templates table is not set up. In Supabase Dashboard → SQL Editor, run the migration: supabase/migrations/002_community_optimizer_templates.sql (see docs/COMMUNITY_SETUP.md)."
+                },
+            )
+        if "PGRST204" in err_str and "owner_id" in err_str.lower():
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "The owner_id column is missing. In Supabase SQL Editor run: supabase/migrations/003_owner_id_auth.sql (enables deleting your shared templates)."
+                },
+            )
         print(f"[Community] Error posting optimizer template: {e}")
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -1937,16 +2047,23 @@ async def api_prop_sim(request: Request):
       funded_trades: JSON trade list for funded/master phase (optional, defaults to eval_trades)
       ... plus all PropFirmParams fields
     """
+    app_log("info", "PROP_SIM: request received", extra_section="prop_sim")
     global _last_prop_sim_result
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception as e:
+        app_log("error", "PROP_SIM: request.json() failed: %s", e, exc_info=True, extra_section="prop_sim")
+        return JSONResponse(status_code=400, content={"error": str(e)})
     
     # Get eval trades (for qualification phase)
     # Also accept "trades" as fallback for backward compatibility
     eval_trades = body.get("eval_trades", None) or body.get("trades", None)
     # Get funded trades (for master account phase) — optional, defaults to eval trades
     funded_trades = body.get("funded_trades", None)
+    app_log("info", "PROP_SIM: eval_trades len=%s, funded_trades len=%s", len(eval_trades) if eval_trades else 0, len(funded_trades) if funded_trades else 0, extra_section="prop_sim")
     
     if (eval_trades is None or len(eval_trades) == 0):
+        app_log("warning", "PROP_SIM: no eval trades, returning 400", extra_section="prop_sim")
         return JSONResponse(
             status_code=400,
             content={"error": "No eval trade data provided. Run a backtest first or load a saved one."}
@@ -2001,6 +2118,7 @@ async def api_prop_sim(request: Request):
     params = PropFirmParams(**params_dict)
     
     # Run simulation in thread pool (CPU-intensive)
+    app_log("debug", "PROP_SIM: submitting _run_prop_sim_from_trades_json to executor", extra_section="prop_sim")
     loop = asyncio.get_event_loop()
     try:
         result = await loop.run_in_executor(
@@ -2010,10 +2128,15 @@ async def api_prop_sim(request: Request):
             funded_trades,
             params
         )
-        if isinstance(result, dict) and "error" not in result:
+        if isinstance(result, dict) and "error" in result:
+            app_log("warning", "PROP_SIM: returned error: %s", result.get("error"), extra_section="prop_sim")
+            return JSONResponse(status_code=400, content=result)
+        if isinstance(result, dict):
             _last_prop_sim_result = result
+        app_log("info", "PROP_SIM: completed successfully", extra_section="prop_sim")
         return result
     except Exception as e:
+        app_log("error", "PROP_SIM: exception: %s", e, exc_info=True, extra_section="prop_sim")
         import traceback
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
@@ -2396,40 +2519,56 @@ def _run_prop_sim_from_trades_json(
     phases. If funded_trades_json is None or empty, eval trades are used for both.
     """
     t0 = time.time()
+    try:
+        app_log("info", "PROP_SIM_RUN: start (eval_trades type=%s len=%s)", type(eval_trades_json).__name__, len(eval_trades_json) if isinstance(eval_trades_json, list) else 0, extra_section="prop_sim")
+        eval_list = eval_trades_json if isinstance(eval_trades_json, list) else []
+        if not eval_list:
+            app_log("warning", "PROP_SIM_RUN: empty eval list", extra_section="prop_sim")
+            return {"error": "No eval trade data provided. Run a backtest first or load a saved one."}
+        eval_signatures = build_daily_signatures_from_trades_json(eval_list)
+        app_log("info", "PROP_SIM_RUN: eval_signatures len=%s", len(eval_signatures), extra_section="prop_sim")
+        if not eval_signatures:
+            app_log("warning", "PROP_SIM_RUN: no valid signatures", extra_section="prop_sim")
+            return {"error": "No valid eval trade data for Monte Carlo. Build daily signatures from trades with exit_time and pnl (or total_pnl)."}
 
-    eval_signatures = build_daily_signatures_from_trades_json(eval_trades_json)
-    if not eval_signatures:
-        return {"error": "No valid eval trade data for Monte Carlo. Build daily signatures from trades with exit_time and pnl (or total_pnl)."}
+        funded_signatures = None
+        if funded_trades_json and len(funded_trades_json) > 0:
+            funded_signatures = build_daily_signatures_from_trades_json(funded_trades_json)
+            app_log("debug", "PROP_SIM_RUN: funded_signatures len=%s", len(funded_signatures), extra_section="prop_sim")
 
-    funded_signatures = None
-    if funded_trades_json and len(funded_trades_json) > 0:
-        funded_signatures = build_daily_signatures_from_trades_json(funded_trades_json)
+        app_log("debug", "PROP_SIM_RUN: calling run_monte_carlo_from_daily_signatures (force_python=True)", extra_section="prop_sim")
+        results = run_monte_carlo_from_daily_signatures(
+            eval_signatures, params,
+            funded_signatures=funded_signatures,
+            eval_block_len=1,
+            funded_block_len=5,
+            force_python=True,  # Funded Stats page: use Python only to avoid Numba crashes
+        )
+        elapsed = time.time() - t0
 
-    results = run_monte_carlo_from_daily_signatures(
-        eval_signatures, params,
-        funded_signatures=funded_signatures,
-        eval_block_len=1,
-        funded_block_len=5,
-    )
-    elapsed = time.time() - t0
+        funded_same_as_eval = funded_signatures is None
+        output = {
+            "qualification": results.qualification,
+            "eval_curves": results.eval_curves,
+            "eval_curves_by_trade": getattr(results, "eval_curves_by_trade", {}),
+            "breakeven_roi": results.breakeven_roi,
+            "master_survival": results.master_survival,
+            "payouts": results.payouts,
+            "payout_smoothness": results.payout_smoothness,
+            "success_stories": results.success_stories,
+            "simulation_time_sec": round(elapsed, 2),
+            "num_simulations": params.num_simulations,
+            "eval_trade_count": len(eval_list),
+            "funded_trade_count": len(funded_trades_json) if funded_trades_json else len(eval_list),
+            "funded_same_as_eval": funded_same_as_eval,
+        }
+        app_log("info", "PROP_SIM_RUN: Monte Carlo done, building output", extra_section="prop_sim")
+    except Exception as e:
+        import traceback
+        app_log("error", "PROP_SIM_RUN: exception: %s", e, exc_info=True, extra_section="prop_sim")
+        traceback.print_exc()
+        return {"error": str(e)}
 
-    funded_same_as_eval = funded_signatures is None
-    output = {
-        "qualification": results.qualification,
-        "eval_curves": results.eval_curves,
-        "eval_curves_by_trade": getattr(results, "eval_curves_by_trade", {}),
-        "breakeven_roi": results.breakeven_roi,
-        "master_survival": results.master_survival,
-        "payouts": results.payouts,
-        "payout_smoothness": results.payout_smoothness,
-        "success_stories": results.success_stories,
-        "simulation_time_sec": round(elapsed, 2),
-        "num_simulations": params.num_simulations,
-        "eval_trade_count": len(eval_trades_json),
-        "funded_trade_count": len(funded_trades_json) if funded_trades_json else len(eval_trades_json),
-        "funded_same_as_eval": funded_same_as_eval,
-    }
-    
     # Round all numeric values for display
     def round_dict(d, decimals=2):
         if isinstance(d, dict):
@@ -2930,7 +3069,7 @@ def evaluate_combo(combo_dict):
             _opt_bar_arrays, ind_arrays,
             int_p, float_p, bool_p, min_bars,
         )
-    except Exception:
+    except Exception as e_numba:
         # Fallback to Python backtester
         try:
             if ind_key not in _opt_indicator_cache:
@@ -2943,7 +3082,10 @@ def evaluate_combo(combo_dict):
             bt = BananaBacktester(_opt_bars, ind, sp)
             bt.run(silent=True)
             result = _build_results_lite(bt)
-        except Exception:
+        except Exception as e_py:
+            print(f"[OPTIMIZER] Backtest failed (Numba: {e_numba!r}; Python fallback: {e_py!r})")
+            import traceback
+            traceback.print_exc()
             bad = {"score": float('-inf') if _opt_direction == 'maximize' else float('inf'),
                    "pnl": 0, "trades": 0, "metrics": {}}
             _opt_result_cache[combo_key] = bad
@@ -2996,24 +3138,28 @@ def evaluate_combo(combo_dict):
             q = sim_result["qualification"]
             p = sim_result["payouts"]
             m = sim_result["master_survival"]
-            metrics["mc_pass_rate"]         = float(q.get("pass_rate", 0) or 0)
-            metrics["mc_avg_days_to_pass"]  = float(q.get("avg_days_to_pass", 0) or 0)
-            metrics["mc_blow_rate"]         = q.get("blow_rate", 0)
+            def _n(v, default=0.0):
+                if v is None: return float(default)
+                try: return float(v)
+                except (TypeError, ValueError): return float(default)
+            metrics["mc_pass_rate"]         = _n(q.get("pass_rate"), 0)
+            metrics["mc_avg_days_to_pass"]  = _n(q.get("avg_days_to_pass"), 0)
+            metrics["mc_blow_rate"]         = _n(q.get("blow_rate"), 0)
             if _opt_objective == "mc_pass_rate" and (metrics["mc_pass_rate"] == 0 or metrics["mc_pass_rate"] == 0.0):
                 if "mc_pass_rate_debug" not in _mc_logged_reasons:
                     _mc_logged_reasons.add("mc_pass_rate_debug")
                     print(f"[OPTIMIZER MC DEBUG] CPU: qualification keys={list(q.keys())!r}, q['pass_rate']={q.get('pass_rate')!r} (type={type(q.get('pass_rate')).__name__})")
-            metrics["mc_pct_getting_payout"] = p.get("pct_accounts_with_1_payouts", 0)
-            metrics["mc_pct_getting_4th_payout"] = p.get("pct_accounts_with_4_payouts", 0)
-            metrics["mc_avg_first_payout"]   = p.get("avg_amount_1_payout", 0)
-            metrics["mc_avg_days_to_first_payout"] = p.get("avg_days_to_1_payout", 0)
-            metrics["mc_avg_days_to_4th_payout"] = p.get("avg_days_to_4_payout", 0)
-            metrics["mc_total_avg_gross"]    = p.get("total_avg_gross_payouts", 0)
-            metrics["mc_total_avg_net"]      = p.get("total_avg_net_to_trader", 0)
-            metrics["mc_survival_rate"]      = 100 - m.get("blow_rate_without_payout", 0)
-            metrics["mc_drawdown_lock_rate"] = m.get("drawdown_lock_rate", 0)
-            metrics["mc_roi"]               = p.get("first_payout_roi", 0)
-            metrics["mc_cost_efficiency"]   = p.get("cost_to_first_payout", 9999)
+            metrics["mc_pct_getting_payout"] = _n(p.get("pct_accounts_with_1_payouts"), 0)
+            metrics["mc_pct_getting_4th_payout"] = _n(p.get("pct_accounts_with_4_payouts"), 0)
+            metrics["mc_avg_first_payout"]   = _n(p.get("avg_amount_1_payout"), 0)
+            metrics["mc_avg_days_to_first_payout"] = _n(p.get("avg_days_to_1_payout"), 0)
+            metrics["mc_avg_days_to_4th_payout"] = _n(p.get("avg_days_to_4_payout"), 0)
+            metrics["mc_total_avg_gross"]    = _n(p.get("total_avg_gross_payouts"), 0)
+            metrics["mc_total_avg_net"]      = _n(p.get("total_avg_net_to_trader"), 0)
+            metrics["mc_survival_rate"]      = 100 - _n(m.get("blow_rate_without_payout"), 0)
+            metrics["mc_drawdown_lock_rate"] = _n(m.get("drawdown_lock_rate"), 0)
+            metrics["mc_roi"]               = _n(p.get("first_payout_roi"), 0)
+            metrics["mc_cost_efficiency"]   = _n(p.get("cost_to_first_payout"), 9999)
         else:
             if "prop_sim_error_cpu" not in _mc_logged_reasons:
                 _mc_logged_reasons.add("prop_sim_error_cpu")
@@ -3046,7 +3192,9 @@ def evaluate_combo(combo_dict):
             try:
                 ns = {"__builtins__": {}, "math": math, "min": min, "max": max, "abs": abs}
                 ns.update(CUSTOM_FORMULA_DEFAULT_NAMESPACE)
-                ns.update(m)
+                for k, v in m.items():
+                    if k in ns and v is not None and isinstance(v, (int, float)) and not math.isnan(v):
+                        ns[k] = v
                 return float(eval(custom_formula, ns))
             except Exception:
                 return float('-inf') if direction == 'maximize' else float('inf')
@@ -3137,7 +3285,7 @@ def evaluate_combo(combo_dict):
         "score": round(score, 4) if isinstance(score, (float, int)) else score,
         "pnl": round(bt_pnl, 2),
         "trades": bt_trades,
-        "metrics": {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()},
+        "metrics": {k: (round(v, 4) if isinstance(v, float) else (v if v is not None else 0)) for k, v in metrics.items()},
         "mc_ran": mc_ran if _opt_needs_mc else False,
         **val_info_slim,
     }
@@ -3382,6 +3530,7 @@ async def api_optimize(request: Request):
         "objective_label": "..."
       }
     """
+    app_log("info", "OPTIMIZE: request received", extra_section="optimizer")
     global optimizer_progress, optimizer_cancel_flag
     global _opt_bar_arrays, _opt_bars, _opt_base_params, _opt_direction
     global _opt_objective, _opt_custom_formula, _opt_mc_sims, _opt_prop_params, _opt_prop_template, _opt_needs_mc
@@ -3413,6 +3562,10 @@ async def api_optimize(request: Request):
                 optimizer_progress["logs"] = optimizer_progress["logs"][-100:]
             # Also print to console for debugging
             print(f"[OPTIMIZER {level.upper()}] {timestamp} {message}")
+            try:
+                app_log("info" if level == "success" else level, "OPTIMIZE: %s", message, extra_section="optimizer")
+            except Exception:
+                pass
         except Exception as e:
             # If logging fails, at least print to console
             print(f"[OPTIMIZER LOG ERROR] {message}: {e}")
@@ -3459,6 +3612,7 @@ async def api_optimize(request: Request):
 
     try:
         body = await request.json()
+        app_log("info", "OPTIMIZE: body parsed, method=%s", body.get("method"), extra_section="optimizer")
         add_log("Request body parsed successfully", "info")
         method      = body.get("method", "grid")
         budget      = body.get("budget", 200)
@@ -3591,25 +3745,37 @@ async def api_optimize(request: Request):
             lock = threading.Lock()
 
             def logging_fn(combo_or_combos):
-                result_or_list = inner_fn(combo_or_combos)
+                try:
+                    result_or_list = inner_fn(combo_or_combos)
+                except BaseException as e:
+                    print(f"[OPTIMIZER] evaluate_combo raised: {type(e).__name__}: {e}", flush=True)
+                    import traceback
+                    traceback.print_exc()
+                    raise
                 if isinstance(combo_or_combos, list):
                     with lock:
-                        counter[0] += len(result_or_list)
+                        counter[0] += len(result_or_list) if result_or_list else 0
                         n = counter[0]
-                        log_fn(f"  Batch: {n}/{total} evals completed", "info")
+                        try:
+                            log_fn(f"  Batch: {n}/{total} evals completed", "info")
+                        except Exception:
+                            pass
                     return result_or_list
                 result = result_or_list
                 with lock:
                     counter[0] += 1
                     n = counter[0]
-                    score = result.get("score", 0)
-                    trades = result.get("trades", 0)
-                    mc_ran = result.get("mc_ran", False)
-                    if needs_mc:
-                        mc_str = "MC=yes" if mc_ran else "MC=no"
-                    else:
-                        mc_str = "MC=n/a"
-                    log_fn(f"  Trial {n}/{total}  score={score}  trades={trades}  {mc_str}", "info")
+                    try:
+                        score = result.get("score", 0) if isinstance(result, dict) else 0
+                        trades = result.get("trades", 0) if isinstance(result, dict) else 0
+                        mc_ran = result.get("mc_ran", False) if isinstance(result, dict) else False
+                        if needs_mc:
+                            mc_str = "MC=yes" if mc_ran else "MC=no"
+                        else:
+                            mc_str = "MC=n/a"
+                        log_fn(f"  Trial {n}/{total}  score={score}  trades={trades}  {mc_str}", "info")
+                    except Exception:
+                        log_fn(f"  Trial {n}/{total}  (log error)", "info")
                 return result
 
             if hasattr(inner_fn, "flush"):
@@ -3840,7 +4006,17 @@ async def api_optimize(request: Request):
         # Optimization runs on CPU only
         n_cpu = os.cpu_count() or 1
         n_opt_workers = max(1, n_cpu - 1)
-        add_log(f"CPU mode: {n_cpu} CPU cores detected, using {n_opt_workers} worker thread(s)", "info")
+        try:
+            env_workers = os.environ.get("USE_OPTIMIZER_WORKERS", "").strip()
+            if env_workers:
+                n_opt_workers = max(1, int(env_workers))
+                add_log(f"Using {n_opt_workers} worker(s) (USE_OPTIMIZER_WORKERS={env_workers})", "info")
+        except (ValueError, TypeError):
+            pass
+        if n_opt_workers == 1:
+            add_log("Single-threaded mode (use USE_OPTIMIZER_WORKERS=2+ to enable parallel evals)", "info")
+        else:
+            add_log(f"CPU mode: {n_cpu} CPU cores detected, using {n_opt_workers} worker thread(s)", "info")
         eval_fn = evaluate_combo
         
         add_log(f"Preparing to start {method.upper()} optimization with budget of {budget:,} evaluations", "info")
@@ -3861,7 +4037,28 @@ async def api_optimize(request: Request):
             else make_logging_eval_fn(eval_fn, budget, add_log, needs_mc)
         )
 
+        def _write_crash_log(msg: str):
+            try:
+                crash_dir = _EXE_DIR if _EXE_DIR else BASE_DIR
+                log_path = crash_dir / "optimizer_crash.log"
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write(f"\n--- {datetime.now().isoformat()} ---\n{msg}\n")
+                print(f"[OPTIMIZER] Crash log written to {log_path}", flush=True)
+            except Exception:
+                print(f"[OPTIMIZER] Crash log failed: {msg[:500]}", flush=True)
+
         def _run():
+            try:
+                return _run_impl()
+            except BaseException as e:
+                import traceback
+                msg = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
+                print(f"[OPTIMIZER] CRASH: {msg}", flush=True)
+                _write_crash_log(msg)
+                raise
+
+        def _run_impl():
+            _write_crash_log(f"Optimization run started at {datetime.now().isoformat()} (method={method}, budget={budget})")
             add_log("=" * 50, "info")
             add_log("OPTIMIZATION LOOP STARTED", "info")
             add_log("=" * 50, "info")
@@ -4037,6 +4234,7 @@ async def api_optimize(request: Request):
         return _sanitize_for_json(out)
 
     except Exception as e:
+        app_log("error", "OPTIMIZE: outer exception: %s", e, exc_info=True, extra_section="optimizer")
         import traceback
         traceback.print_exc()
         try:
@@ -4269,50 +4467,8 @@ Be concise. Use tools for every claim about data or presets. If unsure, call get
 @app.get("/api/agent-context")
 async def get_agent_context():
     """Return aggregated context for the LLM agent."""
-    saved_dir = _agent_saved_dir()
-    backtests = []
-    if saved_dir.exists():
-        for f in sorted(saved_dir.glob("*.json")):
-            try:
-                with open(f, "r") as fp:
-                    d = json.load(fp)
-                summary = {}
-                if d.get("data") and isinstance(d["data"], dict) and "stats" in d["data"]:
-                    s = d["data"]["stats"]
-                    summary = {
-                        "total_pnl": s.get("total_pnl"),
-                        "total_trades": s.get("total_trades"),
-                        "profit_factor": s.get("profit_factor"),
-                        "win_rate": s.get("win_rate"),
-                        "mc_pass_rate": s.get("mc_pass_rate"),
-                    }
-                else:
-                    summary = {}
-                backtests.append({
-                    "id": f.stem,
-                    "name": d.get("name", f.stem),
-                    "date": d.get("date", ""),
-                    "params_keys": list((d.get("params") or {}).keys())[:10],
-                    "summary": summary,
-                })
-            except Exception:
-                continue
-    opt = dict(optimizer_progress) if optimizer_progress else {}
-    opt.pop("logs", None)
-    return {
-        "data_ready": data_ready,
-        "data_info": dict(data_info) if data_info else {},
-        "saved_backtests": backtests,
-        "optimizer": _sanitize_for_json(opt),
-        "strategy_param_names": list(asdict(StrategyParams()).keys()),
-        "prop_firm_caps": PROP_FIRM_MAX_DAILY_DRAWDOWN_CAP,
-    }
-
-
-def _agent_execute_tool(name: str, args: dict) -> dict:
-    """Execute an agent tool and return result dict."""
-    global _last_prop_sim_result
-    if name == "get_context":
+    app_log("info", "AGENT: get_agent_context requested", extra_section="agent")
+    try:
         saved_dir = _agent_saved_dir()
         backtests = []
         if saved_dir.exists():
@@ -4330,7 +4486,15 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
                             "win_rate": s.get("win_rate"),
                             "mc_pass_rate": s.get("mc_pass_rate"),
                         }
-                    backtests.append({"id": f.stem, "name": d.get("name", f.stem), "summary": summary})
+                    else:
+                        summary = {}
+                    backtests.append({
+                        "id": f.stem,
+                        "name": d.get("name", f.stem),
+                        "date": d.get("date", ""),
+                        "params_keys": list((d.get("params") or {}).keys())[:10],
+                        "summary": summary,
+                    })
                 except Exception:
                     continue
         opt = dict(optimizer_progress) if optimizer_progress else {}
@@ -4343,191 +4507,237 @@ def _agent_execute_tool(name: str, args: dict) -> dict:
             "strategy_param_names": list(asdict(StrategyParams()).keys()),
             "prop_firm_caps": PROP_FIRM_MAX_DAILY_DRAWDOWN_CAP,
         }
-        if _last_prop_sim_result and isinstance(_last_prop_sim_result, dict) and "error" not in _last_prop_sim_result:
-            out["last_funded_run"] = _sanitize_for_json(_last_prop_sim_result)
+        app_log("info", "AGENT: get_agent_context returning (backtests=%s)", len(backtests), extra_section="agent")
         return out
-    if name == "load_saved_settings":
-        n = (args.get("name") or "").strip()
-        found = _agent_find_saved_by_name(n)
-        if not found:
-            return {"error": f"No saved preset matching '{n}'"}
-        d = found["data"]
-        out = {"id": found["id"], "name": found["name"], "params": d.get("params", {})}
-        if d.get("data") and isinstance(d["data"], dict):
-            if "stats" in d["data"]:
-                out["stats"] = d["data"]["stats"]
-            if "trades" in d["data"]:
-                out["trades"] = d["data"]["trades"]
-        return out
-    if name == "run_backtest":
-        if not data_ready or bars is None:
-            return {"error": "Data not loaded yet"}
-        params = args.get("params") or {}
-        valid_keys = set(asdict(StrategyParams()).keys())
-        params_dict = {k: v for k, v in params.items() if k in valid_keys}
-        data_file = args.get("data_file")
-        try:
-            result = _run_backtest_sync(params_dict, data_file)
-            return _sanitize_for_json(result)
-        except Exception as e:
-            return {"error": str(e)}
-    if name == "get_optimizer_progress":
-        o = dict(optimizer_progress) if optimizer_progress else {}
-        return _sanitize_for_json(o)
-    if name == "save_settings":
-        name_val = (args.get("name") or "").strip()
-        params = args.get("params") or {}
-        if not name_val:
-            return {"error": "Name is required"}
-        valid_keys = set(asdict(StrategyParams()).keys())
-        params_dict = {k: v for k, v in params.items() if k in valid_keys}
-        backtest_data = args.get("data")
-        if not backtest_data and data_ready and bars:
-            try:
-                backtest_data = _run_backtest_sync(params_dict, None)
-            except Exception as e:
-                backtest_data = None
-        safe_name = "".join(c if c.isalnum() or c in (" ", "-", "_") else "_" for c in name_val).replace(" ", "_")[:50]
-        backtest_id = f"{int(time.time())}_{safe_name}"
-        saved_dir = _agent_saved_dir()
-        saved_dir.mkdir(parents=True, exist_ok=True)
-        file_path = saved_dir / f"{backtest_id}.json"
-        settings_data = {"id": backtest_id, "name": name_val, "date": datetime.now().isoformat(), "params": params_dict}
-        if backtest_data:
-            settings_data["data"] = backtest_data
-        try:
-            with open(file_path, "w") as f:
-                json.dump(settings_data, f, indent=2)
-            return {"success": True, "id": backtest_id, "name": name_val}
-        except Exception as e:
-            return {"error": str(e)}
-    if name == "run_prop_sim":
-        eval_trades = args.get("eval_trades")
-        preset_name = (args.get("preset_name") or "").strip()
-        preset_id = (args.get("preset_id") or "").strip()
-        # Prefer server-side preset load for identical results to Funded Stats tab (avoids LLM truncation)
-        if preset_name or preset_id:
-            found = None
-            if preset_id:
-                saved_dir = _agent_saved_dir()
-                file_path = saved_dir / f"{preset_id}.json"
-                if file_path.exists():
+    except Exception as e:
+        app_log("error", "AGENT: get_agent_context failed: %s", e, exc_info=True, extra_section="agent")
+        raise
+
+
+def _agent_execute_tool(name: str, args: dict) -> dict:
+    """Execute an agent tool and return result dict."""
+    app_log("info", "AGENT: execute_tool name=%s", name, extra_section="agent")
+    global _last_prop_sim_result
+    try:
+        if name == "get_context":
+            saved_dir = _agent_saved_dir()
+            backtests = []
+            if saved_dir.exists():
+                for f in sorted(saved_dir.glob("*.json")):
                     try:
-                        with open(file_path, "r") as fp:
-                            data = json.load(fp)
-                        found = {"id": preset_id, "name": data.get("name", preset_id), "data": data}
+                        with open(f, "r") as fp:
+                            d = json.load(fp)
+                        summary = {}
+                        if d.get("data") and isinstance(d["data"], dict) and "stats" in d["data"]:
+                            s = d["data"]["stats"]
+                            summary = {
+                                "total_pnl": s.get("total_pnl"),
+                                "total_trades": s.get("total_trades"),
+                                "profit_factor": s.get("profit_factor"),
+                                "win_rate": s.get("win_rate"),
+                                "mc_pass_rate": s.get("mc_pass_rate"),
+                            }
+                        backtests.append({"id": f.stem, "name": d.get("name", f.stem), "summary": summary})
                     except Exception:
-                        pass
-            if not found and preset_name:
-                found = _agent_find_saved_by_name(preset_name)
-            if found and found.get("data") and isinstance(found["data"], dict):
-                file_data = found["data"]
-                bt_data = file_data.get("data") or file_data
-                eval_trades = bt_data.get("trades") if isinstance(bt_data, dict) else None
-            else:
-                eval_trades = None
-            if not eval_trades or not isinstance(eval_trades, list):
-                return {"error": f"No trades found for preset '{preset_name or preset_id}'. Use load_saved_settings to verify the preset exists and has backtest data."}
-        elif not eval_trades or not isinstance(eval_trades, list):
-            return {"error": "Provide preset_name (or preset_id) to load trades server-side, or eval_trades list. preset_name ensures results match the Funded Stats tab."}
-        funded_trades = args.get("funded_trades")
-        num_sims = _normalize_locale_number(args.get("num_simulations", 10000), True) or 10000
-        max_qual_days = _normalize_locale_number(args.get("max_qualification_days", 30), True) or 30
-        template = (args.get("prop_firm_template") or "").strip().lower() or "bulenox50k"
-        if template in OPTIMIZER_PROP_TEMPLATES:
-            params_dict = dict(OPTIMIZER_PROP_TEMPLATES[template])
-            params_dict["num_simulations"] = num_sims
-            params_dict["max_qualification_days"] = max_qual_days
-        else:
-            params_dict = {
-                "num_simulations": num_sims,
-                "max_qualification_days": max_qual_days,
-                "master_account_sim_length_days": 365,
-                "eval_cost": 40.0,
-                "pass_fee": 150.0,
-                "starting_balance": 50000.0,
-                "trailing_drawdown": 2500.0,
-                "profit_target": 3000.0,
-                "payout_threshold": 52600.0,
-                "locked_trailing_stop": 50100.0,
-                "min_payout": 1000.0,
-                "max_payout_first_3": 1500.0,
-                "consistency_rule_pct": 0.40,
-            }
-        params = PropFirmParams(**params_dict)
-        try:
-            result = _run_prop_sim_from_trades_json(eval_trades, funded_trades, params)
-            if isinstance(result, dict) and "error" not in result:
-                _last_prop_sim_result = result
-            return _sanitize_for_json(result)
-        except Exception as e:
-            return {"error": str(e)}
-    if name == "run_optimization":
-        opt_params = args.get("params") or []
-        base_params = args.get("baseParams") or {}
-        if not opt_params:
-            return {"error": "params (list of {name, type, min, max, step}) is required"}
-        body = {
-            "method": args.get("method") or "grid",
-            "budget": args.get("budget") or 100,
-            "objective": args.get("objective") or "profit_factor",
-            "direction": args.get("direction") or "maximize",
-            "params": opt_params,
-            "baseParams": base_params,
-            "mcSims": args.get("mcSims") or 2000,
-        }
-        if args.get("propFirmTemplate") is not None:
-            body["propFirmTemplate"] = args["propFirmTemplate"]
-        if args.get("validation") is not None:
-            body["validation"] = args["validation"]
-        if args.get("validationParams"):
-            body["validationParams"] = args["validationParams"]
-        if args.get("DataFile") is not None:
-            body["DataFile"] = args["DataFile"]
-        if args.get("sessionStartHour") is not None:
-            body["sessionStartHour"] = args["sessionStartHour"]
-        if args.get("sessionEndHour") is not None:
-            body["sessionEndHour"] = args["sessionEndHour"]
-        if args.get("maxRamGb") is not None:
-            body["maxRamGb"] = args["maxRamGb"]
-        if args.get("customFormula") is not None:
-            body["customFormula"] = args["customFormula"]
-        min_trades = args.get("minTrades")
-        if min_trades is not None and isinstance(min_trades, int) and min_trades > 0:
-            body["minTrades"] = min_trades
-        try:
-            from starlette.testclient import TestClient
-            with TestClient(app) as client:
-                resp = client.post("/api/optimize", json=body, timeout=600)
-            if resp.status_code != 200:
-                try:
-                    err = resp.json()
-                    return {"error": err.get("error", resp.text) or f"HTTP {resp.status_code}"}
-                except Exception:
-                    return {"error": f"HTTP {resp.status_code}: {resp.text[:500]}"}
-            data = resp.json()
-            results_list = data.get("results", [])
-            best = results_list[0] if results_list else {}
-            best_params = best.get("params", {})
-            # Agent-friendly shape: best_params first so save_settings can use it; short summary so response fits and flow continues
+                        continue
+            opt = dict(optimizer_progress) if optimizer_progress else {}
+            opt.pop("logs", None)
             out = {
-                "status": "complete",
-                "best_params": best_params,
-                "best_score": best.get("score"),
-                "best_trades": best.get("trades"),
-                "best_pnl": best.get("pnl"),
-                "results_count": len(results_list),
-                "objective_label": data.get("objective_label", ""),
-                "top_results_summary": [{"score": r.get("score"), "trades": r.get("trades"), "pnl": r.get("pnl")} for r in results_list[:5]],
-                "message": "Optimization finished. Call save_settings(name, params) with best_params and a name (e.g. 'Optimizer best 90% pass'), then reply to the user.",
-                "performance": data.get("performance", {}),
+                "data_ready": data_ready,
+                "data_info": dict(data_info) if data_info else {},
+                "saved_backtests": backtests,
+                "optimizer": _sanitize_for_json(opt),
+                "strategy_param_names": list(asdict(StrategyParams()).keys()),
+                "prop_firm_caps": PROP_FIRM_MAX_DAILY_DRAWDOWN_CAP,
             }
-            return _sanitize_for_json(out)
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            return {"error": str(e)}
-    return {"error": f"Unknown tool: {name}"}
+            if _last_prop_sim_result and isinstance(_last_prop_sim_result, dict) and "error" not in _last_prop_sim_result:
+                out["last_funded_run"] = _sanitize_for_json(_last_prop_sim_result)
+            return out
+        if name == "load_saved_settings":
+            n = (args.get("name") or "").strip()
+            found = _agent_find_saved_by_name(n)
+            if not found:
+                return {"error": f"No saved preset matching '{n}'"}
+            d = found["data"]
+            out = {"id": found["id"], "name": found["name"], "params": d.get("params", {})}
+            if d.get("data") and isinstance(d["data"], dict):
+                if "stats" in d["data"]:
+                    out["stats"] = d["data"]["stats"]
+                if "trades" in d["data"]:
+                    out["trades"] = d["data"]["trades"]
+            return out
+        if name == "run_backtest":
+            if not data_ready or bars is None:
+                return {"error": "Data not loaded yet"}
+            params = args.get("params") or {}
+            valid_keys = set(asdict(StrategyParams()).keys())
+            params_dict = {k: v for k, v in params.items() if k in valid_keys}
+            data_file = args.get("data_file")
+            try:
+                result = _run_backtest_sync(params_dict, data_file)
+                return _sanitize_for_json(result)
+            except Exception as e:
+                return {"error": str(e)}
+        if name == "get_optimizer_progress":
+            o = dict(optimizer_progress) if optimizer_progress else {}
+            return _sanitize_for_json(o)
+        if name == "save_settings":
+            name_val = (args.get("name") or "").strip()
+            params = args.get("params") or {}
+            if not name_val:
+                return {"error": "Name is required"}
+            valid_keys = set(asdict(StrategyParams()).keys())
+            params_dict = {k: v for k, v in params.items() if k in valid_keys}
+            backtest_data = args.get("data")
+            if not backtest_data and data_ready and bars:
+                try:
+                    backtest_data = _run_backtest_sync(params_dict, None)
+                except Exception as e:
+                    backtest_data = None
+            safe_name = "".join(c if c.isalnum() or c in (" ", "-", "_") else "_" for c in name_val).replace(" ", "_")[:50]
+            backtest_id = f"{int(time.time())}_{safe_name}"
+            saved_dir = _agent_saved_dir()
+            saved_dir.mkdir(parents=True, exist_ok=True)
+            file_path = saved_dir / f"{backtest_id}.json"
+            settings_data = {"id": backtest_id, "name": name_val, "date": datetime.now().isoformat(), "params": params_dict}
+            if backtest_data:
+                settings_data["data"] = backtest_data
+            try:
+                with open(file_path, "w") as f:
+                    json.dump(settings_data, f, indent=2)
+                return {"success": True, "id": backtest_id, "name": name_val}
+            except Exception as e:
+                return {"error": str(e)}
+        if name == "run_prop_sim":
+            eval_trades = args.get("eval_trades")
+            preset_name = (args.get("preset_name") or "").strip()
+            preset_id = (args.get("preset_id") or "").strip()
+            # Prefer server-side preset load for identical results to Funded Stats tab (avoids LLM truncation)
+            if preset_name or preset_id:
+                found = None
+                if preset_id:
+                    saved_dir = _agent_saved_dir()
+                    file_path = saved_dir / f"{preset_id}.json"
+                    if file_path.exists():
+                        try:
+                            with open(file_path, "r") as fp:
+                                data = json.load(fp)
+                            found = {"id": preset_id, "name": data.get("name", preset_id), "data": data}
+                        except Exception:
+                            pass
+                if not found and preset_name:
+                    found = _agent_find_saved_by_name(preset_name)
+                if found and found.get("data") and isinstance(found["data"], dict):
+                    file_data = found["data"]
+                    bt_data = file_data.get("data") or file_data
+                    eval_trades = bt_data.get("trades") if isinstance(bt_data, dict) else None
+                else:
+                    eval_trades = None
+                if not eval_trades or not isinstance(eval_trades, list):
+                    return {"error": f"No trades found for preset '{preset_name or preset_id}'. Use load_saved_settings to verify the preset exists and has backtest data."}
+            elif not eval_trades or not isinstance(eval_trades, list):
+                return {"error": "Provide preset_name (or preset_id) to load trades server-side, or eval_trades list. preset_name ensures results match the Funded Stats tab."}
+            funded_trades = args.get("funded_trades")
+            num_sims = _normalize_locale_number(args.get("num_simulations", 10000), True) or 10000
+            max_qual_days = _normalize_locale_number(args.get("max_qualification_days", 30), True) or 30
+            template = (args.get("prop_firm_template") or "").strip().lower() or "bulenox50k"
+            if template in OPTIMIZER_PROP_TEMPLATES:
+                params_dict = dict(OPTIMIZER_PROP_TEMPLATES[template])
+                params_dict["num_simulations"] = num_sims
+                params_dict["max_qualification_days"] = max_qual_days
+            else:
+                params_dict = {
+                    "num_simulations": num_sims,
+                    "max_qualification_days": max_qual_days,
+                    "master_account_sim_length_days": 365,
+                    "eval_cost": 40.0,
+                    "pass_fee": 150.0,
+                    "starting_balance": 50000.0,
+                    "trailing_drawdown": 2500.0,
+                    "profit_target": 3000.0,
+                    "payout_threshold": 52600.0,
+                    "locked_trailing_stop": 50100.0,
+                    "min_payout": 1000.0,
+                    "max_payout_first_3": 1500.0,
+                    "consistency_rule_pct": 0.40,
+                }
+            params = PropFirmParams(**params_dict)
+            try:
+                result = _run_prop_sim_from_trades_json(eval_trades, funded_trades, params)
+                if isinstance(result, dict) and "error" not in result:
+                    _last_prop_sim_result = result
+                return _sanitize_for_json(result)
+            except Exception as e:
+                return {"error": str(e)}
+        if name == "run_optimization":
+            opt_params = args.get("params") or []
+            base_params = args.get("baseParams") or {}
+            if not opt_params:
+                return {"error": "params (list of {name, type, min, max, step}) is required"}
+            body = {
+                "method": args.get("method") or "grid",
+                "budget": args.get("budget") or 100,
+                "objective": args.get("objective") or "profit_factor",
+                "direction": args.get("direction") or "maximize",
+                "params": opt_params,
+                "baseParams": base_params,
+                "mcSims": args.get("mcSims") or 2000,
+            }
+            if args.get("propFirmTemplate") is not None:
+                body["propFirmTemplate"] = args["propFirmTemplate"]
+            if args.get("validation") is not None:
+                body["validation"] = args["validation"]
+            if args.get("validationParams"):
+                body["validationParams"] = args["validationParams"]
+            if args.get("DataFile") is not None:
+                body["DataFile"] = args["DataFile"]
+            if args.get("sessionStartHour") is not None:
+                body["sessionStartHour"] = args["sessionStartHour"]
+            if args.get("sessionEndHour") is not None:
+                body["sessionEndHour"] = args["sessionEndHour"]
+            if args.get("maxRamGb") is not None:
+                body["maxRamGb"] = args["maxRamGb"]
+            if args.get("customFormula") is not None:
+                body["customFormula"] = args["customFormula"]
+            min_trades = args.get("minTrades")
+            if min_trades is not None and isinstance(min_trades, int) and min_trades > 0:
+                body["minTrades"] = min_trades
+            try:
+                from starlette.testclient import TestClient
+                with TestClient(app) as client:
+                    resp = client.post("/api/optimize", json=body, timeout=600)
+                if resp.status_code != 200:
+                    try:
+                        err = resp.json()
+                        return {"error": err.get("error", resp.text) or f"HTTP {resp.status_code}"}
+                    except Exception:
+                        return {"error": f"HTTP {resp.status_code}: {resp.text[:500]}"}
+                data = resp.json()
+                results_list = data.get("results", [])
+                best = results_list[0] if results_list else {}
+                best_params = best.get("params", {})
+                # Agent-friendly shape: best_params first so save_settings can use it; short summary so response fits and flow continues
+                out = {
+                    "status": "complete",
+                    "best_params": best_params,
+                    "best_score": best.get("score"),
+                    "best_trades": best.get("trades"),
+                    "best_pnl": best.get("pnl"),
+                    "results_count": len(results_list),
+                    "objective_label": data.get("objective_label", ""),
+                    "top_results_summary": [{"score": r.get("score"), "trades": r.get("trades"), "pnl": r.get("pnl")} for r in results_list[:5]],
+                    "message": "Optimization finished. Call save_settings(name, params) with best_params and a name (e.g. 'Optimizer best 90% pass'), then reply to the user.",
+                    "performance": data.get("performance", {}),
+                }
+                return _sanitize_for_json(out)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                return {"error": str(e)}
+        return {"error": f"Unknown tool: {name}"}
+    except Exception as e:
+        app_log("error", "AGENT: execute_tool %s failed: %s", name, e, exc_info=True, extra_section="agent")
+        return {"error": str(e)}
 
 
 # Kill switch: when True, agent chat/stream will stop at next check (then reset).
@@ -4597,12 +4807,14 @@ async def agent_chat(request: Request):
     """
     Chat with the LLM agent. Body: { message, messages?, llm_config: { base_url, api_key, model, provider, thinking? } }
     """
+    app_log("info", "AGENT: chat request received", extra_section="agent")
     _agent_set_kill_switch(False)  # clear on new request
     try:
         body = await request.json()
         user_message = (body.get("message") or "").strip()
         messages = body.get("messages") or []
         llm_config = body.get("llm_config") or {}
+        app_log("debug", "AGENT: chat body parsed, message len=%s, messages len=%s", len(user_message), len(messages), extra_section="agent")
         base_url = (llm_config.get("base_url") or "").strip().rstrip("/")
         api_key = (llm_config.get("api_key") or "").strip()
         model = (llm_config.get("model") or "").strip()
@@ -4653,6 +4865,7 @@ async def agent_chat(request: Request):
                 )
 
             _agent_log(f"LLM call #{iter_num + 1} (thinking={thinking})")
+            app_log("debug", "AGENT: chat LLM call iter=%s", iter_num + 1, extra_section="agent")
             resp = await asyncio.get_event_loop().run_in_executor(executor, _call_llm)
             choices = resp.get("choices") or []
             if not choices:
@@ -4735,6 +4948,7 @@ async def agent_chat(request: Request):
         _agent_log("Max iterations reached", "warning")
         return {"message": "Max iterations reached.", "role": "assistant"}
     except Exception as e:
+        app_log("error", "AGENT: chat exception: %s", e, exc_info=True, extra_section="agent")
         import traceback
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
@@ -4742,6 +4956,7 @@ async def agent_chat(request: Request):
 
 async def _agent_chat_stream_gen(body: dict):
     """Async generator for SSE streaming agent response."""
+    app_log("info", "AGENT: chat/stream generator started", extra_section="agent")
     from agent_llm import chat_completion_stream, PROVIDER_DEFAULTS
     import threading
 
@@ -4935,6 +5150,7 @@ async def _agent_chat_stream_gen(body: dict):
 @app.post("/api/agent/chat/stream")
 async def agent_chat_stream(request: Request):
     """Streaming agent chat - streams reasoning and content in real-time via SSE."""
+    app_log("info", "AGENT: chat/stream request received", extra_section="agent")
     try:
         body = await request.json()
         return StreamingResponse(
@@ -4947,6 +5163,7 @@ async def agent_chat_stream(request: Request):
             },
         )
     except Exception as e:
+        app_log("error", "AGENT: chat/stream exception: %s", e, exc_info=True, extra_section="agent")
         import traceback
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})

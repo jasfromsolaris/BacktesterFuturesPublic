@@ -333,7 +333,39 @@ def params_to_arrays(p):
     bool_p[B_BULENOX_MODE] = int(getattr(p, 'BulenoxMode', False))
     tpsl_str = (p.TPSLMode or "").strip().lower()
     bool_p[B_TPSL_DOLLAR] = 1 if tpsl_str == "dollaramount" else 0
-    
+
+    # Sanitize only when needed: avoid NaN/Inf or invalid ints reaching the Numba kernel
+    need_sanitize = (not np.all(np.isfinite(float_p)) or
+                     int_p[P_NUM_TP] < 1 or int_p[P_NUM_TP] > 5 or int_p[P_CONTRACTS] < 1)
+    if need_sanitize:
+        def _finite(v, default):
+            if v is None or not np.isfinite(v):
+                return default
+            return float(v)
+        float_p[F_ATR_MULT_TP1] = _finite(float_p[F_ATR_MULT_TP1], 1.5)
+        float_p[F_ATR_MULT_TP2] = _finite(float_p[F_ATR_MULT_TP2], 2.0)
+        float_p[F_ATR_MULT_TP3] = _finite(float_p[F_ATR_MULT_TP3], 3.0)
+        float_p[F_ATR_MULT_TP4] = _finite(float_p[F_ATR_MULT_TP4], 4.0)
+        float_p[F_ATR_MULT_TP5] = _finite(float_p[F_ATR_MULT_TP5], 6.0)
+        float_p[F_ATR_MULT_SL] = _finite(float_p[F_ATR_MULT_SL], 1.0)
+        float_p[F_TRAILING_ATR_MULT] = _finite(float_p[F_TRAILING_ATR_MULT], 1.0)
+        float_p[F_MAX_DAILY_DD] = max(1.0, _finite(float_p[F_MAX_DAILY_DD], 500.0))
+        float_p[F_STOP_AFTER_PROFIT] = max(0.0, _finite(float_p[F_STOP_AFTER_PROFIT], 0.0))
+        float_p[F_EMA_SLOPE_THRESH] = _finite(float_p[F_EMA_SLOPE_THRESH], 1.0)
+        float_p[F_TICK_SIZE] = max(1e-9, _finite(float_p[F_TICK_SIZE], 0.25))
+        float_p[F_POINT_VALUE] = max(1e-9, _finite(float_p[F_POINT_VALUE], 2.0))
+        float_p[F_COMMISSION] = max(0.0, _finite(float_p[F_COMMISSION], 0.65))
+        float_p[F_ADX_MINIMUM] = _finite(float_p[F_ADX_MINIMUM], 25.0)
+        float_p[F_LONG_MIN_RSI] = _finite(float_p[F_LONG_MIN_RSI], 40.0)
+        float_p[F_SHORT_MAX_RSI] = _finite(float_p[F_SHORT_MAX_RSI], 56.0)
+        for idx, default in [(F_DOLLAR_TP1, 100), (F_DOLLAR_TP2, 150), (F_DOLLAR_TP3, 200),
+                             (F_DOLLAR_TP4, 250), (F_DOLLAR_TP5, 300), (F_DOLLAR_SL, 100)]:
+            float_p[idx] = max(0.0, _finite(float_p[idx], default))
+        float_p[F_BULENOX_STARTING_BALANCE] = max(1.0, _finite(float_p[F_BULENOX_STARTING_BALANCE], 50000.0))
+        float_p[F_BULENOX_TRAILING_DD] = max(1.0, _finite(float_p[F_BULENOX_TRAILING_DD], 2500.0))
+        int_p[P_NUM_TP] = max(1, min(5, int(int_p[P_NUM_TP])))
+        int_p[P_CONTRACTS] = max(1, int(int_p[P_CONTRACTS]))
+
     return int_p, float_p, bool_p
 
 
@@ -394,7 +426,7 @@ def backtest_kernel(
     
     # ── Extract parameters ──
     contracts = int(int_p[P_CONTRACTS])
-    num_tp = int(int_p[P_NUM_TP])
+    num_tp = max(1, int(int_p[P_NUM_TP]))   # avoid division by zero in size_each
     start_hour_ct = int(int_p[P_START_HOUR_CT])
     start_min = int(int_p[P_START_MIN])
     range_minutes = int(int_p[P_RANGE_MINUTES])
@@ -1212,23 +1244,22 @@ def backtest_kernel(
                 
                 if required_tp_hit:
                     atr_val = ind_atr[i] * trailing_atr_mult
-                    if position == 1:
-                        new_stop = _round_to_tick(max(stop_price, bar_c - atr_val), tick_size)
-                        is_valid = new_stop < bar_c
-                    else:
-                        new_stop = _round_to_tick(min(stop_price, bar_c + atr_val), tick_size)
-                        is_valid = new_stop > bar_c
-                    
-                    if i >= DBG_START and i <= DBG_END:
-                        print("  TRAIL: pos=", position, "stop=", stop_price, "close=", bar_c,
-                              "atr=", ind_atr[i], "atr_val=", atr_val, "new_stop=", new_stop,
-                              "valid=", is_valid, "changed=", new_stop != stop_price)
-                    
-                    if new_stop != stop_price and is_valid:
-                        stop_price = new_stop
-                        for j in range(num_tp):
-                            if tp_filled[j] == 0:
-                                tp_sl[j] = stop_price
+                    if atr_val > 1e-9 and not np.isnan(atr_val):
+                        if position == 1:
+                            new_stop = _round_to_tick(max(stop_price, bar_c - atr_val), tick_size)
+                            is_valid = new_stop < bar_c
+                        else:
+                            new_stop = _round_to_tick(min(stop_price, bar_c + atr_val), tick_size)
+                            is_valid = new_stop > bar_c
+                        if i >= DBG_START and i <= DBG_END:
+                            print("  TRAIL: pos=", position, "stop=", stop_price, "close=", bar_c,
+                                  "atr=", ind_atr[i], "atr_val=", atr_val, "new_stop=", new_stop,
+                                  "valid=", is_valid, "changed=", new_stop != stop_price)
+                        if new_stop != stop_price and is_valid:
+                            stop_price = new_stop
+                            for j in range(num_tp):
+                                if tp_filled[j] == 0:
+                                    tp_sl[j] = stop_price
         
         # ── Phase 2 session reset (full state reset) ──
         if is_new_session:
@@ -1668,6 +1699,11 @@ def backtest_kernel(
                             fill_epoch = bar_epoch[i]
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
@@ -1730,6 +1766,11 @@ def backtest_kernel(
                             fill_epoch = bar_epoch[i]
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
@@ -1792,6 +1833,11 @@ def backtest_kernel(
                             fill_p = bar_close[i] + slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
@@ -1847,6 +1893,11 @@ def backtest_kernel(
                             fill_p = bar_close[i] - slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
@@ -1907,6 +1958,11 @@ def backtest_kernel(
                             fill_p = bar_close[i] + slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
@@ -1962,6 +2018,11 @@ def backtest_kernel(
                             fill_p = bar_close[i] - slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)
@@ -2126,6 +2187,11 @@ def backtest_kernel(
                             fill_p = bar_close[i] + slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price - sl_dist, tick_size)
@@ -2159,6 +2225,11 @@ def backtest_kernel(
                             fill_p = bar_close[i] - slip
                         entry_price = fill_p
                         entry_atr_val = ind_atr[i]
+                        if size_each <= 0:
+                            continue
+                        if not tpsl_dollar:
+                            if entry_atr_val <= 1e-9 or np.isnan(entry_atr_val):
+                                entry_atr_val = max(1e-9, tick_size) if tick_size > 0 else 1e-9
                         if tpsl_dollar and point_value > 0 and contracts > 0 and size_each > 0:
                             sl_dist = dollar_sl / (point_value * contracts)
                             stop_price = _round_to_tick(signal_price + sl_dist, tick_size)

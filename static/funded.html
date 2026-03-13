@@ -1482,13 +1482,22 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           });
+          let data;
+          try {
+            data = await res.json();
+          } catch (_) {
+            data = {};
+          }
           if (!res.ok) {
-            const err = await res.json();
-            await showAlert('Error: ' + (err.error || res.statusText), 'Simulation Error');
+            await showAlert('Error: ' + (data.error || res.statusText), 'Simulation Error');
             $fundedLoading.classList.add('hidden');
             return;
           }
-          const data = await res.json();
+          if (data && data.error) {
+            await showAlert('Error: ' + data.error, 'Simulation Error');
+            $fundedLoading.classList.add('hidden');
+            return;
+          }
           renderPropResults(data);
         } else {
           const runOne = async (templateId) => {
@@ -1604,11 +1613,19 @@
     function showFundedStatsPrompt() {
       if (!$fundedResults) return;
       
-      const storedData = sessionStorage.getItem('backtestData');
-      const hasBacktest = storedData && JSON.parse(storedData).trades && JSON.parse(storedData).trades.length > 0;
+      let hasBacktest = false;
+      let data = null;
+      try {
+        const storedData = sessionStorage.getItem('backtestData');
+        if (storedData) {
+          data = JSON.parse(storedData);
+          hasBacktest = Array.isArray(data.trades) && data.trades.length > 0;
+        }
+      } catch (e) {
+        console.error('Error reading backtest data for Funded Stats:', e);
+      }
       
-      if (hasBacktest) {
-        const data = JSON.parse(storedData);
+      if (hasBacktest && data) {
         $fundedResults.innerHTML = `
           <div class="flex items-center justify-center h-full">
             <div class="text-center max-w-md p-8 bg-slate-800/30 border border-slate-700">
@@ -1766,8 +1783,8 @@
             ${(data.qualification.median_trades_to_pass != null && data.qualification.median_trades_to_pass !== undefined) ? statCard('Median Trades to Pass', String(Math.round(data.qualification.median_trades_to_pass)), 'text-slate-300', 'Median number of closed trades until pass.') : ''}
             ${(data.qualification.avg_trades_to_blow != null && data.qualification.avg_trades_to_blow !== undefined) ? statCard('Avg Trades to Blow', (data.qualification.avg_trades_to_blow || 0).toFixed(1), 'text-red-400', 'Average number of closed trades until blow (when using trade-level data).') : ''}
             ${(data.qualification.median_trades_to_blow != null && data.qualification.median_trades_to_blow !== undefined) ? statCard('Median Trades to Blow', String(Math.round(data.qualification.median_trades_to_blow)), 'text-red-400', 'Median number of closed trades until blow.') : ''}
-            ${statCard('Avg Peak Drawdown', `$${data.qualification.avg_peak_drawdown_during_eval.toFixed(2)}`, 'text-orange-400', 'Average of the worst (peak) drawdowns experienced during the evaluation phase across all simulations.')}
-            ${statCard('Worst DD Survived', `$${data.qualification.worst_drawdown_survived.toFixed(2)}`, 'text-orange-400', 'The largest drawdown that any account managed to recover from and still pass qualification.')}
+            ${statCard('Avg Peak Drawdown', `$${(data.qualification.avg_peak_drawdown_during_eval ?? 0).toFixed(2)}`, 'text-orange-400', 'Average of the worst (peak) drawdowns experienced during the evaluation phase across all simulations.')}
+            ${statCard('Worst DD Survived', `$${(data.qualification.worst_drawdown_survived ?? 0).toFixed(2)}`, 'text-orange-400', 'The largest drawdown that any account managed to recover from and still pass qualification.')}
           </div>
         </div>
       `);
@@ -1777,7 +1794,7 @@
         html.push(`
           <div class="bg-slate-900  border border-slate-800 p-4">
             <h3 class="text-sm font-semibold text-slate-300 mb-3">2. Eval — Equity by Day</h3>
-            <div class="text-xs text-slate-500 mb-4">Pass ${data.qualification.pass_rate.toFixed(1)}% • Blown ${data.qualification.blow_rate.toFixed(1)}% • Timeout ${data.qualification.timeout_rate.toFixed(1)}%</div>
+            <div class="text-xs text-slate-500 mb-4">Pass ${(data.qualification.pass_rate ?? 0).toFixed(1)}% • Blown ${(data.qualification.blow_rate ?? 0).toFixed(1)}% • Timeout ${(data.qualification.timeout_rate ?? 0).toFixed(1)}%</div>
             <div id="eval-curves-chart" style="height: 500px;"></div>
           </div>
         `);

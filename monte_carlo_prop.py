@@ -135,6 +135,8 @@ def build_daily_signatures_from_trades_json(trades_json: list) -> List[Dict[str,
     Events are ordered by time; val = cumulative day PnL at that moment (for replay breach checking).
     Trades may include: exit_time, pnl (or total_pnl), fills [{time, pnl, reason}], mae, mfe, mae_time, mfe_time.
     """
+    if not isinstance(trades_json, list):
+        return []
     # Group events by date: date -> list of (time, type, val, trade_total_pnl for CLOSE)
     by_date: Dict[str, List[tuple]] = defaultdict(list)
 
@@ -632,11 +634,12 @@ def run_monte_carlo_from_daily_signatures(
     funded_signatures: Optional[List[Dict[str, Any]]] = None,
     eval_block_len: int = 1,
     funded_block_len: int = 5,
+    force_python: bool = False,
 ) -> SimulationResults:
     """
     Run Monte Carlo using Daily Signatures (intraday events) and block bootstrap.
     eval_block_len=1, funded_block_len=5 per design. When no signatures, returns empty SimulationResults.
-    Uses Numba-accelerated replay when available (same logic, faster); falls back to pure Python otherwise.
+    When force_python=True (e.g. Funded Stats page), uses pure Python only. Otherwise tries Numba first, then Python fallback.
     """
     if not ordered_signatures:
         return SimulationResults()
@@ -651,39 +654,40 @@ def run_monte_carlo_from_daily_signatures(
     qual_results_dicts = None
     master_results_dicts = None
     qual_path_indices = None
-    try:
-        from monte_carlo_numba import run_monte_carlo_signatures_fast, run_master_signatures_fast
-        import numpy as np
-        day_net, day_event_offset, event_vals, event_is_close = _signatures_to_flat_arrays(ordered_signatures)
-        n_days = len(ordered_signatures)
-        qual_path_indices = _block_bootstrap_indices(
-            n_days, params.num_simulations, max_qual_days, eval_block_len, seed_offset=0
-        )
-        qual_path_arr = np.array(qual_path_indices, dtype=np.int32)
-        params_dict = _params_to_numba_dict(params, dll)
-        master_sigs = funded_signatures if funded_signatures else ordered_signatures
-        qual_results_dicts, _ = run_monte_carlo_signatures_fast(
-            qual_path_arr, day_net, day_event_offset, event_vals, event_is_close,
-            params_dict, template_id,
-            master_path_indices=None, master_day_net=None, master_day_event_offset=None, master_event_vals=None,
-        )
-        passed_count = sum(1 for q in qual_results_dicts if q.get("passed"))
-        if passed_count > 0 and master_sigs:
-            master_n_days = len(master_sigs)
-            master_path_indices = _block_bootstrap_indices(
-                master_n_days, passed_count, max_master_days, funded_block_len, seed_offset=params.num_simulations
+    if not force_python:
+        try:
+            from monte_carlo_numba import run_monte_carlo_signatures_fast, run_master_signatures_fast
+            import numpy as np
+            day_net, day_event_offset, event_vals, event_is_close = _signatures_to_flat_arrays(ordered_signatures)
+            n_days = len(ordered_signatures)
+            qual_path_indices = _block_bootstrap_indices(
+                n_days, params.num_simulations, max_qual_days, eval_block_len, seed_offset=0
             )
-            master_day_net, master_day_event_offset, master_event_vals, _ = _signatures_to_flat_arrays(master_sigs)
-            master_path_arr = np.array(master_path_indices, dtype=np.int32)
-            master_results_dicts = run_master_signatures_fast(
-                master_path_arr, master_day_net, master_day_event_offset, master_event_vals,
+            qual_path_arr = np.array(qual_path_indices, dtype=np.int32)
+            params_dict = _params_to_numba_dict(params, dll)
+            master_sigs = funded_signatures if funded_signatures else ordered_signatures
+            qual_results_dicts, _ = run_monte_carlo_signatures_fast(
+                qual_path_arr, day_net, day_event_offset, event_vals, event_is_close,
                 params_dict, template_id,
+                master_path_indices=None, master_day_net=None, master_day_event_offset=None, master_event_vals=None,
             )
-        else:
-            master_results_dicts = []
-        use_numba = True
-    except Exception:
-        use_numba = False
+            passed_count = sum(1 for q in qual_results_dicts if q.get("passed"))
+            if passed_count > 0 and master_sigs:
+                master_n_days = len(master_sigs)
+                master_path_indices = _block_bootstrap_indices(
+                    master_n_days, passed_count, max_master_days, funded_block_len, seed_offset=params.num_simulations
+                )
+                master_day_net, master_day_event_offset, master_event_vals, _ = _signatures_to_flat_arrays(master_sigs)
+                master_path_arr = np.array(master_path_indices, dtype=np.int32)
+                master_results_dicts = run_master_signatures_fast(
+                    master_path_arr, master_day_net, master_day_event_offset, master_event_vals,
+                    params_dict, template_id,
+                )
+            else:
+                master_results_dicts = []
+            use_numba = True
+        except Exception:
+            use_numba = False
 
     if use_numba and qual_results_dicts is not None:
         qual_results = [_numba_qual_dict_to_result(q) for q in qual_results_dicts]
@@ -895,7 +899,7 @@ def calculate_statistics(
     results.master_survival = {
         "blow_rate_without_payout": len(blown_without_payout) / len(master_results) * 100 if master_results else 0,
         "drawdown_lock_rate": len(drawdown_locked) / len(master_results) * 100 if master_results else 0,
-        "avg_days_to_drawdown_lock": sum(r.days_to_drawdown_lock for r in drawdown_locked) / len(drawdown_locked) if drawdown_locked else 0,
+        "avg_days_to_drawdown_lock": sum((r.days_to_drawdown_lock or 0) for r in drawdown_locked) / len(drawdown_locked) if drawdown_locked else 0,
     }
     
     # ── Section 4: Payout Statistics ──

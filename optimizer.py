@@ -1134,6 +1134,8 @@ def walk_forward_score(
         is_metrics = compute_fold_metrics(is_trades)
         oos_metrics = compute_fold_metrics(oos_trades)
         oos_val = oos_metrics.get(score_key, 0)
+        if oos_val is None or (not isinstance(oos_val, (int, float))):
+            oos_val = 0.0
         oos_scores.append(oos_val)
 
         fold_details.append({
@@ -1250,6 +1252,8 @@ def cpcv_score(
 
         oos_metrics = compute_fold_metrics(oos_trades)
         oos_val = oos_metrics.get(score_key, 0)
+        if oos_val is None or (not isinstance(oos_val, (int, float))):
+            oos_val = 0.0
         oos_scores.append(oos_val)
 
         fold_details.append({
